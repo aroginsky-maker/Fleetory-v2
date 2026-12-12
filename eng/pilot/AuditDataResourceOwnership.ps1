@@ -196,6 +196,136 @@ namespace Fleetory.Pilot {
         public void Dispose() {if(sql!=null){Array.Clear(sql,0,sql.Length);sql=null;}disposed=true;}
     }
 
+    // Synthetic pair only. Binding/cleanup authority remains with the original worker.
+    public sealed class GeneratedPairCapture : IDisposable {
+        private enum Phase { Empty, Database, Both, Sealed, DatabaseLoaded, Loaded, Busy, Closed }
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object,object> Attempts=new();
+        private readonly System.Collections.IDictionary context;
+        private readonly object client;
+        private readonly Func<bool> alive;
+        private readonly string image;
+        private readonly System.Diagnostics.Stopwatch watch;
+        private readonly long started=System.Diagnostics.Stopwatch.GetTimestamp();
+        private readonly double prior;
+        private readonly int pid=Environment.ProcessId,thread=Environment.CurrentManagedThreadId;
+        private Phase state;
+        private System.Collections.IDictionary sourcePg,sourceAudit,targetPg,targetAudit;
+        private string sourcePgId,sourceAuditId,targetPgId;
+        private byte[] pg,audit;
+        private string pgPin,auditPin;
+        private static void Require(bool value) {
+            if(!value)throw new InvalidOperationException("Generated pair capture refused.");
+        }
+        private static string Digest(byte[] bytes) =>
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+        private GeneratedPairCapture(System.Collections.IDictionary original,object worker,Func<bool> controller,System.Diagnostics.Stopwatch ownerClock) {
+            Require(controller!=null && ownerClock!=null);
+            context=original;client=worker;alive=controller;watch=ownerClock;prior=watch.Elapsed.TotalSeconds;
+            image=AuditImageCustody.Id(context,client);
+            Check(original,worker);
+            Attempts.Add(original,new object());
+        }
+        public static GeneratedPairCapture Open(System.Collections.IDictionary original,object worker,Func<bool> controller,System.Diagnostics.Stopwatch ownerClock) =>
+            new GeneratedPairCapture(original,worker,controller,ownerClock);
+        private void Check(System.Collections.IDictionary original,object worker) {
+            Require(state!=Phase.Closed && pid==Environment.ProcessId && thread==Environment.CurrentManagedThreadId &&
+                Object.ReferenceEquals(context,original) && Object.ReferenceEquals(client,worker) &&
+                watch.IsRunning && watch.Elapsed.TotalSeconds<420 && prior+System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds<420 &&
+                alive() && AuditImageCustody.Id(context,client)==image);
+        }
+        private string Id(System.Collections.IDictionary store,bool database) {
+            Require(Equals(store["Role"],database?"generated-schema-postgres":"generated-backend-netns"));
+            return AuditContainerCustody.Id(context,store,client);
+        }
+        private void Transition(Phase from,System.Collections.IDictionary original,object worker) {
+            Require(state==from);state=Phase.Busy;Check(original,worker);
+        }
+        private void SourcesClosed() {
+            Require(AuditContainerCustody.Closed(context,sourcePg,client) && AuditContainerCustody.Closed(context,sourceAudit,client));
+        }
+        private static void Validate(byte[] bytes,bool database,string pin) {
+            Require(bytes!=null && bytes.Length>=64 && bytes.Length<=262144);
+            string magic=database?"PGDMP":"IMMUBACKUP";
+            Require(System.Text.Encoding.ASCII.GetString(bytes,0,magic.Length)==magic && Digest(bytes)==pin);
+        }
+        public void Capture(System.Collections.IDictionary original,object worker,System.Collections.IDictionary store,bool database,
+                            Func<Tuple<int,byte[],byte[]>> reader) {
+            byte[] raw=null;
+            try {
+                Transition(database?Phase.Empty:Phase.Database,original,worker);
+                string id=Id(store,database);
+                if(!database)Require(Id(sourcePg,true)==sourcePgId && sourcePgId!=id);
+                var reply=reader();
+                raw=reply.Item2;
+                Require(reply.Item1==0 && reply.Item3!=null && raw!=null && raw.Length<=262144);
+                // immuadmin v1.11.2 directs its five-transaction success receipt to stderr.
+                string expected=database?"":"Backing up transactions from 1 to 5\nDone\n";
+                Require(reply.Item3.AsSpan().SequenceEqual(System.Text.Encoding.ASCII.GetBytes(expected)));
+                Require(state==Phase.Busy && Id(store,database)==id);
+                Check(original,worker);
+                string pin=Digest(raw);
+                Validate(raw,database,pin);
+                if(database) {
+                    pg=(byte[])raw.Clone();pgPin=pin;sourcePg=store;sourcePgId=id;state=Phase.Database;
+                }else{
+                    Require(Id(sourcePg,true)==sourcePgId);
+                    audit=(byte[])raw.Clone();auditPin=pin;sourceAudit=store;sourceAuditId=id;state=Phase.Both;
+                }
+            }catch{Dispose();throw;}
+            finally{if(raw!=null)Array.Clear(raw);}
+        }
+        public void Seal(System.Collections.IDictionary original,object worker) {
+            try{
+                Transition(Phase.Both,original,worker);SourcesClosed();
+                Validate(pg,true,pgPin);Validate(audit,false,auditPin);
+                state=Phase.Sealed;
+            }catch{Dispose();throw;}
+        }
+        public string Pin(bool database) {
+            Require(state==Phase.Sealed);Check(context,client);SourcesClosed();
+            return database?pgPin:auditPin;
+        }
+        public int Size(bool database) {
+            Require(state==Phase.Sealed);Check(context,client);SourcesClosed();
+            return database?pg.Length:audit.Length;
+        }
+        public void Restore(System.Collections.IDictionary original,object worker,System.Collections.IDictionary store,bool database,
+                            Action<byte[],string> dispatch) {
+            byte[] send=null;
+            try{
+                Transition(database?Phase.Sealed:Phase.DatabaseLoaded,original,worker);SourcesClosed();
+                string id=Id(store,database);
+                Require(id!=sourcePgId && id!=sourceAuditId);
+                if(!database)Require(Id(targetPg,true)==targetPgId && targetPgId!=id);
+                string pin=database?pgPin:auditPin;
+                send=database?pg:audit;
+                Validate(send,database,pin);
+                dispatch(send,pin);
+                Require(state==Phase.Busy && Id(store,database)==id);
+                Validate(send,database,pin);Check(original,worker);
+                if(database){
+                    targetPg=store;targetPgId=id;pg=null;state=Phase.DatabaseLoaded;
+                }else{
+                    Require(Id(targetPg,true)==targetPgId);
+                    targetAudit=store;audit=null;state=Phase.Loaded;
+                }
+            }catch{Dispose();throw;}
+            finally{if(send!=null)Array.Clear(send);}
+        }
+        public void Finish(System.Collections.IDictionary original,object worker) {
+            try{
+                Transition(Phase.Loaded,original,worker);SourcesClosed();
+                Require(AuditContainerCustody.Closed(context,targetPg,client) && AuditContainerCustody.Closed(context,targetAudit,client));
+            }finally{Dispose();}
+        }
+        public void Dispose() {
+            state=Phase.Closed;
+            if(pg!=null)Array.Clear(pg);
+            if(audit!=null)Array.Clear(audit);
+            pg=audit=null;
+        }
+    }
+
     // Trusted native worker only. A serialized result is never an import grant.
     public sealed class PublicSdkOutputLease : IDisposable {
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object,object> Attempts=new();

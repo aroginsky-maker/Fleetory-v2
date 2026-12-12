@@ -35,6 +35,18 @@ PUBLICATION_IMAGE_PROGRAM = "import subprocess,sys;sys.path.insert(0,'eng/pilot'
 PUBLICATION_IMAGE_PREP = '      - name: Prepare pinned public publication base\n        shell: pwsh\n        run: |\n          python3 -B -c "import subprocess,sys;sys.path.insert(0,\'eng/pilot\');import recovery_isolation;subprocess.run([\'docker\',\'pull\',recovery_isolation.IMAGE],check=True,timeout=120)"\n          if ($LASTEXITCODE -ne 0) { throw \'Pinned public publication base preparation failed.\' }\n\n'
 
 
+def owned_schema_steps(platform, executable):
+    python_arg = ' -Python (Get-Command ' + executable + ').Source'
+    for title, filename, argument in (
+            ('reduced native output limit', 'NativeReducedOutputLimit.Tests.ps1', python_arg),
+            ('owned schema early refusals', 'OwnedSchemaRefusals.Tests.ps1', ''),
+            ('original one-use SQL lease', 'OwnedSchemaSqlLease.Tests.ps1', ''),
+            ('generated archive pair', 'OwnedGeneratedPair.Tests.ps1', ''),
+            ('owned schema native reply contracts', 'OwnedSchemaNativeReplies.Tests.ps1', python_arg)):
+        command = './tests/Fleetory.Tools.Tests/' + filename + argument
+        yield command, f'      - name: Verify {title}{platform}\n        shell: pwsh\n        run: {command}\n'
+
+
 def controller_fault_step(case):
     label = {'eof':'EOF','death':'death','sql-death':'active SQL'}[case]
     return (f'      - name: Verify generated external controller {label} cleanup\n'
@@ -193,16 +205,12 @@ def validate(text):
         start=blocks[key].index(step);end=blocks[key].find('      - name:',start+len(step))
         assert blocks[key][start:end if end>=0 else len(blocks[key])].strip()==step.strip()
     for key, platform, executable in (('windows-tls-chain', ' on Windows', 'python'), ('quality', '', 'python3')):
-        for title, filename, argument in (
-                ('reduced native output limit', 'NativeReducedOutputLimit.Tests.ps1', ' -Python (Get-Command '+executable+').Source'),
-                ('owned schema early refusals', 'OwnedSchemaRefusals.Tests.ps1', ''),
-                ('original one-use SQL lease', 'OwnedSchemaSqlLease.Tests.ps1', ''),
-                ('owned schema native reply contracts', 'OwnedSchemaNativeReplies.Tests.ps1', ' -Python (Get-Command '+executable+').Source')):
-            command='./tests/Fleetory.Tools.Tests/'+filename+argument
-            step='      - name: Verify '+title+platform+'\n        shell: pwsh\n        run: '+command+'\n'
-            assert blocks[key].count(step)==1
-            start=blocks[key].index(step);end=blocks[key].find('      - name:',start+len(step))
-            assert blocks[key][start:end if end>=0 else len(blocks[key])].strip()==step.strip()
+        for command, step in owned_schema_steps(platform, executable):
+            assert blocks[key].count(step) == 1
+            assert blocks[key].count(command) == 1
+            start = blocks[key].index(step)
+            end = blocks[key].find('      - name:', start + len(step))
+            assert blocks[key][start:end if end >= 0 else len(blocks[key])].strip() == step.strip()
     for key, platform in (('windows-tls-chain', ' on Windows'), ('quality', '')):
         step=('      - name: Verify original data host binding refusals'+platform+'\n'
               '        shell: pwsh\n        run: ./tests/Fleetory.Tools.Tests/OriginalFourDataHostBinding.Tests.ps1\n')
@@ -962,15 +970,10 @@ class RecoveryCiLayoutTests(unittest.TestCase):
 
     def test_owned_schema_gates_cannot_be_omitted_duplicated_or_masked(self):
         for executable, platform in (('python',' on Windows'),('python3','')):
-            for title, filename, argument in (
-                    ('reduced native output limit','NativeReducedOutputLimit.Tests.ps1',' -Python (Get-Command '+executable+').Source'),
-                    ('owned schema early refusals','OwnedSchemaRefusals.Tests.ps1',''),
-                    ('original one-use SQL lease','OwnedSchemaSqlLease.Tests.ps1',''),
-                    ('owned schema native reply contracts','OwnedSchemaNativeReplies.Tests.ps1',' -Python (Get-Command '+executable+').Source')):
-                command='./tests/Fleetory.Tools.Tests/'+filename+argument
-                step='      - name: Verify '+title+platform+'\n        shell: pwsh\n        run: '+command+'\n'
-                for changed in ('',step+step,step.replace(command,command+'; exit 0')):
-                    self.refused(self.text.replace(step,changed))
+            for command, step in owned_schema_steps(platform, executable):
+                for changed in ('', step + step, step.replace(command, command + '; exit 0'),
+                                step + step.replace('Verify ', 'Repeat ')):
+                    self.refused(self.text.replace(step, changed))
 
 
 if __name__ == '__main__':

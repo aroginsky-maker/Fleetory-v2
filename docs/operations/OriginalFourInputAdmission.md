@@ -369,12 +369,12 @@ Phase 7.
 and permits one attempt per context, including failed attempts. It creates one
 originally claimed container from that image, verifies its stopped isolation
 profile and runs only `dotnet /tool/ServerBackendProbe.dll restore-schema`.
-The fixed profile has no network or mounts, a read-only root, UID/GID3322,
-cap-drop ALL, NNP, no restart, 256MiB, one CPU, 64PIDs and a 64MiB private tmpfs.
+The fixed profile has no network or mounts, a read-only root, UID/GID 3322,
+cap-drop ALL, NNP, no restart, 256 MiB, one CPU, 64 PIDs and a 64 MiB private tmpfs.
 
-The target window is75seconds and each native operation15seconds. Stdout is
-limited to262144bytes; the shared native runner permits smaller caller-selected
-limits while retaining its existing64MiB maximum and1MiB stderr limit. The
+The target window is 75 seconds. Each native operation has 15 seconds.
+Stdout is limited to 262144 bytes. The shared native runner retains its 64 MiB
+maximum and 1 MiB stderr limit. The
 response must have exactly five unique fields, bounded SQL and false database,
 HTTP and issuer flags. Parsing occurs once in the original SQL lease; plain SQL
 and its digest cannot import native ownership or replace that lease.
@@ -385,8 +385,7 @@ authorize ID/name adoption or cleanup; unknown create outcome and creator-death
 recovery remain open. Early-refusal, modeled native-response and actual reduced
 output-limit tests run in both existing OS jobs. The model never invokes Docker;
 its copied executable is held only as a public identity fixture and not executed.
-The separate native source-to-schema prototype does not yet establish generated
-backend integration, historical release provenance or complete runtime inventory.
+The scope of this gate ends with schema extraction.
 
 
 ## One-use native SQL handoff
@@ -398,12 +397,40 @@ container removal and confirmed absence. `TakeSql` then returns bytes exactly
 once to the same context/client while the original image and controller remain
 live. Premature completion/take, replay, malformed replies and failed claims
 cannot be repaired. JSON copies and another context/store/client cannot import
-the lease. The existing75-second clock is retained and an independent monotonic
+the lease. The existing 75-second clock is retained and an independent monotonic
 age prevents restarting that clock from extending the remaining allowance.
 
-Portable lease tests use modeled replies; the separate native source-to-schema
-prototype exercised this exact lease with public frozen sources and one actual
-schema execution. It did not start PostgreSQL/immudb/Server. Generated backend
-integration and removal of host-publish/schema use on that path remain open.
-The in-process lease does not authorize cleanup after its creator dies, prove
-historical release/SQL origin or replace original-data admission requirements.
+## Generated PostgreSQL and immudb archives
+
+`GeneratedPairCapture` is an in-process helper for a trusted fixture worker.
+Windows and Linux run `OwnedGeneratedPair.Tests.ps1` with modeled native replies.
+The worker retains responsibility for fixed commands, live process and network
+checks, input provenance, independent signed-state checks and resource cleanup.
+
+1. Open one capture with the original image context, client, controller check
+   and running owner clock. The 420-second outer limit includes elapsed time at
+   entry. Each separate container pair still has a 75-second work window.
+2. Capture the source PostgreSQL and audit streams in order under live claims.
+   The helper checks exit status, header and size (64 to 262144 bytes). It
+   requires quiet PostgreSQL stderr and the exact immuadmin 1.11.2 completion
+   message for transactions 1 through 5. This profile is specific to generated
+   fixtures. A different history requires its own validation.
+3. Remove both source containers and confirm absence with the original client
+   before sealing. Restore into distinct target claims. Pass each stream once
+   through a synchronous callback. The worker rechecks its SHA-256 immediately
+   before each native dispatch. A callback must throw on any failed operation.
+   The helper checks the bytes again and clears the transfer buffers on return
+   or failure. A failed handoff ends the attempt.
+4. Confirm target cleanup and finish. Archive digests, Docker IDs and JSON
+   receipts confer no replay or cleanup authority.
+
+A separate local prototype used the SDK-built image with fresh PostgreSQL and
+immudb containers. It verified matching contents across 18 tables and 24 rows,
+four events in five signed transactions, a new target signing key and one
+healthy Server start and stop. Its Docker orchestration remains outside the
+repository. The portable gate exercises the handoff contract only.
+
+The rehearsal used synthetic data. It did not read retained inputs or establish
+global atomicity, historical release provenance, recovery after creator death,
+a complete runtime inventory or production readiness. The original-data
+admission requirements still apply.
