@@ -14,7 +14,7 @@ function Invoke-PublicBuildImageTransaction([byte[]]$Archive,[string]$ExpectedCo
     if($sha -cne $ExpectedContextSha256){throw 'Public build transaction context refused.'}
     $fixture=[guid]::NewGuid().ToString('D')
     $context=@{Fixture=$fixture;Root='public-offline-build';ImageName=('fleetory-public-build-'+$fixture);
-        SourceContextSha256=$sha;SdkImage='mcr.microsoft.com/dotnet/sdk@sha256:8dd1a57fe6b7b8b1b357635db67e272c2f9e9d76d1dd0a32711c4c33c57d7b43';
+        SourceContextSha256=$sha;SdkImage='mcr.microsoft.com/dotnet/sdk@sha256:87de5cc6cb291ce3cea5db0565351abee0eb95fdb3ab0c436467ddef9ba652e3';
         ImageId=$null;ImageClaimed=$false}
     $client=$Native
     $clock=[Diagnostics.Stopwatch]::StartNew()

@@ -45,7 +45,7 @@ class RetainedRuntimeContracts(unittest.TestCase):
         retained,source=self.source()
         with self.assertRaises(ValueError):policy.runtime.prepare(source.session,source)
         self.assertEqual(len(policy.publication.SOURCES),40);self.assertEqual(len(policy.EXTRA_SOURCES),4)
-        self.assertEqual(policy.runtime.PROFILE_SHA256,'5402adcd0d010f4bc2e6b7c78d6f16ddbcbd3f3ad4ebab5f111e8c9fb17e034f')
+        self.assertEqual(policy.runtime.PROFILE_SHA256,'a1faa93a41f2fcd1c7f1a0ae0e069b9d7c5430634a9ba120cfd38874c04f619c')
         raw=policy.prepare(source.session,source,policy.measure_sources(source))
         with self.assertRaises(ValueError):policy.runtime.ProbeRuntimeBinding(source.session,raw,H(raw),source)
 

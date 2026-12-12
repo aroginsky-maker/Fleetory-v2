@@ -62,11 +62,11 @@ def _copy_dotnet(executable, root):
         source=executable.parent/name
         if source.exists():
             shutil.copytree(source,target/name,symlinks=True)
-    sdk=executable.parent/'sdk/10.0.402'
+    sdk=executable.parent/'sdk/10.0.405'
     if not sdk.is_dir():
-        raise ValueError('Selected public SDK402 is missing.')
+        raise ValueError('Selected public SDK is missing.')
     (target/'sdk').mkdir(mode=0o700)
-    shutil.copytree(sdk,target/'sdk/10.0.402',symlinks=True)
+    shutil.copytree(sdk,target/'sdk'/sdk.name,symlinks=True)
     for directory,_,_ in os.walk(target,followlinks=False):
         Path(directory).chmod(0o700)
     copied=target/executable.name

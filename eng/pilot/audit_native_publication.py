@@ -12,7 +12,7 @@ import audit_publication_namespace as ns
 
 packet,process,control=prep.packet,prep.process,prep.control
 SCHEMA='fleetory.native-publication-header.v1'
-SDK='10.0.402'
+SDK='10.0.405'
 MAX_MANIFEST,MAX_ACTION=12288,40000
 SOURCES=(*prep.SOURCES,'eng/pilot/audit_probe_bundle.py','eng/pilot/audit_publication_namespace.py',
     'eng/pilot/audit_native_publication.py','eng/pilot/HistoricalPublicPublication.ps1')

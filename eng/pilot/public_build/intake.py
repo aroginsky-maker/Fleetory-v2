@@ -16,7 +16,7 @@ files, control = code.files, code.control
 _LIVE = weakref.WeakKeyDictionary()
 LIFETIME = 420
 SDK_START_MARGIN = 305
-SDK_BYTES = (json.dumps({'sdk': {'version': '10.0.402', 'rollForward': 'disable'}},separators=(',',':'))+'\n').encode()
+SDK_BYTES = (json.dumps({'sdk': {'version': '10.0.405', 'rollForward': 'disable'}},separators=(',',':'))+'\n').encode()
 
 
 def require(value):

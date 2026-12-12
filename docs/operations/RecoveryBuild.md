@@ -36,6 +36,26 @@ an inherited base `CMD`; Server/signer must not inherit the runtime base's shell
 command. Port metadata is not a host port publication. Docker's optional Config
 fields are read using safe map lookups, including absent `Cmd`.
 
+## Runtime selection for new builds
+
+The current Server and signer recipes pin the ASP.NET 10.0.16 manifest
+index. Their normalized recipe hashes must match the reviewed Dockerfiles.
+The generated probe and configuration checks use the same base. CI selects
+SDK 10.0.405 with roll-forward disabled. The public offline builder pins
+the corresponding Linux amd64 SDK manifest. The two JWT entry points
+select Microsoft.Bcl.Cryptography 10.0.16 through central package management.
+See [Microsoft's security advisory](https://github.com/dotnet/runtime/security/advisories/GHSA-jhxf-6qff-p2jg)
+and the [release metadata](https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/10.0/releases.json).
+
+Preserve earlier release archives and receipts unchanged. The separate
+release reader can still inventory their code. This builder refuses either
+old Dockerfile even when the supplied archive checksum matches. It never
+rewrites a retained recipe or replaces a DLL inside historical evidence.
+A new release needs its own reviewed inputs, fresh builds, payload readback
+and provenance checks. A current base image alone cannot establish the
+package versions inside a published application. This change makes no
+claim about a deployed service or previous recovery runs.
+
 ## Verified local result on 2 November 2026
 
 Both pinned upstream references were accessible in their registries. Raw

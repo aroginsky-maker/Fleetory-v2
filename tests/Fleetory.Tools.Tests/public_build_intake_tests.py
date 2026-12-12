@@ -1,5 +1,6 @@
 from pathlib import Path
 import copy
+import json
 import datetime as dt
 import os
 import sys
@@ -41,7 +42,20 @@ class IntakeTests(unittest.TestCase):
 
     def test_generated_sdk_bytes_match_the_pinned_native_context(self):
         self.assertEqual(55,len(intake.SDK_BYTES))
-        self.assertEqual('d1bb820bf074027be921b263729d1fba343d34328f0c4b7484d10162287c059e',policy.digest(intake.SDK_BYTES))
+        self.assertEqual('9cbb87231f2538fc7e1dc9f7f6d112c522db995c55a86583dc499be3fdf519f4',policy.digest(intake.SDK_BYTES))
+
+        repo=Path(__file__).resolve().parents[2]
+        ci=json.loads((repo/'eng/global.ci.json').read_bytes())['sdk']
+        self.assertIs(ci.pop('allowPrerelease'),False)
+        self.assertEqual(json.loads(intake.SDK_BYTES),{'sdk':ci})
+        self.assertEqual(policy.DOCKERFILE.splitlines()[0],b'FROM '+policy.SDK.encode('ascii'))
+        transaction=(repo/'eng/pilot/PublicBuildImageTransaction.ps1').read_text(encoding='utf-8')
+        self.assertIn("SdkImage='"+policy.SDK+"'",transaction)
+
+    def test_previous_sdk_refused_even_with_matching_supplied_pin(self):
+        previous=intake.SDK_BYTES.replace(b'10.0.405',b'10.0.402')
+        self.sp['global.json']=pin(previous)
+        with self.assertRaises(ValueError):self.capture()
 
     def test_actual_frozen_capture_remains_original_after_paths_and_metadata_change(self):
         value=self.capture()

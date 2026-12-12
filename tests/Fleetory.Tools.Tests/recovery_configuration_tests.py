@@ -17,7 +17,7 @@ import recovery_files as files
 from recovery_tls import local_docker
 from recovery_tls_tests import generate_material
 
-RUNTIME = 'mcr.microsoft.com/dotnet/aspnet:10.0@sha256:de0ee358cdd672f7017a003bed21e9ac9ed48a27c922a59b18175b6e82fa7fee'
+RUNTIME = 'mcr.microsoft.com/dotnet/aspnet:10.0@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7'
 LABEL = 'fleetory.recovery.configuration.session'
 PRIVATE_TMPFS = 'rw,noexec,nosuid,size=32m,mode=0700,uid=1654,gid=1654'
 

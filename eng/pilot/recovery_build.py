@@ -13,14 +13,14 @@ import audit_archive as archive
 import release_inputs as release
 
 RECIPE_PINS = {
-    'server/Server.Dockerfile': '179d0b166b717c55eecff14c7c73ccca9d7b2938a286eb56680ec290d9454f9e',
-    'signer/Dockerfile': 'fd92f6f6abf18343f0a2ed593f9807e02eb9849fb045bfe25cebe6e8945641a4',
+    'server/Server.Dockerfile': '876f6b7188adc2ed8c3c0a9c24c8204dee83f6084952c8bffff658310c87a93e',
+    'signer/Dockerfile': '6075640a5e7e7a3142ebf9b8cb375eec854e8ae12d0623c29658fe6db0e553d3',
     'signer/.dockerignore': 'dd1d65bf6ad71a77ae3efc2e65dfd03e1fbcaa060146d6cdc7d58608b2f882d9',
     'signer/entrypoint.sh': '285963e09d3fa33544415a47d88a3e4735eb3bf17b10196ed21f342c1de5fd56',
     'keycloak/Dockerfile': 'de70cc0f47204505b20064129e8b5630db5a01cc0af4ab0bff908c268a3146b2',
 }
 BASES = {
-    'server': 'mcr.microsoft.com/dotnet/aspnet:10.0@sha256:de0ee358cdd672f7017a003bed21e9ac9ed48a27c922a59b18175b6e82fa7fee',
+    'server': 'mcr.microsoft.com/dotnet/aspnet:10.0@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7',
     'keycloak': 'quay.io/keycloak/keycloak:26.8.0@sha256:27b3230fbabb8c9ff3c66c864cf09dcd8a41aca82e5100679d109ef0eeb05741',
 }
 BASES['signer'] = BASES['server']

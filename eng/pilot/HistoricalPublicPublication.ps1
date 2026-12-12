@@ -17,7 +17,7 @@ function Invoke-HistoricalPublicPublication([string]$ExpectedPin,[string]$Python
         $env:DOTNET_ROOT=Split-Path $Dotnet -Parent;$env:DOTNET_ROOT_X64=$env:DOTNET_ROOT;$env:DOTNET_MULTILEVEL_LOOKUP='0'
         Assert-ImmuData ((Get-HistoricalInputFileHash $Dotnet 67108864).sha256 -ceq $header.dotnetSha256) 'publication-dotnet-pin'
         $sdk=Invoke-NativeBytes $Dotnet @('--version') $null 5
-        Assert-ImmuData ($sdk.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($sdk.Stderr) -and $sdk.Stdout.Trim() -ceq '10.0.402') 'publication-sdk'
+        Assert-ImmuData ($sdk.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($sdk.Stderr) -and $sdk.Stdout.Trim() -ceq '10.0.405') 'publication-sdk'
         $readyBytes=Send-PreparationReady $info;$readyPin=Get-ImmuDataHash $readyBytes
         $reservation=$null
         function Invoke-PublicationAction([string]$Mode,[byte[]]$Frame){

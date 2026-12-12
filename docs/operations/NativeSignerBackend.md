@@ -39,7 +39,7 @@ Its configuration is always generated and its key is newly created; no
 snapshot or retained share is loaded.
 
 The worker uses digest-pinned ASP.NET 10 runtime
-`sha256:de0ee358cdd672f7017a003bed21e9ac9ed48a27c922a59b18175b6e82fa7fee`.
+`sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7`.
 It shares only the network namespace of that positively owned network-none
 provider. The actual worker interfaces are checked to contain only loopback.
 No host listener, published port, bridge, route to a source service or live

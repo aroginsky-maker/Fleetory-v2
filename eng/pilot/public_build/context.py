@@ -11,12 +11,12 @@ import tarfile
 import hashlib
 from . import trust
 
-SDK = 'mcr.microsoft.com/dotnet/sdk@sha256:8dd1a57fe6b7b8b1b357635db67e272c2f9e9d76d1dd0a32711c4c33c57d7b43'
+SDK = 'mcr.microsoft.com/dotnet/sdk@sha256:87de5cc6cb291ce3cea5db0565351abee0eb95fdb3ab0c436467ddef9ba652e3'
 PROJECT = 'eng/ServerBackendProbe/ServerBackendProbe.csproj'
 ROOTS = ('.config/dotnet-tools.json', '.editorconfig', 'Directory.Build.props', 'Directory.Packages.props', 'Directory.Solution.targets', 'Fleetory.sln', 'NuGet.Config', 'global.json')
 MAX_CONTEXT = 67108864
 MAX_MEMBERS = 1024
-DOCKERFILE = b'FROM mcr.microsoft.com/dotnet/sdk@sha256:8dd1a57fe6b7b8b1b357635db67e272c2f9e9d76d1dd0a32711c4c33c57d7b43\nCOPY source/ /payload/source/\nCOPY packages/ /payload/packages/\nCOPY control/ /payload/control/\nUSER 65534:65534\nWORKDIR /work\nENTRYPOINT ["/usr/bin/timeout","--signal=TERM","--kill-after=5s","300s","/bin/sh","/payload/control/build.sh"]\n'
+DOCKERFILE = b'FROM ' + SDK.encode('ascii') + b'\nCOPY source/ /payload/source/\nCOPY packages/ /payload/packages/\nCOPY control/ /payload/control/\nUSER 65534:65534\nWORKDIR /work\nENTRYPOINT ["/usr/bin/timeout","--signal=TERM","--kill-after=5s","300s","/bin/sh","/payload/control/build.sh"]\n'
 
 def digest(value):
     return hashlib.sha256(value).hexdigest()

@@ -8,7 +8,7 @@ a backend, an image build or an issuer.
 
 The trusted host pins the dotnet executable and 36 selected source/build
 inputs. The native owner checks Git, the full selected code snapshot and
-SDK 10.0.402, then checks the source snapshot and dotnet bytes again around
+SDK 10.0.405, then checks the source snapshot and dotnet bytes again around
 publication. These are selected input measurements; they do not authenticate
 the complete compiler, package, task or SDK dependency closure.
 
@@ -41,7 +41,12 @@ Run native_publication_tests.py for generated contracts and
 native_publication.py for the actual public publisher. The latter checks a
 positive full manifest handoff, wrong code, wrong dotnet header pin, a private
 continuation refusal, a wrong output manifest and consumed launch replay.
-On a cold package cache, the fixture restores from the explicit public nuget.org\npackage source while retaining the repository audit settings and strict failures.\nOn Linux, a fixture-owned public SDK replica holds the selected muxer and SDK402\nwith private directory permissions; shared host permissions are unchanged. The\nreplica does not authenticate the complete dependency closure.\nCI requires both scripts on Windows and Linux without soft failures. No
+On a cold package cache, the fixture restores from the explicit public nuget.org
+package source while retaining the repository audit settings and strict failures.
+On Linux, the fixture holds the selected muxer and SDK 10.0.405 in a private
+directory. Shared host permissions remain unchanged. The replica does not
+authenticate the complete dependency closure.
+CI requires both scripts on Windows and Linux without soft failures. No
 original backups, credentials, private PKI, provider material or VPS access
 are required.
 

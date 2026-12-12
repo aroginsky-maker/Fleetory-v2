@@ -1,5 +1,5 @@
 #requires -Version 7.3
-$script:nativeSignerImage='mcr.microsoft.com/dotnet/aspnet:10.0@sha256:de0ee358cdd672f7017a003bed21e9ac9ed48a27c922a59b18175b6e82fa7fee'
+$script:nativeSignerImage='mcr.microsoft.com/dotnet/aspnet:10.0@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7'
 $script:nativeSignerTmpfs='rw,noexec,nosuid,nodev,size=32m,uid=1654,gid=1654,mode=0700'
 function Assert-NativeSigner([bool]$Condition,[string]$Category) {
     if(-not $Condition){throw ('Native signer fixture refused: '+$Category)}

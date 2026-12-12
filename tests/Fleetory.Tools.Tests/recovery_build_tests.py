@@ -65,6 +65,32 @@ class RecoveryBuildTests(unittest.TestCase):
             self.assertEqual(set(self.unpack(packets[role])), expected)
         self.assertEqual(self.unpack(packets['keycloak']), {'Dockerfile': self.keycloak.replace(b'\r\n', b'\n')})
 
+    def test_current_runtime_matches_the_generated_workers_and_ci(self):
+        import audit_probe_runtime as runtime
+        reference = build.BASES['server']
+        self.assertEqual(reference, build.BASES['signer'])
+        self.assertEqual(reference, runtime.probe.BASES[2])
+        self.assertIn('DOTNET_VERSION=10.0.16', runtime.ENVIRONMENT)
+        self.assertIn('ASPNET_VERSION=10.0.16', runtime.ENVIRONMENT)
+        for dockerfile in ('server/Server.Dockerfile', 'signer/Dockerfile'):
+            lines = (REPO / SOURCE[dockerfile]).read_text(encoding='utf-8').splitlines()
+            self.assertEqual([line for line in lines if line.startswith('FROM ')], ['FROM ' + reference])
+        for path in ('NativeSignerFixture.ps1', 'recovery_configuration_tests.py'):
+            self.assertIn(reference, Path(__file__).with_name(path).read_text(encoding='utf-8'))
+        self.assertIn('docker pull ' + reference, (REPO / '.github/workflows/quality.yml').read_text(encoding='utf-8'))
+
+    def test_previous_release_can_be_inventoried_but_cannot_select_the_old_runtime(self):
+        old = b'mcr.microsoft.com/dotnet/aspnet:10.0@sha256:de0ee358cdd672f7017a003bed21e9ac9ed48a27c922a59b18175b6e82fa7fee'
+        current = build.BASES['server'].encode('ascii')
+        for replaced in ({'server/Server.Dockerfile'}, {'signer/Dockerfile'}, {'server/Server.Dockerfile', 'signer/Dockerfile'}):
+            with self.subTest(replaced=replaced):
+                self.pin([(name, data.replace(current, old) if name in replaced else data, kind)
+                          for name, data, kind in self.members])
+                inventory, _ = build.release.read_verified(self.root, self.fixture.name, self.fixture.digest)
+                self.assertEqual(inventory['archiveSha256'], self.fixture.digest)
+                with self.assertRaises(build.archive.ArchiveError):
+                    self.contexts()
+
     def test_all_copied_runtime_payload_bytes_are_preserved(self):
         _, packets = self.contexts()
         originals = {name: packet for name, packet, _ in self.members}

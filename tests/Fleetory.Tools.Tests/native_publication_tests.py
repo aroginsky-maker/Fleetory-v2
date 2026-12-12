@@ -40,7 +40,7 @@ class NativePublicationContracts(unittest.TestCase):
     def test_header_matches_plan_manifest_and_selected_intent(self):
         value,info,intent,manifest=policy.inputs(self.header(),self.pin)
         self.assertEqual(info['headerSha256'],H(self.header()))
-        self.assertEqual(manifest,self.manifest);self.assertEqual(value['sdkVersion'],'10.0.402')
+        self.assertEqual(manifest,self.manifest);self.assertEqual(value['sdkVersion'],'10.0.405')
         self.assertEqual(policy.ns.admit(intent,H(intent))['manifestSha256'],H(manifest))
 
     def test_header_schema_and_field_set_closed(self):
@@ -48,7 +48,7 @@ class NativePublicationContracts(unittest.TestCase):
             with self.subTest(updates=updates),self.assertRaises(ValueError):policy.header(self.header(**updates),self.pin)
 
     def test_sdk_and_tool_pin_closed(self):
-        for updates in ({'sdkVersion':'10.0.401'},{'dotnetSha256':True},{'gitSha256':'A'*64}):
+        for updates in ({'sdkVersion':'10.0.401'},{'sdkVersion':'10.0.402'},{'dotnetSha256':True},{'gitSha256':'A'*64}):
             with self.subTest(updates=updates),self.assertRaises(ValueError):policy.header(self.header(**updates),self.pin)
 
     def test_manifest_pin_and_bound_enforced(self):
@@ -134,19 +134,19 @@ class NativePublicationContracts(unittest.TestCase):
                 with self.assertRaises((ValueError,RuntimeError)):fixture.restore_public(Path(sys.executable))
 
 
-    def test_private_sdk_replica_keeps_shared_permissions_and_selects_only_sdk402(self):
+    def test_private_sdk_replica_keeps_shared_permissions_and_selects_only_the_pinned_sdk(self):
         from private_runtime_fixture import _copy_dotnet
         source=self.root/'installed-sdk';source.mkdir()
         executable=source/'dotnet';executable.write_bytes(b'public muxer')
         source.chmod(0o775);original=source.stat().st_mode
-        for name in ('sdk/10.0.402','sdk/10.0.401','host/fxr/10.0.14','shared/runtime','packs/reference'):
+        for name in ('sdk/10.0.405','sdk/10.0.402','host/fxr/10.0.16','shared/runtime','packs/reference'):
             path=source/name;path.mkdir(parents=True);(path/'public.txt').write_bytes(b'public fixture')
         destination=self.root/'private';destination.mkdir()
         copied=_copy_dotnet(executable,destination)
         self.assertEqual(copied.read_bytes(),executable.read_bytes())
         self.assertEqual(source.stat().st_mode,original)
-        self.assertEqual(set(p.name for p in (copied.parent/'sdk').iterdir()),{'10.0.402'})
-        self.assertTrue((copied.parent/'host/fxr/10.0.14/public.txt').is_file())
+        self.assertEqual(set(p.name for p in (copied.parent/'sdk').iterdir()),{'10.0.405'})
+        self.assertTrue((copied.parent/'host/fxr/10.0.16/public.txt').is_file())
         if os.name=='posix':
             self.assertTrue(all(path.stat().st_mode&0o777==0o700 for path in [copied.parent,*[p for p in copied.parent.rglob('*') if p.is_dir()]]))
 

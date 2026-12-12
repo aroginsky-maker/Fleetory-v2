@@ -55,12 +55,16 @@ and final image receipt ID, without force or parent pruning; selected metadata
 for all three cached bases is preserved. Intermediate builder cache removal
 and operational cleanup after owner death are not claimed.
 
-Builds use the unchanged SDK pin in `eng/global.ci.json`. The local system has
-10.0.401, so the operator prepared an isolated 10.0.402 SDK for this rehearsal:
-the official archive SHA-512, safe ZIP paths, Microsoft executable signature and
-reported version were checked against [Microsoft release metadata](https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json).
-System SDK/CI configuration was not changed. Full unchanged local .NET tests
-are not repeated; the required CI quality jobs still run their configured suites.
+Current builds require SDK 10.0.405 and a digest-pinned ASP.NET 10.0.16
+runtime. The public build header, SDK container, offline global.json and CI
+selection must agree. The project keeps the machine-wide SDK unchanged.
+New publication and readback receipts are required after a pin change.
+
+The earlier rehearsal used a separate SDK 10.0.402 alongside the local
+10.0.401 installation. That run checked the archive SHA-512, ZIP paths,
+Microsoft executable signature and version against the
+[Microsoft release metadata](https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json).
+Its results apply only to that earlier toolchain.
 
 Publication hashes and byte counts are observed independently on each platform;
 compiler output, paths and per-controller image/context IDs may differ. These
