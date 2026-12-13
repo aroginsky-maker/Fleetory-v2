@@ -401,10 +401,17 @@ response must have exactly five unique fields, bounded SQL and false database,
 HTTP and issuer flags. Parsing occurs once in the original SQL lease; plain SQL
 and its digest cannot import native ownership or replace that lease.
 
-Known containers are removed and absence confirmed using the original context,
-store and client, even after controller loss. A malformed create reply does not
-authorize ID/name adoption or cleanup; unknown create outcome and creator-death
-recovery remain open. Early-refusal, modeled native-response and actual reduced
+The original worker keeps observing an outstanding schema creation for
+up to the existing 15-second call limit. It records even a transient loss
+of the controller. A full successful ID reply reaches the original custody
+table before the worker checks liveness again. On controller loss or
+unexpected creation diagnostics, the worker skips readiness and start.
+It removes the known container and checks its absence with the original
+context, store and client. A malformed reply gives no cleanup authority,
+including when the controller disappears during that call. Unknown creation
+outcomes and recovery after creator death remain open.
+
+Early-refusal, modeled native-response and actual reduced
 output-limit tests run in both existing OS jobs. The model never invokes Docker;
 its copied executable is held only as a public identity fixture and not executed.
 The scope of this gate ends with schema extraction.

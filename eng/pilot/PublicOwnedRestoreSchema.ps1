@@ -13,6 +13,7 @@ function Invoke-PublicOwnedRestoreSchema([string]$Docker,[string]$DockerSha256,[
     $image=[Fleetory.Pilot.AuditImageCustody]::Id($ImageContext,$ImageClient)
     $script:publicOwnedSchemaAttempts.Add($ImageContext,[object]::new()) # Failed attempts also consume; no reset or import.
     $clock=[Diagnostics.Stopwatch]::StartNew();$held=$null;$createdConfig=$false;$identifier=$null;$result=$null
+    $creation=@{OwnerLost=$false;Diagnostic=$false}
     $store=@{Session=[guid]::NewGuid().ToString('D');Name=('fleetory-sdk-schema-'+[guid]::NewGuid().ToString('N'));Role='public-restore-schema';Started=[DateTimeOffset]::UtcNow;Id=$null}
     if(-not $ImageContext.ContainsKey('Stores')){$ImageContext.Stores=[Collections.ArrayList]::new()}
     $null=$ImageContext.Stores.Add($store)
@@ -20,15 +21,21 @@ function Invoke-PublicOwnedRestoreSchema([string]$Docker,[string]$DockerSha256,[
         if([Fleetory.Pilot.AuditImageCustody]::Id($ImageContext,$ImageClient) -cne $image){throw 'Original schema image claim changed.'}
         if(-not $Cleanup){
             $alive=@(& $ControllerAlive)
-            if($alive.Count -ne 1 -or $alive[0] -isnot [bool] -or -not $alive[0] -or $clock.Elapsed.TotalSeconds -ge 75){throw 'Original schema controller unavailable or expired.'}
+            if($creation.OwnerLost -or $alive.Count -ne 1 -or $alive[0] -isnot [bool] -or -not $alive[0] -or $clock.Elapsed.TotalSeconds -ge 75){throw 'Original schema controller unavailable or expired.'}
         }
     }
     function Schema-Native([string[]]$Arguments,[switch]$Cleanup){
         Assert-SchemaOwner -Cleanup:$Cleanup
         $endpoint=if($IsWindows){'npipe:////./pipe/dockerDesktopLinuxEngine'}else{'unix:///var/run/docker.sock'}
-        $observer=if($Cleanup){$null}else{{param($Process,$Token) Assert-SchemaOwner}}
+        # Keep observing a bounded create, even if the controller disappears.
+        # The original custody call must see the unmodified reply before refusal.
+        $creating=$Arguments[0] -ceq 'create'
+        $observer=if($Cleanup){$null}elseif($creating){
+            {param($Process,$Token) try{Assert-SchemaOwner}catch{$creation.OwnerLost=$true}}
+        }else{{param($Process,$Token) Assert-SchemaOwner}}
         $reply=Invoke-NativeBytes $Docker (@('--config',$PrivateConfig,'--host',$endpoint)+$Arguments) -TimeoutSeconds 15 -ObserveProcess $observer -DockerClientEnvironment -ExecutableLease $held -OutputLimit 262144
-        Assert-SchemaOwner -Cleanup:$Cleanup
+        if($creating){$creation.Diagnostic=$reply.StderrBytes.Length -ne 0}
+        else{Assert-SchemaOwner -Cleanup:$Cleanup}
         return [Tuple]::Create($reply.ExitCode,$reply.StdoutBytes,$reply.StderrBytes)
     }
     try{
@@ -37,6 +44,8 @@ function Invoke-PublicOwnedRestoreSchema([string]$Docker,[string]$DockerSha256,[
         [Fleetory.Pilot.ExclusiveAuditDirectory]::Create($PrivateConfig);$createdConfig=$true
         $create=[Func[Tuple[int,byte[],byte[]]]]{Schema-Native @('create','--name',$store.Name,'--network=none','--read-only','--user=3322:3322','--cap-drop=ALL','--security-opt=no-new-privileges:true','--memory=256m','--cpus=1','--pids-limit=64','--restart=no','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=67108864,uid=3322,gid=3322,mode=0700','--entrypoint=dotnet',$image,'/tool/ServerBackendProbe.dll','restore-schema')}
         $identifier=[Fleetory.Pilot.AuditContainerCustody]::Create($ImageContext,$store,$ImageClient,$create)
+        Assert-SchemaOwner
+        if($creation.Diagnostic){throw 'Original schema creation diagnostic refused.'}
         if($null -ne $Ready){$null=& $Ready $identifier}
         $inspect=Schema-Native @('inspect',$identifier)
         if($inspect.Item1 -ne 0 -or $inspect.Item3.Length -ne 0){throw 'Original schema container inspection refused.'}

@@ -33,6 +33,12 @@ function Invoke-NativeBytes($File,[string[]]$Arguments,[int]$TimeoutSeconds,$Obs
   Check (($a[-3..-1] -join '|') -ceq ($script:fakeImage+'|/tool/ServerBackendProbe.dll|restore-schema')) 'image/schema argv changed'
   Check (($a -contains '--network=none') -and ($a -contains '--read-only') -and ($a -contains '--restart=no') -and ($a -contains '--user=3322:3322')) 'fixed create boundary changed'
   Check ($null -ne $ObserveProcess) 'create observer missing'
+  if($case -ceq 'loss-observed'){
+   $script:alive=$false
+   try{& $ObserveProcess $null ([Threading.CancellationToken]::None)}finally{$script:alive=$true}
+  }
+  if($case -cin @('loss-at-return','short-with-loss')){$script:alive=$false}
+  if($case -ceq 'create-stderr'){return Reply 0 $script:createReply 'unexpected diagnostic'}
   return Reply 0 $script:createReply
  }
  if($a[0] -ceq 'inspect'){
@@ -92,7 +98,8 @@ $mutations=@{
  'stderr'={ $script:runError='failed' }
  'exit-code'={ $script:runCode=1 }
 }
-$cases=@('normal','controller-loss','invalid-create')+@($mutations.Keys|Sort-Object)
+$duringCreate=@('loss-observed','loss-at-return','short-with-loss','create-stderr')
+$cases=@('normal','controller-loss','invalid-create')+$duringCreate+@($mutations.Keys|Sort-Object)
 foreach($case in $cases){
  $model=ModelImage;$script:config=Join-Path ([IO.Path]::GetTempPath()) ('owned-schema-model-'+[guid]::NewGuid().ToString('N'))
  $script:profile=Profile;$script:removed=$false;$script:alive=$true;$script:commands=[Collections.Generic.List[string]]::new()
@@ -100,12 +107,27 @@ foreach($case in $cases){
  $script:runReply='{"category":"restore-schema","databaseOpened":false,"httpHostStarted":false,"issuerActivated":false,"sql":"SELECT 1;"}'
  if($mutations.ContainsKey($case)){$null=& $mutations[$case]}
  if($case -ceq 'invalid-create'){$script:createReply+='extra'}
- $ready={param($Id)if($case -ceq 'controller-loss'){$script:alive=$false}}
- $failed=$false;$result=$null
- try{$result=Invoke-PublicOwnedRestoreSchema $Docker $pin $script:config $model.Context $model.Client {return $script:alive} $ready}catch{$failed=$true}
+ if($case -ceq 'short-with-loss'){$script:createReply=$script:fakeContainer}
+ $script:readyCalled=$false
+ $ready={param($Id)$script:readyCalled=$true;if($case -ceq 'controller-loss'){$script:alive=$false}}
+ $failed=$false;$result=$null;$reason=''
+ try{$result=Invoke-PublicOwnedRestoreSchema $Docker $pin $script:config $model.Context $model.Client {return $script:alive} $ready}
+ catch{$failed=$true;$reason=$_.Exception.GetBaseException().Message}
  Check ($failed -eq ($case -cne 'normal')) ('unexpected result '+$case)
  Check (-not (Test-Path -LiteralPath $script:config)) ('config cleanup '+$case)
- if($case -ceq 'invalid-create'){
+ if($case -cin $duringCreate){
+  $expected=switch($case){
+   'short-with-loss' {'Audit native ID reply refused.'}
+   'create-stderr' {'Original schema creation diagnostic refused.'}
+   default {'Original schema controller unavailable or expired.'}
+  }
+  Check (-not $script:readyCalled -and $reason -ceq $expected) ('creation refusal '+$case+' '+$reason)
+  if($case -cne 'short-with-loss'){
+   Check ($script:commands.Count -eq 3 -and $script:commands[1] -ceq ('rm|--force|'+$script:fakeContainer) -and
+          $script:commands[2] -ceq ('inspect|'+$script:fakeContainer)) ('known creation cleanup '+$case)
+  }
+ }
+ if($case -cin @('invalid-create','short-with-loss')){
   Check (-not $script:removed -and $script:commands.Count -eq 1) 'malformed create acquired cleanup or later native authority'
  }else{
   Check $script:removed ('original known container cleanup '+$case)
