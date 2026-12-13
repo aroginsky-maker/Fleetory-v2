@@ -21,14 +21,14 @@ class PeerTests(unittest.TestCase):
     def setUp(self):
         self.fixture=input_models.IntakeTests();self.fixture.setUp();self.addCleanup(self.fixture.doCleanups)
         self.root=Path(self.fixture.temp.name)
-        body={'sources':self.fixture.sp,'packages':self.fixture.pp,'crls':copy.deepcopy(self.fixture.cp)}
+        body={'checkout':vars(self.fixture.checkout),'sources':self.fixture.sp,'packages':self.fixture.pp,'crls':copy.deepcopy(self.fixture.cp)}
         for pin in body['crls'].values():
             for key in ('thisUpdate','nextUpdate'):pin[key]=pin[key].isoformat()
         (self.root/'peer-fixture.json').write_text(json.dumps(body),encoding='utf-8')
         self.expected=self.fixture.capture().take()
 
     def start(self,mode='normal'):
-        process=subprocess.Popen([sys.executable,'-I','-S','-B',str(Path(__file__).with_name('PublicBuildSourceFixture.py')),str(self.root.resolve(strict=True)),mode],
+        process=subprocess.Popen([sys.executable,'-I','-S','-B',str(Path(__file__).with_name('PublicBuildSourceFixture.py')),str(self.root.resolve(strict=True)),mode,self.fixture.selection],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         self.addCleanup(self.close,process)
         return process
@@ -46,6 +46,20 @@ class PeerTests(unittest.TestCase):
         end=peer.HEADER.size+length
         self.assertEqual(self.expected,raw[peer.HEADER.size:end])
         return raw[end:]
+
+    def test_rewritten_local_sources_and_fixture_snapshot_cannot_replace_parent_selection(self):
+        path=self.root/'peer-fixture.json'
+        body=json.loads(path.read_bytes())
+        changed=b'// unreviewed replacement'
+        (self.root/'source/src/Example.cs').write_bytes(changed)
+        body['sources']['src/Example.cs']=input_models.pin(changed)
+        body['checkout']=vars(input_models.tested_checkout(body['sources']))
+        path.write_text(json.dumps(body),encoding='utf-8')
+        child=self.start()
+        raw,error=child.communicate(input=peer.REQUEST,timeout=10)
+        self.assertEqual(37,child.returncode)
+        self.assertEqual(b'',raw)
+        self.assertEqual(b'Public input fixture refused; no contents logged.\n',error)
 
     def test_actual_child_transfers_exact_frame_and_closes_without_sdk_permit(self):
         p=self.start();raw,error=p.communicate(input=b'',timeout=10)

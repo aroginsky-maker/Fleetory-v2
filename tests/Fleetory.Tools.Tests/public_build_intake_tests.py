@@ -1,6 +1,8 @@
 from pathlib import Path
 import copy
 import json
+import hashlib
+from dataclasses import replace
 import datetime as dt
 import os
 import sys
@@ -18,6 +20,19 @@ from public_build import intake
 def pin(data):return {'bytes':len(data),'sha256':policy.digest(data)}
 
 
+CRYPTO = 'microsoft.bcl.cryptography'
+CRYPTO_NAME = CRYPTO+'.10.0.16.nupkg'
+
+
+def tested_checkout(pins, revision='1'*40):
+    # Independent fixture for the native controller's active global.json receipt.
+    lines = 'fleetory.historical.native-controller-code.v2\n'+revision+'\n'
+    for name in sorted(pins):
+        item = pins['eng/global.ci.json' if name == 'global.json' else name]
+        lines += name+'\n'+str(item['bytes'])+'\n'+item['sha256']+'\n'
+    return intake.TestedCheckout(revision, '2'*40, hashlib.sha256(lines.encode()).hexdigest())
+
+
 class IntakeTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='fleetory-public-intake-model-')
@@ -26,6 +41,8 @@ class IntakeTests(unittest.TestCase):
         for root in self.roots:root.mkdir()
         self.sources={n:('generated '+n).encode() for n in (*policy.ROOTS,policy.PROJECT)}
         self.sources['global.json']=intake.SDK_BYTES
+        self.sources['eng/global.ci.json']=(Path(__file__).resolve().parents[2]/'eng/global.ci.json').read_bytes()
+        self.sources['src/Example.cs']=b'// generated'
         for name,data in self.sources.items():
             if name=='global.json':continue
             p=self.roots[0]/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)
@@ -33,12 +50,139 @@ class IntakeTests(unittest.TestCase):
         self.package=b'generated unsigned package model'
         p=self.roots[1]/'p/1/p.1.nupkg';p.parent.mkdir(parents=True);p.write_bytes(self.package)
         self.pp={'p.1.nupkg':dict(pin(self.package),path='p/1/p.1.nupkg')}
+        self.crypto=b'generated package placeholder'
+        path=CRYPTO+'/10.0.16/'+CRYPTO_NAME
+        p=self.roots[1]/path;p.parent.mkdir(parents=True);p.write_bytes(self.crypto)
+        self.pp[CRYPTO_NAME]=dict(pin(self.crypto),path=path)
         self.crl=b'generated CRL model, no cryptographic signature proof'
         (self.roots[2]/'12345678.abcdef01.crl').write_bytes(self.crl)
         now=dt.datetime.now(dt.timezone.utc)
         self.cp={'12345678.abcdef01.crl':dict(pin(self.crl),thisUpdate=now-dt.timedelta(days=1),nextUpdate=now+dt.timedelta(days=1))}
 
-    def capture(self):return intake.capture(self.roots,self.sp,self.pp,self.cp)
+        self.checkout=tested_checkout(self.sp)
+        self.selection=intake.describe_selection(self.checkout,self.sp,self.pp,self.cp)['selectionSha256']
+
+    def capture(self):
+        return intake.capture(self.roots,self.sp,self.pp,self.cp,checkout=self.checkout,
+                              expected_selection_sha256=self.selection)
+
+    def refuse_before_open(self, **changes):
+        inputs=dict(trusted_roots=self.roots, expected_sources=self.sp, expected_packages=self.pp,
+                    expected_crls=self.cp, checkout=self.checkout, expected_selection_sha256=self.selection)
+        with patch.object(intake.control,'DirectoryLease') as opened:
+            with self.assertRaises((ValueError,intake.files.archive.ArchiveError)):
+                intake.capture(**{**inputs,**changes})
+            opened.assert_not_called()
+
+    def test_checkout_and_offline_snapshots_keep_distinct_global_bytes(self):
+        report=self.capture().report()
+        self.assertEqual(self.checkout.snapshot_sha256,report['checkoutSnapshotSha256'])
+        self.assertNotEqual(report['offlineSnapshotSha256'],report['checkoutSnapshotSha256'])
+        self.assertEqual(self.selection,report['selectionSha256'])
+        self.assertEqual(self.checkout.tree,report['tree'])
+        self.assertFalse(report['signatureVerificationPerformed'])
+        self.assertFalse(report['nativeExecutionAuthorized'])
+        ordered=dict(reversed(list(self.sp.items())))
+        self.assertEqual(self.selection,intake.describe_selection(self.checkout,ordered,self.pp,self.cp)['selectionSha256'])
+
+    def test_changed_checkout_or_delivery_pin_refused_before_any_open(self):
+        for altered in (replace(self.checkout,revision='f'*40), replace(self.checkout,tree='e'*40),
+                        replace(self.checkout,snapshot_sha256='d'*64), replace(self.checkout,tree='F'*40),
+                        replace(self.checkout,revision='1'*39), vars(self.checkout), None):
+            with self.subTest(altered=altered):
+                self.refuse_before_open(checkout=altered)
+        for changed in ('0'*64, None, True):
+            with self.subTest(changed=changed):
+                self.refuse_before_open(expected_selection_sha256=changed)
+
+    def test_extra_missing_renamed_or_repinned_source_refused(self):
+        name='src/Example.cs'
+        fewer={key:val for key,val in self.sp.items() if key!=name}
+        for pins in (fewer, {**fewer,'src/example.cs':self.sp[name]},
+                     {**self.sp,'src/Extra.cs':self.sp[name]}, {**self.sp,name:pin(b'replaced')}):
+            with self.subTest(paths=sorted(pins)):
+                self.refuse_before_open(expected_sources=pins)
+                self.refuse_before_open(expected_sources=pins,checkout=tested_checkout(pins))
+
+    def test_review_binds_current_sdk_runtime_and_build_controls(self):
+        for name in ('SDK','DOCKERFILE','SCRIPT'):
+            with self.subTest(name=name), patch.object(policy,name,'other' if name=='SDK' else b'other'):
+                self.refuse_before_open()
+        with patch.object(policy.trust,'render',return_value=b'other'):
+            self.refuse_before_open()
+        for data in (b'{}',self.sources['eng/global.ci.json'].replace(b'10.0.405',b'10.0.402')):
+            bad={**self.sp,'eng/global.ci.json':pin(data)}
+            with self.assertRaises(ValueError):
+                intake.describe_selection(tested_checkout(bad),bad,self.pp,self.cp)
+
+    def test_unreviewed_package_versions_or_revocation_windows_refused(self):
+        revised=dict(pin(b'replaced'),path=self.pp['p.1.nupkg']['path'])
+        self.refuse_before_open(expected_packages={**self.pp,'p.1.nupkg':revised})
+        moved={'p.2.nupkg':dict(pin(self.package),path='p/2/p.2.nupkg')}
+        self.refuse_before_open(expected_packages={CRYPTO_NAME:self.pp[CRYPTO_NAME],**moved})
+        other=copy.deepcopy(self.cp)
+        record=next(iter(other.values()))
+        record['nextUpdate']+=dt.timedelta(seconds=1)
+        self.refuse_before_open(expected_crls=other)
+        record['nextUpdate']=record['nextUpdate'].replace(tzinfo=None)
+        self.refuse_before_open(expected_crls=other)
+        stale=CRYPTO+'.10.0.2.nupkg'
+        old={stale:dict(pin(self.crypto),path=CRYPTO+'/10.0.2/'+stale)}
+        for packages in (old, {**self.pp,**old}, {**self.pp,**moved}, {'p.1.nupkg':self.pp['p.1.nupkg']}):
+            with self.assertRaises(ValueError):
+                intake.describe_selection(self.checkout,self.sp,packages,self.cp)
+
+    def test_all_selected_files_held_until_packaging_then_closed(self):
+        opened=[]
+        constructor=intake.code._HeldCode.__init__
+        prepare=policy.prepare
+
+        def observe(handle,*args):
+            constructor(handle,*args)
+            opened.append(handle)
+
+        def verify(*args):
+            self.assertEqual(len(self.sp)-1+len(self.pp)+len(self.cp),len(opened))
+            self.assertTrue(all(h.fd is not None and not os.get_inheritable(h.fd) for h in opened))
+            self.assertNotIn('global.json',[h.reference.path for h in opened])
+            return prepare(*args)
+
+        with patch.object(intake.code._HeldCode,'__init__',observe),patch.object(policy,'prepare',verify):
+            value=self.capture()
+        self.assertTrue(all(h.fd is None for h in opened))
+        self.assertTrue(value.take())
+
+    def test_replacement_during_packaging_or_late_failure_never_returns_capture(self):
+        prepare=policy.prepare
+        paths=(self.roots[0]/'src/Example.cs',self.roots[1]/'p/1/p.1.nupkg',self.roots[2]/next(iter(self.cp)))
+        for path in paths:
+            with self.subTest(path=path.name):
+                data=path.read_bytes()
+                reached=[]
+                def replace_input(*args):
+                    raw=prepare(*args)
+                    reached.append(True)
+                    # Identical bytes at a different identity must still be refused.
+                    other=path.with_suffix('.next')
+                    other.write_bytes(data)
+                    os.replace(other,path)
+                    return raw
+                with patch.object(policy,'prepare',replace_input):
+                    with self.assertRaises((ValueError,OSError,intake.files.archive.ArchiveError)):
+                        self.capture()
+                self.assertEqual([True],reached)
+                path.write_bytes(data)
+                path.with_suffix('.next').unlink(missing_ok=True)
+
+    def test_capture_budget_includes_final_held_file_check(self):
+        with patch.object(intake.time,'monotonic_ns',return_value=1) as clock:
+            prepare=policy.prepare
+            def delayed(*args):
+                raw=prepare(*args)
+                clock.return_value+=420_000_000_000
+                return raw
+            with patch.object(policy,'prepare',delayed),self.assertRaises(ValueError):
+                self.capture()
 
     def test_generated_sdk_bytes_match_the_pinned_native_context(self):
         self.assertEqual(55,len(intake.SDK_BYTES))
@@ -65,7 +209,8 @@ class IntakeTests(unittest.TestCase):
         self.sp[policy.PROJECT]['sha256']='0'*64
         raw=value.take()
         expected=policy.prepare(self.sources,{n:pin(v) for n,v in self.sources.items()},
-            {'p.1.nupkg':self.package},{'p.1.nupkg':pin(self.package)},
+            {'p.1.nupkg':self.package,CRYPTO_NAME:self.crypto},
+            {'p.1.nupkg':pin(self.package),CRYPTO_NAME:pin(self.crypto)},
             {'12345678.abcdef01.crl':self.crl},self.cp,dt.datetime.now(dt.timezone.utc))
         self.assertEqual(expected,raw)
         value.check_before_sdk()
