@@ -1,11 +1,31 @@
 #requires -Version 7.3
 . (Join-Path $PSScriptRoot 'PublicBuildImageTransaction.ps1')
+. (Join-Path $PSScriptRoot 'PilotNativeExecutableLease.ps1')
 if(-not ('Fleetory.Pilot.PublicBuildSourceTransport' -as [type])){
     Add-Type -Path (Join-Path $PSScriptRoot 'public_build/SourceTransport.cs')
 }
 
+# The surviving worker keeps the original executable lease live through disposal.
+# All pins come from that worker, independently of the child and its descriptor.
+function Start-PinnedPublicBuildSource(
+    [Fleetory.Pilot.NativeExecutableLease]$Executable,[byte[]]$Bootstrap,[string]$BootstrapSha256,
+    [byte[]]$CodeFrame,[string]$CodeSha256,[string]$SelectionSha256,[string]$ContextSha256,
+    [string]$Directory,[byte[]]$Descriptor,[Diagnostics.Stopwatch]$OriginalAge,
+    [int]$DeadlineMilliseconds,[scriptblock]$ControllerAlive){
+    if($null -eq $ControllerAlive -or $null -eq $Executable){throw 'Missing pinned source owner.'}
+    $launch=[Action[Diagnostics.Process]]{param($process)$Executable.Start($process)}.GetNewClosure()
+    $validate=[Action[Diagnostics.Process]]{param($process)[Fleetory.Pilot.NativeExecutableLease]::AssertStarted($process)}
+    $controller=[Func[bool]]{
+        $items=@(& $ControllerAlive)
+        return ($items.Count -eq 1 -and $items[0] -is [bool] -and $items[0])
+    }.GetNewClosure()
+    return [Fleetory.Pilot.PublicBuildSourceTransport]::StartPinned(
+        $Executable.GetLaunchPath(),$Bootstrap,$BootstrapSha256,$CodeFrame,$CodeSha256,
+        $SelectionSha256,$ContextSha256,$Directory,$Descriptor,$OriginalAge,$DeadlineMilliseconds,
+        $controller,$launch,$validate)
+}
+
 # Trusted surviving worker API only. A source process is not a recovery grant.
-# The caller owns executable/code admission and supplies the actual live transport.
 function Invoke-PublicBuildSourceTransaction(
     [Fleetory.Pilot.PublicBuildSourceTransport]$Source,[string]$ExpectedContextSha256,
     [scriptblock]$Native,[scriptblock]$ControllerAlive,[scriptblock]$UseImage){

@@ -229,3 +229,48 @@ signatures or revocation data, or prove recovery after creator death.
 The generated peer-test parent resolves its own temporary root before passing it to the isolated child. This normalizes Windows short-name aliases and lexical parent segments while retaining the child's strict canonical root check; production reader path checks are unchanged. Child startup failures include bounded fixture stderr in test diagnostics.
 
 Native SDK code must use the supplied `SourceAlive` callback throughout its lifecycle. The during-use source-death test verifies that this callback becomes false and original image custody still unwinds exactly once.
+
+### Pinned launch of the generated source child
+
+The surviving worker calls `Start-PinnedPublicBuildSource` with its live
+`NativeExecutableLease` and original stopwatch. It retains that lease until
+the transaction disposes its child. The worker must obtain the executable,
+bootstrap, module frame, selection and context pins independently. The tests
+measure generated fixtures locally. They establish continuity from those
+measurements only. The raw process constructor remains a transport test seam
+and cannot establish executable admission.
+
+The launcher freezes the reviewed bootstrap and module frame before starting
+Python with `-I -S -B -c`. It clears the environment except for SystemRoot
+on Windows. The script selects the fixed source entry. The publication
+entry retains its separate schema and 60-second deadline. The source entry
+accepts exactly 14 project modules, checks each digest and imports them from
+memory. The existing limits of 12 MiB per frame, 1 MiB per module and 8 MiB
+of decoded code still apply. The interpreter distribution, standard library,
+native dependencies and origin of the supplied pins require separate review.
+
+The parent withholds the input descriptor until the original child returns
+`FLTSRC01` and a SHA-256 digest over its actual interpreter arguments.
+Those arguments include the bootstrap text, code and selection pins, the
+generated root and a fresh challenge. The response binds this launch to its
+private pipes. It cannot authenticate an untrusted program on its own.
+Readiness has at most five seconds inside the original pre-SDK window. The
+parent checks the same process handle, executable lease, controller, working
+directory, argument list and environment before sending the descriptor,
+after capture and at permit and liveness checks. A refusal consumes the
+attempt. Only the original source child is stopped on launch failure.
+
+The descriptor uses strict JSON bounded to 256 KiB, the existing public
+catalog request limit. It names no command or script. The generated root
+has fixed source, package and CRL subdirectories. The original standalone
+test peer retains its 64 KiB fixture limit. Selection and context checks
+and all file, byte and time bounds still apply.
+
+Two additional Python tests cover the closed module set and the pinned
+worker path on Windows and Linux. Four transactions exercise success, a
+wrong selection, a wrong context and controller loss after image creation.
+Fourteen launch controls include a copied process, a closed executable lease,
+changed launch settings and a child started with a different challenge even
+though the caller restored the original argument list. These cases use
+generated inputs and simulated image replies. No actual SDK or recovery
+authority follows from the handshake.

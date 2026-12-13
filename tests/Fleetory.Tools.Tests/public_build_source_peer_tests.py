@@ -1,4 +1,5 @@
 from pathlib import Path
+import base64
 import copy
 import hashlib
 import json
@@ -16,6 +17,16 @@ sys.path.insert(0,str(Path(__file__).parent))
 from public_build import intake
 import public_build_intake_tests as input_models
 from public_build import peer
+from public_build import publication_bootstrap as loader
+
+
+def source_frame():
+    entries = {}
+    for name in sorted(loader.SOURCE_MODULES):
+        path = repo/'eng/pilot'/('/'.join(name.split('.'))+'.py')
+        data = path.read_bytes()
+        entries[name] = dict(source=base64.b64encode(data).decode('ascii'), sha256=hashlib.sha256(data).hexdigest())
+    return dict(schema='fleetory.source-code-frame.v1', modules=entries)
 
 
 class PeerTests(unittest.TestCase):
@@ -28,7 +39,7 @@ class PeerTests(unittest.TestCase):
         (self.root/'peer-fixture.json').write_text(json.dumps(body),encoding='utf-8')
         self.expected=self.fixture.capture().take()
 
-    def test_parent_pins_drive_the_actual_dotnet_source_transaction(self):
+    def powershell(self, marker, pinned=False):
         # Both pins come from the parent before the isolated child opens its files.
         python=Path(sys.executable).resolve(strict=True)
         pwsh=shutil.which('pwsh')
@@ -36,17 +47,55 @@ class PeerTests(unittest.TestCase):
         env=os.environ.copy()
         env['PATH']=str(python.parent)+os.pathsep+env['PATH']
         entry=Path(__file__).with_name('PublicBuildSourceTransaction.Tests.ps1')
-        proc=subprocess.run([pwsh,'-NoProfile','-NonInteractive','-File',str(entry),
+        args=[pwsh,'-NoProfile','-NonInteractive','-File',str(entry),
             '-FixtureRoot',str(self.root.resolve(strict=True)),
             '-PythonSha256',hashlib.sha256(python.read_bytes()).hexdigest(),
             '-SelectionSha256',self.fixture.selection,
-            '-ContextSha256',hashlib.sha256(self.expected).hexdigest()],
+            '-ContextSha256',hashlib.sha256(self.expected).hexdigest()]
+        if pinned:
+            frame=json.dumps(source_frame(),separators=(',',':')).encode()
+            (self.root/'source-code.json').write_bytes(frame)
+            (self.root/'fresh_server_pair.py').write_bytes(b'raise SystemExit(99)')
+            env['PYTHONPATH']=str(self.root)
+            script=Path(loader.__file__).read_bytes()
+            args.extend(['-PythonPath',str(python),'-BootstrapSha256',hashlib.sha256(script).hexdigest(),
+                         '-CodeSha256',hashlib.sha256(frame).hexdigest()])
+        proc=subprocess.run(args,
             stdin=subprocess.DEVNULL,capture_output=True,env=env,timeout=45,check=False)
         self.assertEqual(0,proc.returncode,proc.stderr[:2048].decode('utf-8','replace'))
-        marker=b'PASS 7 generated Python to .NET source transactions'
         self.assertEqual([marker],proc.stdout.splitlines())
         self.assertEqual(b'',proc.stderr)
         print(marker.decode('ascii'))
+
+    def test_parent_pins_drive_the_actual_dotnet_source_transaction(self):
+        self.powershell(b'PASS 7 generated Python to .NET source transactions')
+
+    def test_pinned_launch_and_original_process_survive_through_transaction(self):
+        self.powershell(b'PASS 4 pinned source transactions and 14 launch controls', pinned=True)
+
+    def test_closed_source_module_set_refuses_even_rehashed_invalid_frames(self):
+        frame = source_frame()
+        self.assertEqual(14, len(frame['modules']))
+        def check(value):
+            raw = json.dumps(value).encode()
+            return loader.source_modules(raw, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(loader.SOURCE_MODULES, check(frame).keys())
+        for mode in ('publication', 'missing', 'shadow', 'module-drift', 'entry'):
+            with self.subTest(mode=mode):
+                changed = copy.deepcopy(frame)
+                entries = changed['modules']
+                if mode == 'publication':
+                    changed['schema'] = 'fleetory.publication-code-frame.v1'
+                elif mode == 'missing':
+                    del entries['recovery_files']
+                elif mode == 'shadow':
+                    entries['os'] = entries['audit_archive']
+                elif mode == 'module-drift':
+                    entries['public_build.peer']['source'] = base64.b64encode(b'pass').decode('ascii')
+                else:
+                    changed['entry'] = 'public_build.publication_peer'
+                with self.assertRaises(ValueError):
+                    check(changed)
 
     def start(self,mode='normal'):
         process=subprocess.Popen([sys.executable,'-I','-S','-B',str(Path(__file__).with_name('PublicBuildSourceFixture.py')),str(self.root.resolve(strict=True)),mode,self.fixture.selection],

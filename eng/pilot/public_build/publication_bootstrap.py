@@ -1,4 +1,4 @@
-"""Fixed in-memory publication entry. Code digest is supplied by the original trusted launcher."""
+"""In-memory code loader. The trusted launcher fixes the entry and code digest."""
 import sys
 import os
 import hashlib
@@ -11,6 +11,12 @@ import importlib.util
 import threading
 
 MAX_FRAME = 12 * 1024 * 1024
+SOURCE_MODULES = frozenset((
+    'public_build.peer', 'public_build.context', 'public_build.trust', 'public_build.intake',
+    'historical.retained_code_lease', 'audit_native_preparation', 'audit_control_identity',
+    'audit_archive', 'audit_process_fence', 'audit_observation', 'fresh_server_pair',
+    'historical_audit_observation', 'historical_audit_restore', 'recovery_files',
+))
 
 
 def require(value):
@@ -36,13 +42,13 @@ def read_exact(length):
     return bytes(result)
 
 
-def admitted_modules(raw, expected):
+def _decode_modules(raw, expected, schema):
     require(type(raw) is bytes and 0 < len(raw) <= MAX_FRAME)
     require(type(expected) is str and re.fullmatch('[a-f0-9]{64}', expected))
     require(hashlib.sha256(raw).hexdigest() == expected)
     value = json.loads(raw, object_pairs_hook=unique)
     require(type(value) is dict and set(value) == {'schema', 'modules'})
-    require(value['schema'] == 'fleetory.publication-code-frame.v1')
+    require(value['schema'] == schema)
     entries = value['modules']
     require(type(entries) is dict and 0 < len(entries) <= 448)
     result, total = {}, 0
@@ -55,8 +61,19 @@ def admitted_modules(raw, expected):
         total += len(source)
         require(total <= 8388608)
         result[name] = source
-    require('public_build.publication_peer' in result)
     return types.MappingProxyType(result)
+
+
+def admitted_modules(raw, expected):
+    modules = _decode_modules(raw, expected, 'fleetory.publication-code-frame.v1')
+    require('public_build.publication_peer' in modules)
+    return modules
+
+
+def source_modules(raw, expected):
+    modules = _decode_modules(raw, expected, 'fleetory.source-code-frame.v1')
+    require(modules.keys() == SOURCE_MODULES)
+    return modules
 
 
 class MemorySource(importlib.abc.MetaPathFinder, importlib.abc.Loader):
@@ -86,21 +103,71 @@ class MemorySource(importlib.abc.MetaPathFinder, importlib.abc.Loader):
             exec(compile(self.modules[name], origin, 'exec', dont_inherit=True), module.__dict__)
 
 
-def main():
+def _install(expected, admit, lifetime):
     require(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode)
-    require(len(sys.argv) == 4)
     # Independent upper bound, including a stalled code frame and loader startup.
     def expire():
-        threading.Event().wait(60)
+        threading.Event().wait(lifetime)
         os._exit(37)
     threading.Thread(target=expire, daemon=True).start()
-    expected, root, nonce = sys.argv[1:]
     length = int.from_bytes(read_exact(4), 'big')
-    modules = admitted_modules(read_exact(length), expected)
-    sys.meta_path.insert(0, MemorySource(modules))
+    loader = MemorySource(admit(read_exact(length), expected))
+    sys.meta_path.insert(0, loader)
+    return loader
+
+
+def main():
+    require(len(sys.argv) == 4)
+    expected, root, nonce = sys.argv[1:]
+    _install(expected, admitted_modules, 60)
     # The entry and import namespace are fixed; neither wire input nor argv selects code.
     from public_build.publication_peer import serve
     serve(root, nonce)
+
+
+def _capture(root, selection):
+    import datetime as dt
+    from pathlib import Path
+    from public_build import intake
+
+    directory = Path(root)
+    require(directory.is_absolute() and directory.name.startswith('fleetory-public-intake-model-'))
+    require(directory.resolve(strict=True) == directory)
+    size = int.from_bytes(read_exact(4), 'big')
+    require(0 < size <= 262144)
+    plan = intake.code.packet.strict_json(read_exact(size), 262144)
+    intake.code.packet.keys(plan, 'checkout sources packages crls')
+    for pin in plan['crls'].values():
+        for key in ('thisUpdate', 'nextUpdate'):
+            pin[key] = dt.datetime.fromisoformat(pin[key])
+    roots = tuple(directory / name for name in ('source', 'packages', 'crls'))
+    return intake.capture(roots, plan['sources'], plan['packages'], plan['crls'],
+                          checkout=intake.TestedCheckout(**plan['checkout']),
+                          expected_selection_sha256=selection)
+
+
+def _source():
+    require(len(sys.argv) == 5 and sys.argv[0] == '-c')
+    expected, selection, root, nonce = sys.argv[1:]
+    require(re.fullmatch('[a-f0-9]{32}', nonce) and re.fullmatch('[a-f0-9]{64}', selection))
+    argv = sys.orig_argv[1:]
+    require(argv[:4] == ['-I', '-S', '-B', '-c'] and argv[5:] == sys.argv[1:])
+    loader = _install(expected, source_modules, 420)
+    from public_build.peer import serve_capture
+    require(all(getattr(sys.modules.get(name), '__loader__', None) is loader for name in SOURCE_MODULES))
+    # Bind readiness to the actual interpreter arguments, including the fixed
+    # script, both pins and the fresh challenge. The descriptor is still withheld.
+    proof = hashlib.sha256(b'\0'.join(word.encode('utf-8') for word in argv)).digest()
+    require(os.write(1, b'FLTSRC01' + proof) == 40)
+    serve_capture(_capture(root, selection), 0, 1)
+
+
+def source_main():
+    try:
+        _source()
+    except Exception:
+        os.write(2, b'Public source launch refused.\n')
+        sys.exit(37)
 
 
 if __name__ == '__main__':

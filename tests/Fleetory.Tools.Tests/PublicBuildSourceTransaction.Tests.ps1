@@ -1,8 +1,16 @@
-param([string]$FixtureRoot,[string]$PythonSha256,[string]$SelectionSha256,[string]$ContextSha256)
+param([string]$FixtureRoot,[string]$PythonSha256,[string]$SelectionSha256,[string]$ContextSha256,
+      [string]$PythonPath,[string]$BootstrapSha256,[string]$CodeSha256)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../../eng/pilot/PublicBuildSourceTransaction.ps1')
 $generated=$PSBoundParameters.Count -gt 0
-if($generated){
+$pinned=$PSBoundParameters.ContainsKey('PythonPath')
+if($pinned){
+    if($PSBoundParameters.Count -ne 7){throw 'Incomplete pinned fixture'}
+    . (Join-Path $PSScriptRoot 'PinnedPublicBuildSource.Tests.ps1')
+    $controls=Test-PinnedSourceLaunch
+    if($controls -ne 14){throw 'Incomplete source controls'}
+    $modes=@('normal','bad-selection','bad-context','controller-after-build')
+}elseif($generated){
     if($PSBoundParameters.Count -ne 4 -or (Split-Path -Leaf $FixtureRoot) -cnotlike 'fleetory-public-intake-model-*' -or
         $SelectionSha256 -cnotmatch '^[a-f0-9]{64}\z' -or $ContextSha256 -cnotmatch '^[a-f0-9]{64}\z'){throw 'Invalid generated fixture'}
     $executable=(Get-Command $(if($IsWindows){'python.exe'}else{'python3'}) -CommandType Application -ErrorAction Stop|Select-Object -First 1).Source
@@ -18,20 +26,27 @@ $cases=0
 foreach($case in $modes){
     $digest=if($case -ceq 'bad-context'){'0'*64}else{$ContextSha256}
     $clock=[Diagnostics.Stopwatch]::StartNew()
-    $start=[Diagnostics.ProcessStartInfo]::new($executable)
-    $start.UseShellExecute=$false;$start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
-    if($generated){
-        $pin=if($case -ceq 'bad-selection'){'0'*64}else{$SelectionSha256}
-        $mode=if($case -cin @('source-deadline','clock-restart')){'must-withhold'}elseif($case -ceq 'bad-context'){'normal'}else{'must-permit'}
-        $words=@('-I','-S','-B',(Join-Path $PSScriptRoot 'PublicBuildSourceFixture.py'),$FixtureRoot,$mode,$pin)
-    }else{
-        $mode=if($case -ceq 'bad-source'){'magic'}else{'normal'}
-        $words=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'PublicBuildTransportFixture.ps1'),$mode)
-    }
-    foreach($word in $words){$start.ArgumentList.Add($word)}
     $window=if($case -cin @('source-deadline','deadline-at-permit')){2000}else{10000}
-    $child=[Diagnostics.Process]::Start($start)
-    $source=[Fleetory.Pilot.PublicBuildSourceTransport]::new($child,$clock,(305000+$window))
+    if($pinned){
+        $lease=[Fleetory.Pilot.NativeExecutableLease]::new($PythonPath,$PythonSha256)
+        $options=New-PinnedFixtureOptions $lease $clock
+        if($case -ceq 'bad-selection'){$options.SelectionSha256='0'*64}
+        try{$source=Start-PinnedPublicBuildSource @options}catch{$lease.Dispose();throw}
+    }else{
+        $start=[Diagnostics.ProcessStartInfo]::new($executable)
+        $start.UseShellExecute=$false;$start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+        if($generated){
+            $pin=if($case -ceq 'bad-selection'){'0'*64}else{$SelectionSha256}
+            $mode=if($case -cin @('source-deadline','clock-restart')){'must-withhold'}elseif($case -ceq 'bad-context'){'normal'}else{'must-permit'}
+            $words=@('-I','-S','-B',(Join-Path $PSScriptRoot 'PublicBuildSourceFixture.py'),$FixtureRoot,$mode,$pin)
+        }else{
+            $mode=if($case -ceq 'bad-source'){'magic'}else{'normal'}
+            $words=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'PublicBuildTransportFixture.ps1'),$mode)
+        }
+        foreach($word in $words){$start.ArgumentList.Add($word)}
+        $child=[Diagnostics.Process]::Start($start)
+        $source=[Fleetory.Pilot.PublicBuildSourceTransport]::new($child,$clock,(305000+$window))
+    }
     $sourceFixture=@{builds=0;removes=0;inspects=0;uses=0;afterBuild=0;originalAge=$clock;alive=($case -cne 'controller-before-capture');image=('sha256:'+('d'*64))}
     $native={param([string[]]$Arguments,[byte[]]$Bytes)
         if($Arguments[0] -ceq 'build'){
@@ -76,9 +91,10 @@ foreach($case in $modes){
     try{$result=Invoke-PublicBuildSourceTransaction $source $digest $native $alive $use}
     catch{
         if($case -ceq 'normal'){throw}
-        if($case -ceq 'bad-context' -and $_.Exception.GetBaseException().Message -cne 'Source pin refused'){throw}
+        $refusal=if($pinned){'Source context request changed'}else{'Source pin refused'}
+        if($case -ceq 'bad-context' -and $_.Exception.GetBaseException().Message -cne $refusal){throw}
         $failed=$true
-    }
+    }finally{if($pinned){$lease.Dispose()}}
     if($generated){
         if($null -eq $source.SourceExitCode){throw 'Unconfirmed child exit'}
         if($case -ceq 'bad-selection'){
@@ -94,5 +110,6 @@ foreach($case in $modes){
     if(-not $replay -or $sourceFixture.builds -ne $expectedBuild){throw 'Source transaction replay reached native backend'}
     $cases++
 }
-if($generated){Write-Output "PASS $cases generated Python to .NET source transactions"}
+if($pinned){Write-Output "PASS $cases pinned source transactions and $controls launch controls"}
+elseif($generated){Write-Output "PASS $cases generated Python to .NET source transactions"}
 else{Write-Output "PASS $cases live source/image transaction cases; synthetic backend; no native resources"}
