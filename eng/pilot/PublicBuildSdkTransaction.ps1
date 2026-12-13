@@ -5,13 +5,14 @@
 function Invoke-PublicBuildSdkTransaction($NativeClient,$ImageContext,$ImageClient,
     [scriptblock]$ControllerAlive,[scriptblock]$Ready){
     $image=[Fleetory.Pilot.PublicBuildImageCustody]::Id($ImageContext,$ImageClient)
-    $session=& $NativeClient.BindSdk $ImageContext $ImageClient
     $client=$NativeClient.Invoke
+    $session=& $NativeClient.BindSdk $ImageContext $ImageClient
+    if(-not [object]::ReferenceEquals($client,$NativeClient.Invoke)){throw 'Public SDK client changed during binding.'}
     $stack=@{Fixture=$ImageContext.Fixture;ImageName=$ImageContext.ImageName;ImageId=$image;
         LifetimeSeconds=300;Stores=[Collections.Generic.List[object]]::new()}
     $store=@{Id=$null;Session=$session;Name=('fleetory-public-build-'+$session.Replace('-',''));Role='public-sdk';Started=[DateTimeOffset]::UtcNow}
     $stack.Stores.Add($store)
-    $id=$null;$output=$null;$clock=[Diagnostics.Stopwatch]::StartNew()
+    $id=$null;$output=$null;$exited=$false;$completed=$false;$clock=[Diagnostics.Stopwatch]::StartNew()
     $observed=@{State=$null;ExitCode=$null;OutputReady=$false}
     function Assert-SdkController {
         $alive=@(& $ControllerAlive)
@@ -53,17 +54,20 @@ function Invoke-PublicBuildSdkTransaction($NativeClient,$ImageContext,$ImageClie
         $arguments=Get-PublicBuildSdkArguments $image $session $ImageContext.SourceContextSha256
         $create=[Func[Tuple[int,byte[],byte[]]]]{& $client $arguments $null}
         $id=[Fleetory.Pilot.AuditContainerCustody]::Create($stack,$store,$client,$create)
+        Assert-SdkController
         $before=Inspect-Sdk
         if($before.State.Status -cne 'created' -or $before.State.Running){throw 'Public SDK not unstarted.'}
         Assert-SdkController
-        $started=& $client @('start',$id) $null
-        if($started.Item1 -ne 0 -or [Text.Encoding]::ASCII.GetString($started.Item2).Trim() -cne $id){throw 'Public SDK start refused.'}
+        $startSdk=[Func[Tuple[int,byte[],byte[]]]]{& $client @('start',$id) $null}
+        [Fleetory.Pilot.AuditContainerCustody]::StartSdk($stack,$store,$client,$startSdk)
+        Assert-SdkController
         $null=& $Ready $id
         while($true){
             Assert-SdkController
             $info=Inspect-Sdk
             if($info.State.Status -ceq 'exited'){throw 'Public SDK exited before output capture.'}
             if($info.State.Status -cne 'running' -or -not $info.State.Running){throw 'Public SDK state refused.'}
+            Assert-SdkController
             $readyState=& $client @('exec',$id,'/bin/sh','-c','test -f /work/publish.ready') $null
             if($readyState.Item1 -notin @(0,1) -or $readyState.Item2.Length -ne 0 -or $readyState.Item3.Length -ne 0){throw 'Public SDK readiness marker refused.'}
             if($readyState.Item1 -eq 0){$observed.OutputReady=$true;break}
@@ -86,6 +90,7 @@ function Invoke-PublicBuildSdkTransaction($NativeClient,$ImageContext,$ImageClie
             $info=Inspect-Sdk
             if($info.State.Status -ceq 'exited'){
                 if($info.State.ExitCode -ne 0){throw 'Public SDK final exit refused.'}
+                $exited=$true
                 break
             }
             if($info.State.Status -cne 'running'){throw 'Public SDK release state refused.'}
@@ -107,16 +112,20 @@ function Invoke-PublicBuildSdkTransaction($NativeClient,$ImageContext,$ImageClie
         $_.Exception.Data['PublicSdkDiagnostic']=$diagnostic
         throw
     }finally{
-        if($null -ne $id){
-            $owned=[Fleetory.Pilot.AuditContainerCustody]::Id($stack,$store,$client)
-            $remove=[Func[Tuple[int,byte[],byte[]]]]{& $client @('rm','--force',$owned) $null}
-            [Fleetory.Pilot.AuditContainerCustody]::Remove($stack,$store,$client,$remove)
-            $inspect=[Func[Tuple[int,byte[],byte[]]]]{& $client @('inspect',$owned) $null}
-            [Fleetory.Pilot.AuditContainerCustody]::ConfirmRemoval($stack,$store,$client,$inspect)
-            if(-not [Fleetory.Pilot.AuditContainerCustody]::Closed($stack,$store,$client)){throw 'Public SDK container closure refused.'}
+        try{
+            if($null -ne $id){
+                $owned=[Fleetory.Pilot.AuditContainerCustody]::Id($stack,$store,$client)
+                $remove=[Func[Tuple[int,byte[],byte[]]]]{& $client @('rm','--force',$owned) $null}
+                [Fleetory.Pilot.AuditContainerCustody]::Remove($stack,$store,$client,$remove)
+                $inspect=[Func[Tuple[int,byte[],byte[]]]]{& $client @('inspect',$owned) $null}
+                [Fleetory.Pilot.AuditContainerCustody]::ConfirmRemoval($stack,$store,$client,$inspect)
+                if(-not [Fleetory.Pilot.AuditContainerCustody]::Closed($stack,$store,$client)){throw 'Public SDK container closure refused.'}
+            }
+            if($exited){$output.Complete();$completed=$true}
+        }finally{
+            $clock.Stop()
+            if(-not $completed -and $null -ne $output){$output.Dispose()}
         }
-        $clock.Stop()
     }
-    $output.Complete()
     return $output
 }

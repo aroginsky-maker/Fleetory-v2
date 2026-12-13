@@ -1,0 +1,182 @@
+param([string]$FixtureRoot,[string]$PythonSha256,[string]$SelectionSha256,[string]$ContextSha256,
+      [string]$PythonPath,[string]$BootstrapSha256,[string]$CodeSha256)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot '../../eng/pilot/PublicBuildSourceTransaction.ps1')
+. (Join-Path $PSScriptRoot 'PinnedPublicBuildSource.Tests.ps1')
+. (Join-Path $PSScriptRoot 'PublicBuildSdkFixture.ps1')
+
+function Assert-Model($Condition,$Label){if(-not $Condition){throw "$Label ($($script:probe.Fault))"}}
+function New-ImageReply([string]$Text,[string]$ErrorText=''){
+    return [Tuple]::Create([int]($ErrorText.Length -gt 0),[Text.Encoding]::ASCII.GetBytes($Text),[Text.Encoding]::ASCII.GetBytes($ErrorText))
+}
+function Test-UnknownStartReceipt {
+    $id='a'*64
+    $store=@{Id=$null;Session=[guid]::NewGuid().ToString('D');Name='generated';Role='public-sdk';Started=$false}
+    $stack=@{Fixture='generated';ImageName='generated';ImageId=('sha256:'+('b'*64));LifetimeSeconds=300;Stores=@($store)}
+    $client=[object]::new()
+    $full=[Func[Tuple[int,byte[],byte[]]]]{New-ImageReply ($id+"`n")}
+    $null=[Fleetory.Pilot.AuditContainerCustody]::Create($stack,$store,$client,$full)
+    $attempt=@{Count=0}
+    $start=[Func[Tuple[int,byte[],byte[]]]]{$attempt.Count++;New-ImageReply $id}
+    Assert-PinnedRefusal {[Fleetory.Pilot.AuditContainerCustody]::StartSdk($stack,$store,$client,$start)} 'Audit native ID reply refused.'
+    Assert-PinnedRefusal {[Fleetory.Pilot.AuditContainerCustody]::StartSdk($stack,$store,$client,$start)} 'Audit container live custody refused: sdk-start.'
+    if($attempt.Count -ne 1){throw 'Repeated an ambiguous SDK start'}
+    [Fleetory.Pilot.AuditContainerCustody]::Remove($stack,$store,$client,$full)
+    $gone=[Func[Tuple[int,byte[],byte[]]]]{New-ImageReply '' ("Error: no such container: "+$id+"`n")}
+    [Fleetory.Pilot.AuditContainerCustody]::ConfirmRemoval($stack,$store,$client,$gone)
+}
+function New-ObservedSource($Options,$Lease,$Age){
+    # Only the death test observes the process, through the launching lease.
+    $start=[Action[Diagnostics.Process]]{param($p)$Lease.Start($p);$script:probe.Child=$p}
+    $check=[Action[Diagnostics.Process]]{param($p)[Fleetory.Pilot.NativeExecutableLease]::AssertStarted($p)}
+    return [Fleetory.Pilot.PublicBuildSourceTransport]::StartPinned(
+        $Lease.GetLaunchPath(),$Options.Bootstrap,$BootstrapSha256,$Options.CodeFrame,$CodeSha256,
+        $SelectionSha256,$ContextSha256,$FixtureRoot,$Options.Descriptor,$Age,$Options.DeadlineMilliseconds,
+        [Func[bool]]{return $script:probe.Active},$start,$check)
+}
+
+$dispatch={param([string[]]$Arguments,[byte[]]$InputBytes)
+    $m=$script:probe
+    $op=$Arguments[0]
+    if($op -ceq 'build'){
+        Assert-Model ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($InputBytes)).ToLowerInvariant() -ceq $ContextSha256) 'context bytes'
+        $m.Trace.Add('build')
+        return New-ImageReply ($m.Image+"`n")
+    }
+    if($op -ceq 'image'){
+        if(($Arguments -join ' ') -ceq ('image rm --no-prune '+$m.Image)){
+            $m.Trace.Add('image-rm')
+            return New-ImageReply ('Deleted: '+$m.Image+"`n")
+        }
+        Assert-Model (($Arguments -join ' ') -ceq ('image inspect '+$m.Image)) 'foreign image'
+        $m.Trace.Add('image-absent')
+        return New-ImageReply '' ('Error: no such image: '+$m.Image+"`n")
+    }
+    if($op -ceq 'create'){
+        $fixed=Get-PublicBuildSdkArguments $m.Image $m.Session $ContextSha256
+        Assert-Model (($fixed -join "`0") -ceq ($Arguments -join "`0")) 'SDK command'
+    }else{
+        Assert-Model ($Arguments[$(if($op -ceq 'rm'){2}else{1})] -ceq $m.ContainerId) 'foreign container'
+    }
+    $event=switch($op){
+        'exec' {if($Arguments[2] -ceq '/usr/bin/tar'){'copy'}elseif($Arguments[4] -clike 'printf*'){'release'}else{'marker'}}
+        'inspect' {if($m.Gone){'absent'}elseif($m.Released){'exit'}elseif($m.Started){'running'}else{'created'}}
+        default {$op}
+    }
+    $m.Trace.Add($event)
+    $reply=Invoke-GeneratedSdkReply $m $Arguments $InputBytes
+    if($m.Fault -ceq ('loss-'+$event)){$m.Active=$false}
+    if($m.Fault -ceq 'source-lost' -and $event -ceq 'start'){
+        $m.Child.Kill()
+        Assert-Model ($m.Child.WaitForExit(5000)) 'unconfirmed owned child exit'
+        $m.ChildExit=$m.Child.ExitCode
+    }
+    if($m.Fault -ceq 'late-start' -and $event -ceq 'created'){Start-Sleep -Milliseconds 2100}
+    return $reply
+}
+$bind={param($Context,$Client)
+    $m=$script:probe
+    Assert-Model ([object]::ReferenceEquals($Client,$dispatch)) 'replaced image client'
+    Assert-Model ([Fleetory.Pilot.PublicBuildImageCustody]::Id($Context,$Client) -ceq $m.Image) 'image ownership'
+    $m.Context=$Context
+    $m.Trace.Add('bind')
+    if($m.Fault -ceq 'bind-swap'){$m.Native.Invoke={throw 'replacement reached'}}
+    return $m.Session
+}
+$alive={return $script:probe.Active}
+$use={param($Output,$Context,$Client,$Age,$StillAlive)
+    $m=$script:probe
+    Assert-Model ([object]::ReferenceEquals($Age,$m.Age) -and [object]::ReferenceEquals($m.Context,$Context) -and
+        [object]::ReferenceEquals($Client,$dispatch) -and (& $StillAlive)) 'handoff identity'
+    Assert-Model ($Output.IsClosed() -and $m.Gone -and $m.Trace[-1] -ceq 'absent') 'delivery before absence'
+    $m.Output=$Output
+    $m.Trace.Add('use')
+    if($m.Fault -ceq 'no-take'){return $true}
+    if($m.Fault -ceq 'dispose-only'){$Output.Dispose();return $true}
+    $m.OutputReplyBuffer[0]=88
+    Assert-Model ([Text.Encoding]::UTF8.GetString($Output.Take()) -ceq 'generated output archive placeholder') 'live output'
+    Assert-PinnedRefusal {$Output.RequireDelivered($Context.Clone(),$Client)} 'Public SDK output handoff refused.'
+    Assert-PinnedRefusal {$Output.RequireDelivered($Context,[object]::new())} 'Public SDK output handoff refused.'
+    if($m.Fault -ceq 'late-loss'){$m.Active=$false}
+    if($m.Fault -ceq 'wrong-ack'){return 1}
+    return $true
+}
+$throughStart='build,bind,create,created,start'
+$throughCopy=$throughStart+',running,marker,copy'
+$throughExit=$throughCopy+',release,exit'
+$throughUse=$throughExit+',rm,absent,use'
+$cases=[ordered]@{
+    'normal'=$throughUse
+    'other-clock'=''
+    'bind-swap'='build,bind'
+    'create-unknown'='build,bind,create'
+    'loss-create'='build,bind,create,logs,rm,absent'
+    'late-start'='build,bind,create,created,logs,rm,absent'
+    'start-truncated'=($throughStart+',logs,rm,absent')
+    'start-diagnostic'=($throughStart+',logs,rm,absent')
+    'source-lost'=($throughStart+',logs,rm,absent')
+    'loss-copy'=($throughCopy+',logs,rm,absent')
+    'exit-code'=($throughStart+',running,logs,rm,absent')
+    'remove-unknown'=($throughExit+',rm')
+    'no-take'=$throughUse
+    'dispose-only'=$throughUse
+    'late-loss'=$throughUse
+    'wrong-ack'=$throughUse
+}
+Test-UnknownStartReceipt
+foreach($fault in $cases.Keys){
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $script:probe=@{Fault=$fault;Active=$true;Age=$clock;Image=('sha256:'+('b'*64));ContainerId=('c'*64)
+        Session=[guid]::NewGuid().ToString('D');Created=0;Removed=0;Inspected=0;Started=0;Copied=0;Gone=$false;Released=$false
+        Native=@{Invoke=$dispatch;BindSdk=$bind};Trace=[Collections.Generic.List[string]]::new();Context=$null;Output=$null}
+    $lease=[Fleetory.Pilot.NativeExecutableLease]::new($PythonPath,$PythonSha256)
+    $pipe=$null
+    try{
+        $options=New-PinnedFixtureOptions $lease $clock
+        $options.ControllerAlive=$alive
+        if($fault -ceq 'late-start'){$options.DeadlineMilliseconds=307000}
+        if($fault -ceq 'source-lost'){$pipe=New-ObservedSource $options $lease $clock}
+        else{$pipe=Start-PinnedPublicBuildSource @options}
+        $scope=if($fault -ceq 'other-clock'){[Diagnostics.Stopwatch]::StartNew()}else{$clock}
+        $failed=$false;$reason=''
+        try{$result=Invoke-PinnedPublicBuildSdkTransaction $pipe $scope $ContextSha256 $probe.Native $alive $use}
+        catch{
+            if($fault -ceq 'normal'){throw}
+            $reason=$_.Exception.GetBaseException().Message
+            $failed=$true
+        }
+        $trace=$cases[$fault]
+        if($trace){$trace+=',image-rm,image-absent'}
+        Assert-Model (($probe.Trace -join ',') -ceq $trace) "unexpected trace $($probe.Trace -join ',') after $reason"
+        Assert-Model ($failed -eq ($fault -cne 'normal')) 'unexpected admission'
+        $knownReasons=@{
+            'other-clock'='Original pinned source scope required'
+            'bind-swap'='Public SDK client changed during binding.'
+            'late-start'='Insufficient original SDK start window'
+            'start-truncated'='Audit native ID reply refused.'
+            'start-diagnostic'='Audit container live custody refused: sdk-start.'
+            'no-take'='Public SDK output handoff refused.'
+            'dispose-only'='Public SDK output handoff refused.'
+            'late-loss'='Public SDK output handoff refused.'
+            'wrong-ack'='SDK output acknowledgement refused.'
+        }
+        if($knownReasons.ContainsKey($fault)){Assert-Model ($reason -ceq $knownReasons[$fault]) "wrong refusal $reason"}
+        if($fault -ceq 'normal'){
+            Assert-Model ($result.imageClosed -and $result.result -and -not $result.nativeSdkLifecycleVerified -and -not $result.phase7Complete) 'scope'
+        }
+        $code=if($fault -ceq 'source-lost'){$probe.ChildExit}elseif($fault -ceq 'other-clock'){37}else{0}
+        Assert-Model ($null -ne $pipe.SourceExitCode -and $pipe.SourceExitCode -eq $code) 'source completion'
+        if($null -ne $probe.Context){
+            Assert-Model ([Fleetory.Pilot.PublicBuildImageCustody]::Closed($probe.Context,$dispatch)) 'image not closed'
+        }
+        if($null -ne $probe.Output){
+            Assert-PinnedRefusal {$null=$probe.Output.Take()} 'Public SDK output handoff refused.'
+        }
+        Assert-PinnedRefusal {Invoke-PinnedPublicBuildSdkTransaction $pipe $clock $ContextSha256 $probe.Native $alive $use} 'Source-only peer unavailable'
+        Assert-Model (($probe.Trace -join ',') -ceq $trace) 'replay reached client'
+    }finally{
+        try{if($null -ne $pipe){$pipe.Dispose()}}finally{$lease.Dispose()}
+    }
+}
+Write-Output "PASS $($cases.Count) pinned source to SDK transactions with generated replies"

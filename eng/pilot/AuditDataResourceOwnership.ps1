@@ -337,7 +337,7 @@ namespace Fleetory.Pilot {
         private readonly double priorSeconds;
         private readonly string image, container;
         private byte[] bytes;
-        private bool complete, consumed, disposed;
+        private bool complete, consumed, delivered, disposed;
         private static void Require(bool value) {
             if(!value) throw new InvalidOperationException("Public SDK output handoff refused.");
         }
@@ -353,11 +353,19 @@ namespace Fleetory.Pilot {
             container=AuditContainerCustody.Id(stack,store,sdkClient);
             Check();
         }
-        private void Check() {
-            Require(!disposed && process==Environment.ProcessId && thread==Environment.CurrentManagedThreadId &&
+        private void CheckSource() {
+            Require(process==Environment.ProcessId && thread==Environment.CurrentManagedThreadId &&
                 alive!=null && priorSeconds>=0 &&
                 priorSeconds+System.Diagnostics.Stopwatch.GetElapsedTime(capturedAt).TotalSeconds<310);
             Require(alive() && PublicBuildImageCustody.Id(imageContext,imageClient)==image);
+        }
+        private void Check() {Require(!disposed);CheckSource();}
+        // A callback result, disposal alone or a consumed failed attempt is insufficient.
+        public void RequireDelivered(System.Collections.IDictionary context,object client) {
+            Require(complete && consumed && delivered && disposed && bytes==null &&
+                ReferenceEquals(context,imageContext) && ReferenceEquals(client,imageClient) &&
+                ReferenceEquals(client,sdkClient) && AuditContainerCustody.Closed(stack,store,sdkClient));
+            CheckSource();
         }
         public static PublicSdkOutputLease Capture(System.Collections.IDictionary image,object imageClient,
             System.Collections.IDictionary stack,System.Collections.IDictionary store,object sdkClient,
@@ -390,7 +398,7 @@ namespace Fleetory.Pilot {
             try {
                 Check();
                 Require(complete && bytes!=null && AuditContainerCustody.Closed(stack,store,sdkClient));
-                result=(byte[])bytes.Clone();Check();return result;
+                result=(byte[])bytes.Clone();Check();delivered=true;return result;
             }
             catch {if(result!=null)Array.Clear(result,0,result.Length);throw;}
             finally {Dispose();}
@@ -654,7 +662,8 @@ namespace Fleetory.Pilot {
             internal readonly object Client, Stores;
             internal readonly object[] ContextValues, StoreValues;
             internal readonly int Process = Environment.ProcessId;
-            internal Tuple<int, byte[], byte[]> Creation, Inspection, Removal;
+            internal Tuple<int, byte[], byte[]> Creation, Inspection, Removal, SdkStart;
+            internal int SdkStartAttempted;
             internal string Id;
             internal int State; // Unknown create, live, removal attempted, closed.
             internal Claim(System.Collections.IDictionary context, System.Collections.IDictionary store, object client) {
@@ -693,6 +702,15 @@ namespace Fleetory.Pilot {
             return Get(context,store,client).Id;
         }
         public static string Id(System.Collections.IDictionary context, System.Collections.IDictionary store, object client) => Get(context,store,client).Id;
+        public static void StartSdk(System.Collections.IDictionary context, System.Collections.IDictionary store, object client,
+            Func<Tuple<int,byte[],byte[]>> operation) {
+            var claim=Get(context,store,client);
+            if(!Equals(store["Role"],"public-sdk") || !Equals(context["LifetimeSeconds"],300) || operation==null ||
+                System.Threading.Interlocked.Exchange(ref claim.SdkStartAttempted,1)!=0) throw Refused("sdk-start");
+            // A partial acknowledgement cannot renew the start or replace the create claim.
+            claim.SdkStart=AuditNativeReply.Hold(operation());
+            if(claim.SdkStart.Item3.Length!=0 || CompleteId(claim.SdkStart)!=Id(context,store,client)) throw Refused("sdk-start");
+        }
         public static bool Closed(System.Collections.IDictionary context, System.Collections.IDictionary store, object client) {
             var claim=Get(context,store,client,false);
             return System.Threading.Volatile.Read(ref claim.State)==3;

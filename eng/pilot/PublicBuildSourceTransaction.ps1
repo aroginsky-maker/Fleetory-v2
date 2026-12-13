@@ -1,5 +1,6 @@
 #requires -Version 7.3
 . (Join-Path $PSScriptRoot 'PublicBuildImageTransaction.ps1')
+. (Join-Path $PSScriptRoot 'PublicBuildSdkTransaction.ps1')
 . (Join-Path $PSScriptRoot 'PilotNativeExecutableLease.ps1')
 if(-not ('Fleetory.Pilot.PublicBuildSourceTransport' -as [type])){
     Add-Type -Path (Join-Path $PSScriptRoot 'public_build/SourceTransport.cs')
@@ -53,4 +54,53 @@ function Invoke-PublicBuildSourceTransaction(
         # Only the source-only child is stopped here; never its resource owner.
         $Source.Dispose()
     }
+}
+
+# Generated worker composition only. The caller holds the executable lease
+# and the original client. No command, resource ID or saved receipt is input.
+function Invoke-PinnedPublicBuildSdkTransaction(
+    [Fleetory.Pilot.PublicBuildSourceTransport]$Source,[Diagnostics.Stopwatch]$OriginalAge,
+    [string]$ExpectedContextSha256,$NativeClient,[scriptblock]$ControllerAlive,[scriptblock]$UseOutput){
+    if($null -eq $Source){throw 'Pinned public source required.'}
+    try{
+        $Source.RequirePinnedSdkWindow($OriginalAge)
+        if($NativeClient -isnot [hashtable] -or $NativeClient.Invoke -isnot [scriptblock] -or
+            $NativeClient.BindSdk -isnot [scriptblock] -or $null -eq $ControllerAlive -or $null -eq $UseOutput){
+            throw 'Pinned SDK transaction inputs refused.'
+        }
+        $dispatch=$NativeClient.Invoke
+        $binding=$NativeClient.BindSdk
+        $ownerAlive={
+            $values=@(& $ControllerAlive)
+            return ($values.Count -eq 1 -and $values[0] -is [bool] -and $values[0] -and
+                [object]::ReferenceEquals($dispatch,$NativeClient.Invoke) -and
+                [object]::ReferenceEquals($binding,$NativeClient.BindSdk))
+        }.GetNewClosure()
+        $runSdk=${function:Invoke-PublicBuildSdkTransaction}
+        $useImage={param($ImageContext,$ImageClient,$SourceAlive)
+            if(-not [object]::ReferenceEquals($ImageClient,$dispatch)){throw 'Original SDK client required.'}
+            # Keep both original references local to this nested closure.
+            $phase=@{Started=$false;Source=$Source;Age=$OriginalAge}
+            $sdkAlive={
+                if(-not (& $SourceAlive)){return $false}
+                if(-not $phase.Started){$phase.Source.RequirePinnedSdkWindow($phase.Age)}
+                return $true
+            }.GetNewClosure()
+            $ready={$phase.Started=$true}.GetNewClosure()
+            $output=& $runSdk $NativeClient $ImageContext $ImageClient $sdkAlive $ready
+            if($output -isnot [Fleetory.Pilot.PublicSdkOutputLease]){throw 'Expected a live SDK output lease.'}
+            try{
+                if(-not $output.IsClosed()){throw 'SDK container closure required before output use.'}
+                $ack=@(& $UseOutput $output $ImageContext $ImageClient $OriginalAge $sdkAlive)
+                $output.RequireDelivered($ImageContext,$ImageClient)
+                if($ack.Count -ne 1 -or $ack[0] -isnot [bool] -or -not $ack[0]){throw 'SDK output acknowledgement refused.'}
+                return $true
+            }finally{$output.Dispose()}
+        }.GetNewClosure()
+        $result=Invoke-PublicBuildSourceTransaction $Source $ExpectedContextSha256 $dispatch $ownerAlive $useImage
+        if($Source.SourceExitCode -ne 0 -or -not $result.imageClosed -or $result.result -isnot [bool] -or -not $result.result){
+            throw 'Pinned SDK transaction closure refused.'
+        }
+        return $result
+    }finally{$Source.Dispose()}
 }

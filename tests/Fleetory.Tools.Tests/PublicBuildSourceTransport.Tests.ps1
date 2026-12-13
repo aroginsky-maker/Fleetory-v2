@@ -17,6 +17,10 @@ foreach($mode in @('normal','oversize','magic','digest','truncated','stall','per
     $transport=[Fleetory.Pilot.PublicBuildSourceTransport]::new($process,$age,(305000+2000))
     $failed=$false
     try {
+        if($mode -ceq 'normal'){
+            try{$transport.RequirePinnedSdkWindow($age);throw 'Unpinned SDK admission accepted'}
+            catch{if($_.Exception.GetBaseException().Message -cne 'Original pinned source scope required'){throw}}
+        }
         $raw=$transport.Take($pin)
         if([Convert]::ToHexString($raw) -cne [Convert]::ToHexString($expected)) { throw 'Unexpected bytes' }
         $transport.RequestBeforeSdk()

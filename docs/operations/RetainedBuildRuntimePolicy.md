@@ -170,8 +170,8 @@ The one pre-start attempt is consumed before validation and rechecks CRL
 freshness with 305 seconds required for the 300-second SDK step and its
 margin. A report cannot reconstruct the live object, verify signatures or
 revocation, establish original release provenance, or grant execution or
-resource custody. Integrating the independently reviewed selection with the
-surviving SDK worker is still required.
+resource custody. The generated worker path below exercises this selection.
+An independently authenticated selection for native execution is still required.
 
 Portable tests cover simultaneous holds, replacement during assembly,
 hardlinks, changed checkout or SDK controls, changed inputs with recomputed
@@ -274,3 +274,39 @@ changed launch settings and a child started with a different challenge even
 though the caller restored the original argument list. These cases use
 generated inputs and simulated image replies. No actual SDK or recovery
 authority follows from the handshake.
+
+### Pinned source through SDK output
+
+`Invoke-PinnedPublicBuildSdkTransaction` joins the existing source, image and
+SDK transactions inside one trusted worker. It requires the original running
+stopwatch and a pinned source transport. The worker retains the executable
+lease and the native client until the transaction unwinds. The image and SDK
+operations share one dispatch callback. Replacing that callback or its SDK
+binding invalidates further work. Cleanup retains the original callback.
+
+Creating and inspecting the SDK container takes time after the Python
+permit. The parent checks again that more than 305 seconds remain in the
+original 420-second window before start. The fixed SDK command still has
+300 seconds. Controller and source checks continue through output delivery.
+The start attempt is consumed before dispatch. Its response must have exit
+code zero, the exact created ID with LF or CRLF, and empty stderr. An
+ambiguous response cannot authorize another start. The existing creation
+claim still controls removal. An unknown create yields no such claim.
+
+After a successful release and exit, the worker removes the SDK container
+and checks its absence before handing the live output lease to the consumer.
+The consumer must take the output once while the original image is live
+and return one Boolean true. A copied owner, an unused or discarded lease,
+or a failed read cannot establish delivery. The transaction returns only
+the bounded result and closes the image before disposing the source child.
+Any failed cleanup prevents success.
+
+The eleventh source peer test runs 16 transactions on both operating
+systems with an actual pinned Python child and generated Docker replies.
+It checks exact command order, a substituted clock or client, ambiguous
+create, start and removal replies, a late start, loss of the source or
+controller, a failed SDK exit, output handling and replay. A separate
+attempt to repeat a truncated start must make no second dispatch.
+These tests run no SDK container and publish no assembly. A real build,
+verification of signed packages and fresh revocation evidence, and
+independent recovery after owner death remain open.

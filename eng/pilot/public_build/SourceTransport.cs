@@ -261,6 +261,19 @@ public sealed class PublicBuildSourceTransport : IDisposable
             throw new InvalidOperationException("SDK handoff refused");
         started = true;
     }
+    // Entering the image callback is not the container start. Binding,
+    // creation and inspection must leave the same reserve at dispatch.
+    public void RequirePinnedSdkWindow(Stopwatch originalAge)
+    {
+        if (launch == null || !ReferenceEquals(age, originalAge))
+            throw new InvalidOperationException("Original pinned source scope required");
+        CheckPeer();
+        if (started && Remaining() <= SdkReserveMilliseconds)
+        {
+            revoked = true;
+            throw new IOException("Insufficient original SDK start window");
+        }
+    }
     public bool IsAlive()
     {
         try

@@ -39,14 +39,14 @@ class PeerTests(unittest.TestCase):
         (self.root/'peer-fixture.json').write_text(json.dumps(body),encoding='utf-8')
         self.expected=self.fixture.capture().take()
 
-    def powershell(self, marker, pinned=False):
+    def powershell(self, marker, pinned=False, driver='PublicBuildSourceTransaction.Tests.ps1'):
         # Both pins come from the parent before the isolated child opens its files.
         python=Path(sys.executable).resolve(strict=True)
         pwsh=shutil.which('pwsh')
         self.assertIsNotNone(pwsh)
         env=os.environ.copy()
         env['PATH']=str(python.parent)+os.pathsep+env['PATH']
-        entry=Path(__file__).with_name('PublicBuildSourceTransaction.Tests.ps1')
+        entry=Path(__file__).with_name(driver)
         args=[pwsh,'-NoProfile','-NonInteractive','-File',str(entry),
             '-FixtureRoot',str(self.root.resolve(strict=True)),
             '-PythonSha256',hashlib.sha256(python.read_bytes()).hexdigest(),
@@ -72,6 +72,10 @@ class PeerTests(unittest.TestCase):
 
     def test_pinned_launch_and_original_process_survive_through_transaction(self):
         self.powershell(b'PASS 4 pinned source transactions and 14 launch controls', pinned=True)
+
+    def test_pinned_source_sdk_lease_handoff(self):
+        self.powershell(b'PASS 16 pinned source to SDK transactions with generated replies',
+                        pinned=True, driver='PinnedSourceSdk.Tests.ps1')
 
     def test_closed_source_module_set_refuses_even_rehashed_invalid_frames(self):
         frame = source_frame()
