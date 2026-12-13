@@ -36,8 +36,25 @@ refuses the other container's observation under a foreign control session,
 checks that the sentinel is unchanged, and independently verifies removal of
 its two known IDs. An additional injected inspect failure checks removal of
 one further fresh container using the smaller identity-only inspection path.
-Fixture cleanup uses its own successful Docker receipts and
-checked identity fields; a binding report does not authorize cleanup.
+Fixture cleanup requires the original live client, successful Docker receipts
+and independently checked identity fields. A binding report grants no cleanup
+authority.
+
+The native acknowledgement fixture separates container creation from start.
+The original 30-second operation budget covers both calls, each capped at
+15 seconds. Only a successful create with a single full ID and its line ending
+can open the live scope. The client retains the full reply and a copy of the
+intent before starting by that exact ID. A start timeout, an unexpected reply
+or an expired budget blocks use while preserving the owner's cleanup path.
+A missing, truncated or ambiguous create reply grants no removal authority.
+The fixture never adopts a container by name, label or subsequent listing.
+
+The original owner unwinds each container before its corresponding untagged
+image, in reverse acquisition order, then removes the sentinel last. It checks
+absence independently and preserves the cached base. CI #461 timed out in
+the former combined launch and image cleanup failed. The actual outcome of
+that launch and the state of its resources are unknown. These tests do not
+prove cleanup after creator death or an unknown create outcome.
 
 The supplied Docker observation is validated metadata, not cryptographic
 authentication of the client, daemon, image origin or continuous runtime state.

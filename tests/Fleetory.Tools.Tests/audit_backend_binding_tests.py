@@ -319,5 +319,91 @@ class BackendBindingTests(unittest.TestCase):
                     resource.report()
 
 
+class CreateStartTests(unittest.TestCase):
+    def setUp(self):
+        from native_audit_resource_binding import NativeBinding
+        self.client = NativeBinding()
+        self.intent = dict(name='generated', labels={'purpose':'test'}, imageId=IMAGE_ID)
+        self.wire = (CONTAINER_ID+'\n').encode()
+        self.details = dict(id=CONTAINER_ID, name='/generated', labels={'purpose':'test'}, imageId=IMAGE_ID)
+        self.events = []
+
+    def dispatch(self, args, timeout=30):
+        self.events.append(args)
+        if args[:2] == ['container','ls']:
+            if 'id='+CONTAINER_ID in args and not any(x[:2]==['container','rm'] for x in self.events):
+                return self.wire
+            return b''
+        if args[0] in ('create','start'):
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, 15)
+            if args[0]=='create':
+                self.assertIn('--rm',args)
+                self.assertIn('--network=none',args)
+                self.assertNotIn('-d',args)
+            else:
+                self.assertEqual(args,['start', CONTAINER_ID])
+            return self.wire
+        if args[:2]==['container','inspect']:
+            return binding.canonical(self.details)
+        self.assertEqual(args,['container','rm','-f',CONTAINER_ID])
+        return self.wire
+
+    def test_split_start_preserves_original_identity_and_unwinds_exactly_once(self):
+        with patch.object(self.client, 'call', side_effect=self.dispatch):
+            with self.client.started(self.intent) as identifier:
+                self.assertEqual(identifier, CONTAINER_ID)
+                self.intent['labels'].clear()
+                for fake in (None,identifier,self.details,object()):
+                    with self.assertRaises(ValueError):
+                        self.client.cleanup(fake)
+            with self.assertRaises(ValueError):
+                self.client.cleanup()
+        self.assertEqual([event[:2] for event in self.events], [
+            ['container','ls'],['create','--pull=never'],['start',CONTAINER_ID],
+            ['container','ls'],['container','inspect'],['container','rm'],['container','ls']])
+
+    def test_start_failure_keeps_complete_receipt_for_identity_checked_cleanup(self):
+        for outcome in (TimeoutError(), b'', self.wire+self.wire, b'c'*64+b'\n'):
+            self.events.clear()
+            def fail(args, timeout=30):
+                data=self.dispatch(args, timeout)
+                if args[0]!='start':
+                    return data
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+            with patch.object(self.client, 'call', side_effect=fail):
+                with self.assertRaises((TimeoutError,ValueError)):
+                    with self.client.started(self.intent):
+                        self.fail('Failed start admitted')
+            self.assertEqual(sum(v[:2]==['container','rm']for v in self.events),1)
+            self.assertEqual(self.events[-1][:2],['container','ls'])
+
+    def test_unknown_create_does_not_adopt_or_start_by_name_or_partial_id(self):
+        for result in (TimeoutError(), b'', self.wire[:-1], self.wire+self.wire, b' '+self.wire):
+            with patch.object(self.client, 'call', side_effect=[b'',result]) as calls:
+                with self.assertRaises((TimeoutError,ValueError)):
+                    with self.client.started(self.intent):
+                        self.fail('Unexpected use')
+                self.assertEqual([c.args[0][0] for c in calls.call_args_list], ['container','create'])
+
+    def test_start_does_not_renew_the_original_budget(self):
+        with patch.object(self.client,'call',side_effect=self.dispatch), patch('time.monotonic',side_effect=[0,30]):
+            with self.assertRaises(ValueError):
+                with self.client.started(self.intent):
+                    self.fail('Late start admitted')
+        self.assertFalse(any(v[0]=='start'for v in self.events))
+        self.assertEqual(self.events[-2][:2],['container','rm'])
+
+    def test_identity_change_blocks_removal_even_after_successful_start(self):
+        self.details['imageId']='sha256:'+'f'*64
+        with patch.object(self.client,'call',side_effect=self.dispatch):
+            with self.assertRaises(ValueError):
+                with self.client.started(self.intent):
+                    pass
+        self.assertFalse(any(v[:2]==['container','rm']for v in self.events))
+
+
 if __name__ == '__main__':
     unittest.main()

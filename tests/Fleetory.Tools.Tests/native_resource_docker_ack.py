@@ -23,31 +23,29 @@ def run():
         session = stack.enter_context(policy.payload.control.claim(directory, raw, policy.packet.digest(raw)))
         raw = policy.linked.container.prepare(session, base['id'])
         sentinel = policy.linked.container.ContainerBinding(session, raw, policy.packet.digest(raw))
-        try:
-            sentinel_id = client.base.create(sentinel.intent)
+        targets = []
+        with ExitStack() as owned:
+            sentinel_id = owned.enter_context(client.base.started(sentinel.intent))
             before = client.base.observed(sentinel_id)
             def build(held, root):
                 raw = policy.linked.image.prepare(held, base['id'], base['layers'])
                 source = policy.linked.image.ImageBinding(held, raw, policy.packet.digest(raw))
-                image_id = client.images.build(source.intent, root)
+                image_id = owned.enter_context(client.images.built(source.intent, root))
                 source.bind(policy.prep.canonical(client.images.observed(image_id)), image_id)
                 raw = policy.linked.prepare(held, source)
                 target = policy.linked.LinkedContainerBinding(held, raw, policy.packet.digest(raw), source)
-                identifier = client.derived.create(target.intent)
+                identifier = owned.enter_context(client.derived.started(target.intent))
+                targets.append(identifier)
                 target.bind(policy.prep.canonical(client.derived.observed(identifier)), identifier)
                 return source, target
             proof = acknowledge(build, ('positive', 'bad-offer', 'owner-exit'))
             policy.packet.require(client.base.observed(sentinel_id) == before)
-        finally:
-            client.derived.cleanup()
-            client.base.cleanup()
-            client.images.cleanup()
-            after = policy.packet.strict_json(client.images.call(['image', 'inspect', '--format', FORMAT, policy.linked.image.IMAGE]),
-                policy.linked.container.MAX_OBSERVATION)
-            policy.packet.require(after == base)
-    policy.packet.require(len(client.images.image_receipts) == len(client.derived.receipts) == 3 and len(client.base.receipts) == 1)
+        after = policy.packet.strict_json(client.images.call(['image', 'inspect', '--format', FORMAT, policy.linked.image.IMAGE]),
+            policy.linked.container.MAX_OBSERVATION)
+        policy.packet.require(after == base)
+    policy.packet.require(len(client.images.image_receipts) == len(targets) == len(set(targets)) == 3 and sentinel_id not in targets)
     return dict(schema='fleetory.generated-native-resource-docker.v1', verified=True, dockerVersion=version,
-        native=proof, builtUntaggedImages=3, createdDerivedContainers=3, foreignFixtureContainers=1,
+        native=proof, separateCreateStartReceipts=4, cleanupInReverseOrder=True, builtUntaggedImages=3, createdDerivedContainers=3, foreignFixtureContainers=1,
         genuineBuildAndCreateReceiptsUsed=True, selectedInspectFieldsOnly=True, sentinelPreserved=True,
         ownedContainersAbsent=True, ownedImagesAbsent=True, baseCachePreserved=True, mutableTagsCreated=0,
         cleanupAuthorityFromFixtureReceiptsOnly=True, originalInputsRead=False, originalPrivatePkiUsed=False,

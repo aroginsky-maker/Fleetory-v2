@@ -1,10 +1,13 @@
 """Two fresh empty local containers and three generated control sessions. No original data."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from copy import deepcopy
+import time
 import json
 from pathlib import Path
 import re
 import tempfile
 import uuid
+from weakref import WeakKeyDictionary
 from unittest.mock import patch
 
 from audit_backend_binding_tests import binding, control, control_plan
@@ -24,6 +27,19 @@ FIELDS = dict(id='.Id', name='.Name', imageId='.Image', created='.Created', labe
     publishAllPorts='.HostConfig.PublishAllPorts')
 FORMAT = '{"schema":"fleetory.audit-generated-container-observation.v1",' + ','.join(
     json.dumps(name) + ':{{json ' + path + '}}' for name, path in FIELDS.items()) + '}'
+
+
+_RUNNING = WeakKeyDictionary()
+
+
+def consume_scope(held, scope, legacy):
+    if scope is None:
+        # Only untouched legacy clients may walk the old receipt list.
+        binding.packet.require(held is None)
+        return reversed(legacy)
+    binding.packet.require(held and held[-1][0] is scope)
+    _, reply, frozen = held.pop()
+    return [(reply.decode('ascii').rstrip('\r\n'), frozen)]
 
 
 class NativeBinding(DockerRehearsal):
@@ -54,20 +70,44 @@ class NativeBinding(DockerRehearsal):
     def command(self, intent):
         return binding.COMMAND
 
-    def create(self, intent):
+    def _arguments(self, intent):
         existing = self.call(['container', 'ls', '-a', '--no-trunc', '--filter', 'name=^/' + intent['name'] + '$', '--format', '{{.ID}}'])
         binding.packet.require(not existing.strip())
         args = self.arguments(intent)
         for name, value in intent['labels'].items():
             args.extend(['--label', name + '=' + value])
-        identifier = self.call(args + [self.source_reference(intent), *self.command(intent)]).decode().strip()
+        return args + [self.source_reference(intent), *self.command(intent)]
+
+    def create(self, intent):
+        identifier = self.call(self._arguments(intent)).decode().strip()
         binding.packet.require(re.fullmatch('[a-f0-9]{64}', identifier))
         self.receipts.append((identifier, intent))
         return identifier
 
-    def cleanup(self):
-        # Fixture authority is its own successful Docker create receipt, not the metadata gate.
-        for identifier, intent in reversed(self.receipts):
+    @contextmanager
+    def started(self, intent):
+        """Hold an exact successful create reply across start, use and removal."""
+        frozen = deepcopy(intent)
+        args = self._arguments(frozen)
+        binding.packet.require(args[:2] == ['run', '-d'] and '--rm' in args)
+        deadline = time.monotonic() + 30
+        reply = self.call(['create', *args[2:]], timeout=15)
+        binding.packet.require(type(reply) is bytes and re.fullmatch(rb'[a-f0-9]{64}\r?\n', reply))
+        scope = object()
+        _RUNNING.setdefault(self, []).append((scope, reply, frozen))
+        identifier = reply[:64].decode('ascii')
+        try:
+            remaining = deadline - time.monotonic()
+            binding.packet.require(remaining > 0)
+            started = self.call(['start', identifier], timeout=min(15, remaining))
+            binding.packet.require(started == reply and time.monotonic() < deadline)
+            yield identifier
+        finally:
+            # This live scope owns the full response even if start never replies.
+            self.cleanup(scope)
+
+    def cleanup(self, scope=None):
+        for identifier, intent in consume_scope(_RUNNING.get(self), scope, self.receipts):
             present = self.listed_id(identifier)
             if present:
                 binding.packet.require(present == [identifier])

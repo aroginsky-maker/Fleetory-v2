@@ -1,5 +1,7 @@
 """Fresh local label-only untagged builds; no container, private input or original service."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from copy import deepcopy
+from weakref import WeakKeyDictionary
 import json
 from pathlib import Path
 import tempfile
@@ -9,6 +11,7 @@ from unittest.mock import patch
 from audit_backend_binding_tests import control_plan
 from audit_image_binding_tests import image, control
 from recovery_isolation_tests import DockerRehearsal
+from native_audit_resource_binding import consume_scope
 
 FORMAT = ('{"schema":"fleetory.audit-generated-image-observation.v1","id":{{json .Id}},'
     '"tags":{{if .RepoTags}}{{json .RepoTags}}{{else}}[]{{end}},'
@@ -18,6 +21,9 @@ FORMAT = ('{"schema":"fleetory.audit-generated-image-observation.v1","id":{{json
 MINIMUM = ('{"id":{{json .Id}},"tags":{{if .RepoTags}}{{json .RepoTags}}{{else}}[]{{end}},'
     '"digests":{{if .RepoDigests}}{{json .RepoDigests}}{{else}}[]{{end}},'
     '"labels":{{json .Config.Labels}},"parent":{{json .Parent}}}')
+
+
+_BUILDS = WeakKeyDictionary()
 
 
 class NativeImages(DockerRehearsal):
@@ -38,6 +44,9 @@ class NativeImages(DockerRehearsal):
         return image.packet.strict_json(self.call(['image', 'inspect', '--format', FORMAT, identifier]), image.container.MAX_OBSERVATION)
 
     def build(self, intent, directory):
+        return self._build(intent, directory, None)
+
+    def _build(self, intent, directory, scope):
         empty = directory / ('context-' + uuid.uuid4().hex)
         empty.mkdir(mode=0o700)
         with control.DirectoryLease(empty) as held:
@@ -48,6 +57,9 @@ class NativeImages(DockerRehearsal):
             # Quiet build stdout is the separate immutable-ID receipt. No tag is requested.
             identifier = result.decode('ascii').strip()
             image.image_id(identifier)
+            if scope is not None:
+                image.packet.require(result in ((identifier+'\n').encode(), (identifier+'\r\n').encode()))
+                _BUILDS.setdefault(self, []).append((scope, result, deepcopy(intent)))
             self.image_receipts.append((identifier, intent))
             held.check()
             image.packet.require(list(empty.iterdir()) == [])
@@ -60,8 +72,18 @@ class NativeImages(DockerRehearsal):
         # Include tagged and intermediate objects too; absence is not a dangling-only query.
         return self.call(['image', 'ls', '-a', '--no-trunc', '--format', '{{.ID}}', '--filter', selector]).decode().split().count(identifier)
 
-    def cleanup(self):
-        for identifier, intent in reversed(self.image_receipts):
+    @contextmanager
+    def built(self, intent, directory):
+        scope = object()
+        try:
+            yield self._build(deepcopy(intent), directory, scope)
+        finally:
+            held = _BUILDS.get(self, [])
+            if any(item[0] is scope for item in held):
+                self.cleanup(scope)
+
+    def cleanup(self, scope=None):
+        for identifier, intent in consume_scope(_BUILDS.get(self), scope, self.image_receipts):
             value = image.packet.strict_json(self.call(['image', 'inspect', '--format', MINIMUM, identifier]), image.container.MAX_OBSERVATION)
             image.packet.require(value['id'] == identifier and value['parent'] == intent['baseId'] and
                 value['labels'] == intent['labels'] and value['tags'] == [] and value['digests'] == [])
