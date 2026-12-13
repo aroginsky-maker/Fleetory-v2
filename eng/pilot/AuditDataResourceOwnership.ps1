@@ -66,6 +66,7 @@ namespace Fleetory.Pilot {
             internal readonly int Process=Environment.ProcessId;
             internal readonly TargetCreation CreationWindow=new();
             internal Tuple<int,byte[],byte[]> Creation, Inspection, Removal;
+            internal int Dispatch, DispatchThread;
             internal string Id;
             internal int State;
             internal Claim(System.Collections.IDictionary context, object client, byte[] archive, string[] keys) {
@@ -85,13 +86,27 @@ namespace Fleetory.Pilot {
             return claim;
         }
         internal bool Attempted(System.Collections.IDictionary context) => Claims.TryGetValue(context,out _);
+        private static Tuple<int,byte[],byte[]> Dispatch(Claim claim,int step,Func<Tuple<int,byte[],byte[]>> operation) {
+            claim.DispatchThread=Environment.CurrentManagedThreadId;
+            claim.Dispatch=step;
+            try {return AuditNativeReply.Hold(operation());}
+            finally {claim.Dispatch=0;}
+        }
+        // Approval lives only inside this original callback. An image ID is never enough.
+        internal void Consume(System.Collections.IDictionary context,object client,string id,byte[] archive,bool inspect) {
+            var claim=Get(context,client,false);
+            int step=archive!=null ? 1 : (inspect ? 3 : 2);
+            if(claim.DispatchThread!=Environment.CurrentManagedThreadId || claim.Id!=id ||
+               (archive!=null && !archive.AsSpan().SequenceEqual(claim.Archive)) ||
+               System.Threading.Interlocked.CompareExchange(ref claim.Dispatch,0,step)!=step)throw Refused();
+        }
         internal string Build(System.Collections.IDictionary context, object client, byte[] archive, Func<Tuple<int,byte[],byte[]>> operation) {
             if(client==null || operation==null || archive==null || archive.Length==0 || archive.Length>MaximumArchiveBytes ||
                 context["ImageId"]!=null || !Equals(context["ImageClaimed"],false)) throw Refused();
             var claim=new Claim(context,client,archive,Keys);
             Claims.Add(context,claim);
             context["ImageClaimed"]=true; // Consumed before invoking the actual fixed native build.
-            claim.Creation=AuditNativeReply.Hold(operation());
+            claim.Creation=Dispatch(claim,1,operation);
             claim.CreationWindow.Finish();
             if(!archive.AsSpan().SequenceEqual(claim.Archive)) throw Refused();
             claim.Id=AuditNativeReply.Id(claim.Creation,"sha256:");
@@ -114,12 +129,13 @@ namespace Fleetory.Pilot {
         }
         private static void FullRemoval(Claim claim) {
             string text=System.Text.Encoding.UTF8.GetString(claim.Removal.Item2);
-            if(claim.Removal.Item1!=0 || (text!="Deleted: "+claim.Id+"\n" && text!="Deleted: "+claim.Id+"\r\n")) throw Refused();
+            if(claim.Removal.Item1!=0 || claim.Removal.Item3.Length!=0 ||
+                (text!="Deleted: "+claim.Id+"\n" && text!="Deleted: "+claim.Id+"\r\n")) throw Refused();
         }
         internal void Remove(System.Collections.IDictionary context, object client, Func<Tuple<int,byte[],byte[]>> operation) {
             var claim=Get(context,client);
             if(System.Threading.Interlocked.CompareExchange(ref claim.State,2,1)!=1) throw Refused();
-            claim.Removal=AuditNativeReply.Hold(operation());FullRemoval(claim);
+            claim.Removal=Dispatch(claim,2,operation);FullRemoval(claim);
         }
         private static void Absence(Claim claim,int expected) {
             if(claim.Inspection==null || claim.Inspection.Item1!=1 || !AuditNativeReply.EmptyInspection(claim.Inspection.Item2)) throw Refused();
@@ -132,7 +148,7 @@ namespace Fleetory.Pilot {
         internal void ConfirmRemoval(System.Collections.IDictionary context, object client, Func<Tuple<int,byte[],byte[]>> operation) {
             var claim=Get(context,client,false);
             if(System.Threading.Volatile.Read(ref claim.State)!=2 || claim.Removal==null) throw Refused();
-            FullRemoval(claim);claim.Inspection=AuditNativeReply.Hold(operation());Absence(claim,2);
+            FullRemoval(claim);claim.Inspection=Dispatch(claim,3,operation);Absence(claim,2);
         }
     }
     public static class AuditImageCustody {
@@ -402,6 +418,10 @@ namespace Fleetory.Pilot {
         }
         internal void CheckPublicationSource() {if(publicationScope!=null)CheckSource();}
         internal bool BoundTo(System.Diagnostics.Stopwatch scope) => ReferenceEquals(scope,publicationScope);
+        internal void CheckSdk(string id,string session) {
+            Require(container==id && Equals(store["Session"],session) && AuditContainerCustody.Closed(stack,store,sdkClient));
+            CheckSource();
+        }
         // A callback result, disposal alone or a consumed failed attempt is insufficient.
         public void RequireDelivered(System.Collections.IDictionary context,object client) {
             Require(complete && consumed && delivered && disposed && bytes==null &&
@@ -474,7 +494,7 @@ namespace Fleetory.Pilot {
         private System.Collections.IDictionary targetContext, copyStack, copyStore;
         private string targetId, copyId;
         private DateTimeOffset targetAfter, copyAfter;
-        private bool imageAttempted, copyAttempted;
+        private bool imageAttempted, copyAttempted, targetWorker, targetAccepted;
         private bool admitted, used, contextReady, readbackAttempted, readbackVerified, disposed;
         internal bool ReadbackReleased {get;private set;}
         public int? ExitCode {get;private set;}
@@ -571,6 +591,12 @@ namespace Fleetory.Pilot {
         public void RequireSource(System.Collections.IDictionary context,object client) {
             Remaining();Require(Object.ReferenceEquals(context,sourceContext) && Object.ReferenceEquals(client,sourceClient));
         }
+        public void RequireOriginalSdk(System.Collections.IDictionary context,object client,string id,string session) {
+            RequireSource(context,client);
+            Require(!used && !targetWorker && sourceLease.BoundTo(scopeAge));
+            targetWorker=true;
+            sourceLease.CheckSdk(id,session);
+        }
         private byte[] Request(byte command,byte[] data) {
             byte[] frozen=(byte[])data.Clone(),pin=Digest(frozen),request=new byte[37];
             request[0]=command;
@@ -656,6 +682,16 @@ namespace Fleetory.Pilot {
             byte[] data=Observed(()=>AuditContainerCustody.Inspect(copyStack,copyStore,sourceClient,operation),16777216);
             CheckCopy();return Readback(data);
         }
+        public void RequireVerifiedTarget(System.Collections.IDictionary context,object client) {
+            CheckTarget();
+            Require(readbackVerified && ReferenceEquals(context,targetContext) && ReferenceEquals(client,sourceClient) &&
+                AuditContainerCustody.Closed(copyStack,copyStore,sourceClient));
+        }
+        public void AcceptVerifiedTarget(System.Collections.IDictionary context,object client) {
+            Require(targetWorker && !targetAccepted);
+            RequireVerifiedTarget(context,client);
+            targetAccepted=true;
+        }
         public byte[] VerifyReadback(byte[] archive) {
             Require(!readbackAttempted);readbackAttempted=true;
             Remaining();Require(contextReady && archive!=null && archive.Length>0 && archive.Length<=16777216);
@@ -685,7 +721,7 @@ namespace Fleetory.Pilot {
                 Require(Frame("FLTSEND1",0,true).Length==0);
                 Require(child.WaitForExit(Math.Min(5000,Remaining(false,true))) && child.ExitCode==0);
                 Remaining(false,true);
-                ReadbackReleased=readbackVerified && (targetPin==null ||
+                ReadbackReleased=readbackVerified && (!targetWorker || targetAccepted) && (targetPin==null ||
                     (AuditContainerCustody.Closed(copyStack,copyStore,sourceClient) &&
                      AuditImageCustody.Closed(targetContext,sourceClient)));
             } finally {Abort();}
@@ -778,6 +814,12 @@ namespace Fleetory.Pilot {
     }
 
     public static class PublicBuildImageCustody {
+        public static void ConsumeBuild(System.Collections.IDictionary context,object client,byte[] archive) {
+            if(archive==null)throw new InvalidOperationException("Public image build requires its input.");
+            Core.Consume(context,client,null,archive,false);
+        }
+        public static void ConsumeCleanup(System.Collections.IDictionary context,object client,string id,bool inspect) =>
+            Core.Consume(context,client,id,null,inspect);
         private static readonly AuditImageCustodyCore Core=new(67108864,new string[] {"Fixture","Root","ImageName","SourceContextSha256","SdkImage"});
         public static bool Attempted(System.Collections.IDictionary context) => Core.Attempted(context);
         public static string Build(System.Collections.IDictionary context, object client, byte[] archive, Func<Tuple<int,byte[],byte[]>> operation) => Core.Build(context,client,archive,operation);
@@ -868,13 +910,14 @@ namespace Fleetory.Pilot {
             var claim=Get(context,store,client);
             if(System.Threading.Interlocked.CompareExchange(ref claim.State,2,1)!=1) throw Refused("outcome"); // Consume before the call.
             claim.Removal=AuditNativeReply.Hold(operation());
-            if(CompleteId(claim.Removal)!=claim.Id) throw Refused();
+            if(claim.Removal.Item3.Length!=0 || CompleteId(claim.Removal)!=claim.Id) throw Refused();
             // Stay consumed and unclosed until the subsequent native absence reply.
         }
         public static void ConfirmRemoval(System.Collections.IDictionary context, System.Collections.IDictionary store, object client,
             Func<Tuple<int,byte[],byte[]>> operation) {
             var claim=Get(context,store,client,false);
-            if(System.Threading.Volatile.Read(ref claim.State)!=2 || claim.Removal==null || CompleteId(claim.Removal)!=claim.Id) throw Refused("outcome");
+            if(System.Threading.Volatile.Read(ref claim.State)!=2 || claim.Removal==null ||
+                claim.Removal.Item3.Length!=0 || CompleteId(claim.Removal)!=claim.Id) throw Refused("outcome");
             claim.Inspection=AuditNativeReply.Hold(operation());
             ConfirmAbsence(claim,2);
         }

@@ -92,8 +92,12 @@ $bind={param($Context,$Client)
 $alive={return $script:probe.Active}
 $use={param($Output,$Context,$Client,$Age,$StillAlive)
     $m=$script:probe
+    if($m.ContainsKey('DispatchModel')){
+        Assert-Model ([Fleetory.Pilot.PublicBuildImageCustody]::Id($Context,$m.Original) -ceq $m.Image) 'original source claim'
+        $m.Context=$Context
+    }
     Assert-Model ([object]::ReferenceEquals($Age,$m.Age) -and [object]::ReferenceEquals($m.Context,$Context) -and
-        [object]::ReferenceEquals($Client,$dispatch) -and (& $StillAlive)) 'handoff identity'
+        [object]::ReferenceEquals($Client,$m.Original) -and (& $StillAlive)) 'handoff identity'
     Assert-Model ($Output.IsClosed() -and $m.Gone -and $m.Trace[-1] -ceq 'absent') 'delivery before absence'
     $m.Output=$Output
     $m.Trace.Add('use')
@@ -130,17 +134,23 @@ $cases=[ordered]@{
     'late-loss'=$throughUse
     'wrong-ack'=$throughUse
 }
+$commands=$false
 if($DeliverySha256){
     . (Join-Path $PSScriptRoot 'PinnedSdkDelivery.ps1')
     $script:trialPayload=Read-GeneratedDelivery
     if($trialPayload.Contains('target')){
         . (Join-Path $PSScriptRoot 'PinnedTargetCopy.ps1')
         . (Join-Path $PSScriptRoot 'PinnedTargetModel.ps1')
-        $cases=Get-TargetCases $throughUse
+        $commands=$trialPayload.Contains('commands')
+        if($commands){
+            . (Join-Path $PSScriptRoot '../../eng/pilot/PublicBuildDockerClient.ps1')
+            . (Join-Path $PSScriptRoot 'PinnedTargetCommands.ps1')
+            $cases=Get-CommandCases $throughUse
+        }else{$cases=Get-TargetCases $throughUse}
     }else{$cases=Get-DeliveryCases $throughUse}
 }else{Test-UnknownStartReceipt}
 foreach($fault in $cases.Keys){
-    $success=$fault -cin @('normal','publish','target-ok')
+    $success=$fault -cin @('normal','publish','target-ok','commands-ok')
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $script:probe=@{Fault=$fault;Active=$true;Age=$clock;Image=('sha256:'+('b'*64));ContainerId=('c'*64)
         Session=[guid]::NewGuid().ToString('D');Created=0;Removed=0;Inspected=0;Started=0;Copied=0;Gone=$false;Released=$false
@@ -148,6 +158,9 @@ foreach($fault in $cases.Keys){
     $lease=[Fleetory.Pilot.NativeExecutableLease]::new($PythonPath,$PythonSha256)
     $pipe=$null
     try{
+        if($commands){Initialize-CommandClient $probe $dispatch}
+        # The bind-swap fault deliberately changes the public facade.
+        $probe.Original=$probe.Native.Invoke
         $options=New-PinnedFixtureOptions $lease $clock
         if($DeliverySha256){$probe.Executable=$lease;$probe.Bootstrap=$options.Bootstrap;$probe.PeerExit=$null}
         $options.ControllerAlive=$alive
@@ -185,7 +198,7 @@ foreach($fault in $cases.Keys){
         $code=if($fault -ceq 'source-lost'){$probe.ChildExit}elseif($fault -ceq 'other-clock'){37}else{0}
         Assert-Model ($null -ne $pipe.SourceExitCode -and $pipe.SourceExitCode -eq $code) 'source completion'
         if($null -ne $probe.Context){
-            Assert-Model ([Fleetory.Pilot.PublicBuildImageCustody]::Closed($probe.Context,$dispatch)) 'image not closed'
+            Assert-Model ([Fleetory.Pilot.PublicBuildImageCustody]::Closed($probe.Context,$probe.Original)) 'image not closed'
         }
         if($null -ne $probe.Output){
             Assert-PinnedRefusal {$null=$probe.Output.Take()} 'Public SDK output handoff refused.'
@@ -193,7 +206,10 @@ foreach($fault in $cases.Keys){
         Assert-PinnedRefusal {Invoke-PinnedPublicBuildSdkTransaction $pipe $clock $ContextSha256 $probe.Native $alive $use} 'Source-only peer unavailable'
         Assert-Model (($probe.Trace -join ',') -ceq $trace) 'replay reached client'
     }finally{
-        try{if($null -ne $pipe){$pipe.Dispose()}}finally{$lease.Dispose()}
+        try{if($null -ne $pipe){$pipe.Dispose()}}finally{
+            try{if($commands -and $probe.Native.ContainsKey('Dispose')){& $probe.Native.Dispose}}
+            finally{$lease.Dispose()}
+        }
     }
 }
 if($DeliverySha256){

@@ -359,5 +359,44 @@ publication. It exercises one successful transaction and 31 refusals.
 Known resources unwind in reverse order with separate absence checks.
 An incomplete creation reply gives no removal authority for that resource.
 The model starts no target, runs no Docker command and admits no service
-data. Actual base observations, native command binding, schema extraction
-through this path and recovery after creator loss remain open.
+data.
+
+### Target commands in the original worker
+
+`New-PublicBuildDockerClient` retains the source build callback and its
+original context. Only the active custody operation on the owning thread
+can consume the source build, removal or absence call. The build checks
+the original archive. Even a matching ID and a copy of the context cannot
+authorize removal.
+
+After the SDK container closes, `UseTarget` accepts the live publication,
+pinned runtime profile and one trusted in-process consumer. The worker
+checks the SDK session and container against the publication and inspects
+the three fixed base references with the same executable lease, endpoint
+and private configuration. Each observation must have exactly the fields
+`id`, `layers` and `labels`. The worker adds the reference from its command
+and preserves nested JSON for the peer. It refuses reused image and
+container identities before assigning cleanup authority.
+
+The peer supplies the entire target build archive. The worker uses fixed
+arguments for the offline build, image and stopped container inspections,
+and the copy from `/tool/.`. The copy never starts. The worker records loss
+of the controller during a call, retains any complete creation reply for
+cleanup and stops further use. Each target call has a 15 second limit.
+The 75 second target bound cannot extend the 60 second publication window
+or the original source and SDK clocks. Readback is limited to 16 MiB.
+
+The consumer receives the live image context, original client and readback
+receipt only after confirmed copy removal. It must return exactly one
+Boolean true while ownership is still valid. Failed acknowledgement blocks
+delivery even when a caller catches the exception. The worker removes the
+target image and verifies its absence before releasing the publication.
+It never retries creation or reconstructs a claim from metadata.
+
+The eight command cases in `public_build_source_peer_tests.py` run the
+source and publication peers with an inert executable and generated
+process replies. They compare the command vectors with the Python guardian
+and check base diagnostics, duplicate keys, reused identities, transient
+loss during creation, false absence and an invalid acknowledgement.
+Live Docker observations, same-image schema extraction, independent
+cleanup after creator loss and unknown creation outcomes remain open.

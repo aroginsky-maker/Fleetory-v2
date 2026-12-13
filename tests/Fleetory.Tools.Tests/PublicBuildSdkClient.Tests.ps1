@@ -20,18 +20,39 @@ function Invoke-NativeBytes($Executable,[string[]]$Arguments,[byte[]]$InputBytes
     $ExecutableLease.ValidateRequest($Executable)
     $script:lastLease=$ExecutableLease
     Check ($Arguments[0] -ceq '--config' -and $Arguments[2] -ceq '--host' -and $Arguments[3] -ceq $(if($IsWindows){'npipe:////./pipe/dockerDesktopLinuxEngine'}else{'unix:///var/run/docker.sock'})) 'fixed-endpoint-prefix'
-    $text=$script:containerId+"`n"
-    return @{ExitCode=0;Stdout=$text;StdoutBytes=[Text.Encoding]::ASCII.GetBytes($text);StderrBytes=[byte[]]@()}
+    $text=$script:containerId+"`n";$diagnostic=''
+    if($Arguments[4] -ceq 'build'){$text=$image+"`n"}
+    if($Arguments[4] -ceq 'image'){
+        if($Arguments[5] -ceq 'rm'){$text="Deleted: $image`n"}
+        else{$text='';$diagnostic="Error: no such image: $image`n"}
+    }
+    return @{ExitCode=[int]($diagnostic.Length -gt 0);StdoutBytes=[Text.Encoding]::ASCII.GetBytes($text);StderrBytes=[Text.Encoding]::ASCII.GetBytes($diagnostic)}
 }
 foreach($case in @('valid','invalid-create','unknown-create')){
-    $image='sha256:'+('b'*64);$imageClient={}
-    $ctx=@{Fixture=[guid]::NewGuid().ToString('D');Root='public';ImageName='public';SourceContextSha256=('a'*64);SdkImage='sdk';ImageId=$null;ImageClaimed=$false}
-    $createImage=[Func[Tuple[int,byte[],byte[]]]]{[Tuple]::Create(0,[Text.Encoding]::ASCII.GetBytes($image+"`n"),[byte[]]@())}
-    $null=[Fleetory.Pilot.PublicBuildImageCustody]::Build($ctx,$imageClient,[byte[]]@(1),$createImage)
+    $image='sha256:'+('b'*64);$archive=[byte[]]@(1)
+    $pin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($archive)).ToLowerInvariant()
+    $ctx=@{Fixture=[guid]::NewGuid().ToString('D');Root='public';ImageName='public';SourceContextSha256=$pin;SdkImage='sdk';ImageId=$null;ImageClaimed=$false}
     $config=Join-Path $testRoot ('sdk-client-config-'+[guid]::NewGuid().ToString('N'))
     $client=New-PublicBuildDockerClient $docker $hash $config
     $originalNative=$null;$originalSdkArguments=$null;$originalImageArguments=$null
     try{
+        $imageClient=$client.Invoke
+        $buildArgs=Get-PublicBuildImageArguments $ctx.Fixture
+        $createImage=[Func[Tuple[int,byte[],byte[]]]]{& $imageClient $buildArgs $archive $ctx}
+        $before=$script:nativeCalls
+        Refused {& $imageClient $buildArgs $archive $ctx} 'direct-build-outside-claim'
+        $null=[Fleetory.Pilot.PublicBuildImageCustody]::Build($ctx,$imageClient,$archive,$createImage)
+        $removeArgs=@('image','rm','--no-prune',$image)
+        $inspectArgs=@('image','inspect',$image)
+        Refused {& $imageClient $buildArgs $archive $ctx} 'replayed-build'
+        Refused {& $imageClient $removeArgs $null} 'id-alone-no-removal'
+        Refused {& $imageClient $removeArgs $null $ctx.Clone()} 'copy-no-removal'
+        Refused {& $imageClient $removeArgs $null $ctx} 'direct-removal-outside-claim'
+        Refused {& $imageClient $inspectArgs $null $ctx} 'direct-absence-outside-claim'
+        Refused {& $imageClient @('image','rm','--no-prune',('sha256:'+('e'*64))) $null $ctx} 'foreign-image-no-removal'
+        Refused {& $imageClient (Get-PublicTargetArguments 'probe-build') $archive $ctx} 'no-target-build-by-command'
+        Refused {& $imageClient (Get-PublicTargetArguments 'copy-rm' ('f'*64)) $null $ctx} 'no-target-removal-by-command'
+        Check ($script:nativeCalls -eq $before+1) 'only-original-build-dispatched'
         Refused {& $client.BindSdk $ctx.Clone() $imageClient} 'copied-image-context-no-binding'
         Refused {& $client.BindSdk $ctx {}} 'different-image-client-no-binding'
         $session=& $client.BindSdk $ctx $imageClient
@@ -77,7 +98,16 @@ foreach($case in @('valid','invalid-create','unknown-create')){
         if($null -ne $originalNative){Set-Item -Path Function:Invoke-NativeBytes -Value $originalNative}
         if($null -ne $originalSdkArguments){Set-Item -Path Function:Get-PublicBuildSdkArguments -Value $originalSdkArguments}
         if($null -ne $originalImageArguments){Set-Item -Path Function:Get-PublicBuildImageArguments -Value $originalImageArguments}
-        & $client.Dispose
+        try{
+            if($ctx.ImageId){
+                $remove=[Func[Tuple[int,byte[],byte[]]]]{& $imageClient $removeArgs $null $ctx}
+                $gone=[Func[Tuple[int,byte[],byte[]]]]{& $imageClient $inspectArgs $null $ctx}
+                [Fleetory.Pilot.PublicBuildImageCustody]::Remove($ctx,$imageClient,$remove)
+                [Fleetory.Pilot.PublicBuildImageCustody]::ConfirmRemoval($ctx,$imageClient,$gone)
+                Check ([Fleetory.Pilot.PublicBuildImageCustody]::Closed($ctx,$imageClient)) 'image-closed'
+                Refused {& $imageClient $removeArgs $null $ctx} 'image-cleanup-consumed'
+            }
+        }finally{& $client.Dispose}
     }
     Check (-not (Test-Path -LiteralPath $config)) 'own-empty-config-removed'
     if($case -cne 'invalid-create'){Refused {$script:lastLease.Check()} 'client-disposal-closes-executable-lease'}

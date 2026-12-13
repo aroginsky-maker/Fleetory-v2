@@ -26,7 +26,7 @@ function Invoke-PublicBuildImageTransaction([byte[]]$Archive,[string]$ExpectedCo
     }
     function Invoke-Fixed([string[]]$Arguments,[byte[]]$InputBytes=$null){
         $frozen=[string[]]$Arguments.Clone()
-        $reply=& $client $Arguments $InputBytes
+        $reply=& $client $Arguments $InputBytes $context
         if(($Arguments -join "`0") -cne ($frozen -join "`0") -or $reply -isnot [Tuple[int,byte[],byte[]]]){throw 'Public build native reply or arguments refused.'}
         return $reply
     }

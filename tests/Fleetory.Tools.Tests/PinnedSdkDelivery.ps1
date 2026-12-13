@@ -26,6 +26,7 @@ function Get-DeliveryCases($Prefix){
     }
 }
 function Assert-DeliveryOutcome($Model,$Reason){
+    if($script:trialPayload.Contains('commands')){Assert-CommandOutcome $Model $Reason;return}
     if($script:trialPayload.Contains('target')){Assert-TargetOutcome $Model $Reason;return}
     $exit=if($Model.Fault -cin @('corrupt-copy','other-scope')){37}else{0}
     Assert-Model ($null -ne $Model.PeerExit -and $Model.PeerExit -eq $exit) "publication exit $($Model.PeerExit)"
@@ -39,6 +40,7 @@ function Test-GeneratedReadback($Publication,$Output,$Context,$Client){
     $Publication.RequireSource($Context,$Client)
     if($m.Fault -ceq 'owner-copy'){$Publication.RequireSource($Context.Clone(),$Client)}
     Assert-Model ((Get-DeliveryDigest $Publication.Manifest()) -ceq $fixtureData.manifestPin) 'manifest mismatch'
+    if($fixtureData.Contains('commands')){Invoke-TargetCommands $Publication;return}
     if($fixtureData.Contains('target')){Invoke-TargetModel $Publication $Context $Client;return}
     if($m.Fault -ceq 'substitute-controller'){$m.Active=$false}
     $recipe=[Text.Encoding]::ASCII.GetBytes($fixtureData.recipe)

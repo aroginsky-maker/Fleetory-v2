@@ -20,6 +20,7 @@ sys.path.insert(0,str(Path(__file__).parent))
 from public_build import intake, output
 import audit_backend_binding_tests as backend
 import audit_probe_image_tests as images
+import audit_retained_cleanup_guard as guardian
 import audit_publication_namespace as namespace
 import public_build_intake_tests as input_models
 from public_build import peer
@@ -133,6 +134,8 @@ class PeerTests(unittest.TestCase):
 
     def drive_delivery(self, payload, expected, cases, label):
         payload['nonces'] = {case: uuid.uuid4().hex for case in cases}
+        if label == 'target commands':
+            self.command_fixture(payload)
         roots = {}
         for case, nonce in payload['nonces'].items():
             root = self.root.resolve(strict=True)/('fleetory-sdk-publication-' + nonce)
@@ -153,6 +156,35 @@ class PeerTests(unittest.TestCase):
                     self.check_retained(artifacts, nonce, expected)
                     if 'target' in payload:
                         self.check_target(root, nonce, case, expected, payload['manifestPin'])
+
+    def command_fixture(self, payload):
+        # A regular inert file exercises the original executable lease. The
+        # PowerShell fixture substitutes only the native process boundary.
+        docker = self.root/('docker.exe' if os.name == 'nt' else 'docker')
+        docker.write_bytes(b'generated non-executable client')
+        payload['clientPin'] = hashlib.sha256(docker.read_bytes()).hexdigest()
+        image = images.BUILT
+        identifier = payload['target']['stopped']['id']
+        fixed = {
+            'probe-build': ['build', '--quiet', '--network=none', '--pull=false', '--no-cache',
+                            '--force-rm', '--file', 'Dockerfile', '-'],
+            'probe-state': ['image', 'inspect', '--format', guardian.IMAGE_FORMAT, image],
+            'copy-state': ['container', 'inspect', '--format', guardian.STOP_FORMAT, identifier],
+            'copy-bytes': ['cp', identifier + ':/tool/.', '-'],
+            'copy-rm': ['container', 'rm', identifier],
+            'copy-gone': ['container', 'inspect', identifier],
+            'probe-rm': ['image', 'rm', '--no-prune', image],
+            'probe-gone': ['image', 'inspect', image],
+        }
+        payload['baseReplies'] = {}
+        for index, base in enumerate(images.BASE_VALUES):
+            name = f'base-{index}'
+            observed = base.copy()
+            fixed[name] = ['image', 'inspect', '--format', guardian.BASE_FORMAT, observed.pop('reference')]
+            payload['baseReplies'][name] = backend.binding.canonical(observed).decode()
+        payload['commands'] = fixed
+        payload['creates'] = {case: guardian._copy_arguments(dict(nonce=str(uuid.UUID(hex=nonce)), imageId=image))
+                              for case, nonce in payload['nonces'].items()}
 
     def target_group(self, group, cases):
         payload, expected = self.generated_delivery()
@@ -176,7 +208,7 @@ class PeerTests(unittest.TestCase):
     def check_target(self, root, nonce, case, files, manifest_pin):
         control = root/'controls'/namespace.control.namespace_name(nonce)
         intent_file = control/'image-intent.json'
-        if case in ('bad-profile', 'wrong-base'):
+        if case in ('bad-profile', 'wrong-base', 'base-error', 'base-duplicate'):
             self.assertFalse(intent_file.exists())
             return
         intent = json.loads(intent_file.read_bytes())['intent']
@@ -189,7 +221,7 @@ class PeerTests(unittest.TestCase):
         self.assertEqual(generated_context_pin(recipe.decode('ascii'), files), intent['contextSha256'])
         bound = control/'image-binding.json'
         if case in ('unknown-build', 'foreign-image', 'foreign-client', 'different-context', 'build-stderr',
-                    'image-stderr', 'image-label', 'image-layers', 'image-time'):
+                    'image-stderr', 'image-label', 'image-layers', 'image-time', 'base-reused'):
             self.assertFalse(bound.exists())
         else:
             self.assertEqual(images.BUILT, json.loads(bound.read_bytes())['imageId'])
@@ -209,6 +241,10 @@ class PeerTests(unittest.TestCase):
     def test_target_readback_and_release(self):
         self.target_group('readback', ('copy-stderr', 'copy-empty', 'wrong-bytes', 'loss-verified',
                                       'false-absence', 'raw-bypass', 'early-release', 'bad-image-absence'))
+
+    def test_target_command_binding(self):
+        self.target_group('commands', ('commands-ok', 'base-error', 'base-duplicate', 'base-reused',
+                                       'commands-reused-copy', 'commands-loss', 'commands-absence', 'commands-ack'))
 
     def check_retained(self, artifacts, nonce, expected):
         # Only the outer TemporaryDirectory owns teardown, including on peer refusal.
