@@ -1,0 +1,402 @@
+# Separate public build create policy
+
+The SDK build request has a separate `retained-public-offline-build.v1` policy.
+It cannot be selected through the historical native gate's wire request. Each
+policy refuses the other's body and namespace. Shared framing, authentication,
+single-attempt consumption and response handling remain in the existing gate;
+the historical default still uses its original values and image profile.
+
+The SDK request fixes UID/GID 65534, network none, a read-only root, no added
+capabilities or privileges, two CPUs, 2 GiB memory and 128 PIDs. Only the fixed
+300-second timeout, five-second kill grace and build script can be requested.
+The work/tmp tmpfs slots have fixed sizes, ownership and noexec/nosuid/nodev.
+TMPDIR is fixed to the private /run/fleetory-build-tmp mount. There are no
+host binds, devices, ports, arbitrary environment overrides or API operations
+for start, exec or deletion. Invalid attempts cannot be repaired or replayed.
+
+AutoRemove is deliberately false in this separate request profile: a future
+live creator/witness must retain and inspect the actual exit record before its
+own removal and absence verification. PID1 timeout alone does not prove cleanup.
+This changes no historical/public-v1 limits or lifecycle behavior.
+
+This module validates a request only. An image ID, nonce, context hash or matching
+labels do not establish build provenance, original use or resource custody. No
+SDK native entry point, creator, start or cleanup API is exposed. The new policy
+must not be wired to native execution until the complete creator/witness path is
+implemented and tested. SDK kernel isolation, offline restore/publish, exit and
+controller-loss cleanup are not verified by these metadata tests.
+
+The next live worker must own the entire input-image build and SDK lifecycle.
+It must consume its original complete build/create replies, exact native client
+and context objects, full IDs, readbacks and original deadlines. Moving a saved
+image ID to another process cannot recreate the builder's cleanup rights. The
+existing 16-MiB historical image context must remain fixed; the separately
+bounded public context requires its own profile and custody before use.
+
+The prepared public context contains source snapshot and signed package bytes
+with a pinned SDK and no Dockerfile RUN step. That preparation did not create
+an SDK container or publish an assembly. Source-origin authentication, the full
+runtime/command/build inventory, the original-purpose owner and all external
+Phase 7 requirements remain open. No original archives or service PKI were read.
+
+
+## Separate live image custody
+
+`PublicBuildImageCustody` retains a separate in-process claim table for public
+build images, with an archive ceiling of exactly 64 MiB. `AuditImageCustody`
+keeps its historical 16-MiB ceiling and public API. Both use the same internal
+implementation; neither facade can retrieve or remove the other's live claim.
+The SDK facade also binds the source context digest and pinned SDK reference
+to the exact original context object and native client identity.
+
+A build attempt is consumed before invoking the native operation. The complete
+reply and a private copy of the input archive remain in the live claim. Changed
+input, an incomplete ID response, copied objects and replay do not create new
+authority. Removal is one attempt followed by exact native absence validation;
+saved metadata cannot reconstruct ownership after process death.
+
+The existing ownership regression exercises both facades, exact SDK archive
+size and overflow, input mutation, foreign-client/context refusal, cross-facade
+refusal and consumed unknown outcomes. These are synthetic native replies.
+They do not prove an actual SDK build or independent cleanup after creator loss.
+The independent worker that owns image build and the entire SDK lifecycle is
+still required before native execution can be enabled.
+
+
+## Trusted worker lifecycle APIs
+
+The image transaction and SDK transaction now provide trusted in-process worker
+APIs. The native client pins and holds its executable, creates an exclusive empty
+Docker config, fixes the local endpoint, and uses an opt-in clean classic-builder
+environment. It captures the actual policy and native function objects when
+constructed; later ambient function replacement cannot redirect those callbacks.
+Existing native-process callers keep their original environment.
+The SDK client can bind once to the actual live public-image context and client.
+It fixes create arguments, consumes creation/start/release/removal attempts and
+refuses unknown IDs, arbitrary exec, foreign paths and repaired create requests.
+
+SDK output lives in tmpfs. After publish, the fixed control script must mark
+`/work/publish.ready` and wait on `/work/release`. The same worker reads only that
+marker, captures `tar` bytes from `/work/output`, releases the FIFO once, observes
+exit zero, and closes the container claim before the enclosing image transaction
+closes its image claim. Unsupported Docker cp access to tmpfs is not exposed.
+Both transactions retain their full native replies and use the original objects;
+metadata and names cannot reconstruct those claims after the worker dies.
+
+These APIs do not create a public native command entry point. A future launcher
+must validate a closed no-RUN Dockerfile, fixed controls, bounded source/package
+and trust inputs, freshness, and a trusted live byte intake before any build.
+An arbitrary archive plus its supplied hash cannot authorize native work.
+The independently surviving process and original-purpose admission still require
+their own integration. General creator, daemon or host death is not covered.
+
+Local prototypes exercised real offline publish and controller EOF/death/expiry
+cleanup with pinned public inputs and strict signed-package/revocation checks.
+Those operator records are separate from this commit's portable model tests.
+They do not establish original release provenance, original-data execution,
+production approvals or completion of Phase 7. Public vendor CRLs, certificates,
+build artifacts, operator paths and one-use records are not repository inputs.
+
+
+## Closed public context byte policy
+
+`public_build/context.py` renders the no-RUN Dockerfile and fixed serial offline
+restore/publish script, FIFO output handoff and strict NuGet trust configuration.
+The SDK reference is a fixed digest. Source, package and public CRL byte sets
+must exactly match the expected pins; the rendered tar is deterministic USTAR.
+Validation compares the entire canonical archive, refusing changed controls,
+extra headers, links, case aliases and appended bytes. Source/package counts,
+individual sizes and the separate 64-MiB build-context ceiling are bounded.
+
+`public_build/trust.py` fixes signatureValidationMode=require, the local-only
+package source, reviewed repository signer fingerprints and owner set, with
+allowUntrustedRoot=false. Public fingerprints carry no private key material.
+CRL windows must be timezone-aware and retain more than 420 seconds of validity
+at admission. This byte policy performs no cryptographic signature verification;
+expected pins and verified CRL windows must come from trusted live intake.
+The launcher must recheck freshness immediately before SDK start and enforce
+its deadline independently. Those integrations remain required.
+
+These are library APIs with no native commands, filesystem reader or execution
+grant. A supplied manifest and matching archive cannot authenticate source
+origin or authorize a build. Portable synthetic tests cover deterministic bytes,
+control/trust changes, mismatched pins, stale/future CRLs and case aliases on
+both CI platforms. They do not qualify original releases or restored services.
+
+The SDK byte policies live in the `public_build` package. They do not extend the
+legacy public cleanup controller's fixed 63-file source inventory or its command
+namespace. The retained source catalog records this package independently.
+
+The package uses Python's namespace-package mechanism, as the historical tools
+already do; it has no `__init__.py` marker. The existing held-file reader refuses
+that basename. Source-plan preflight now applies the same basename rules before
+opening files, so an unsupported marker is rejected before a peer is started.
+The source catalog regression holds the two nested SDK modules and preserves
+the existing file-count, byte, link and reparse restrictions.
+
+
+## Live public input capture
+
+The trusted host must check the live revision and tree and obtain a separate
+tested checkout receipt. Pass its revision, tree and native source snapshot
+SHA-256 as `intake.TestedCheckout`. The host reviews the complete public input
+inventory and keeps the approved `selectionSha256` outside the input packet.
+`describe_selection` measures a proposal without opening files. Accepting a
+digest freshly computed from the same untrusted packet would defeat this check.
+
+`public_build/intake.py` requires both `checkout` and `expected_selection_sha256`
+as keyword arguments to `capture`. It reconstructs the tested snapshot using
+the checked-in `eng/global.ci.json` bytes for the SDK control, including the
+checkout's line endings. It separately binds the offline snapshot with the
+fixed 55-byte generated `global.json`. No ambient SDK file is opened. Both
+snapshots use native v2 path ordering and framing. The selection also binds the
+project, SDK image, Dockerfile, build script, trust program, package paths,
+versions, lengths and hashes, and CRL names, lengths, hashes and UTC windows.
+Each package ID has one version. The SDK 10.0.405 profile requires
+`microsoft.bcl.cryptography/10.0.16`. The package hash covers the actual
+archive bytes. An assets record or SHA-512 sidecar alone cannot establish it.
+
+The complete selection is checked before any input opens. The public profile
+allows at most 768 source entries and 8 MiB, 64 packages, 32 CRLs and a
+64 MiB context. The retained-source limit remains 448 files. The three roots
+must have distinct identities. Directory leases and non-inheritable file
+handles stay live through context assembly. Capture checks the content and
+identity of held files and their directories again before releasing them in
+reverse order. Failure discards the context.
+
+Only the original live object in the capturing process and thread can yield
+the immutable context once. The 420-second clock starts before capture.
+The one pre-start attempt is consumed before validation and rechecks CRL
+freshness with 305 seconds required for the 300-second SDK step and its
+margin. A report cannot reconstruct the live object, verify signatures or
+revocation, establish original release provenance, or grant execution or
+resource custody. The generated worker path below exercises this selection.
+An independently authenticated selection for native execution is still required.
+
+Portable tests cover simultaneous holds, replacement during assembly,
+hardlinks, changed checkout or SDK controls, changed inputs with recomputed
+file hashes, package version drift, CRL windows, deadlines, copied objects,
+another thread and consumed failed attempts.
+
+### Live source transport boundary
+
+`public_build.peer.serve_capture` consumes an actual captured public-input object before writing a fixed 60-byte frame header and at most 64 MiB of immutable context bytes. A private one-byte request consumes the sole pre-SDK freshness attempt; replay, unknown commands, source expiry and broken output refuse the operation. No CLI accepts a report or hash as a permission grant.
+
+The parent supplies two independently retained SHA-256 values. The isolated
+Python child checks the input selection before it opens files. The .NET
+transport checks the expected context digest against the header before it
+allocates the body, then verifies every received byte. The child cannot set
+either expected digest. A changed selection prevents the first frame.
+A mismatched header stops the receiver before image creation.
+
+`PublicBuildSourceTransport` measures from the caller's original running
+stopwatch. It bounds the original start with monotonic timestamps at attachment
+so a new child or a restarted stopwatch cannot renew the window. The total
+deadline is at most 420 seconds. Capture, frame reads, the single permit
+exchange and the final controller check must leave more than 305 seconds,
+including 300 seconds for SDK work. At the full budget an elapsed 115 seconds
+already refuses admission. A shorter total budget advances that cutoff.
+For example, the transport test supplies 307 seconds total to keep its
+two-second pre-start timeout. The Python intake enforces its own integer
+monotonic deadline and CRL freshness independently.
+
+After a permit, an outstanding read detects EOF or unexpected source output.
+`Invoke-PublicBuildSourceTransaction` rechecks the source and upstream
+controller before the one-use `BeginSdkUse` transition. That transition checks
+the original clock again and makes the reserved time available within the
+same total deadline. The SDK callback receives the original context, client and
+combined liveness check. Failure before acquisition causes no native dispatch.
+After acquisition the original image owner unwinds its live CWT custody before
+the transport disposes the source-only child and records its exit code.
+
+The mandatory Windows and Linux tests include seven Python peer cases, seven
+PowerShell transport cases and seven source/image transaction cases. An eighth
+Python test runs seven additional transactions through a real isolated Python
+child and the .NET receiver. It covers normal handoff, invalid selection,
+invalid context digest, late build completion, controller loss after the
+permit, time spent in the final controller check and a restarted parent clock.
+The test parent measures the Python executable and supplies the two hashes
+separately from the generated input metadata. The child checks whether it
+actually received a permit request in the timing and control cases. For a
+rejected header, the source may still be writing the body when disposal stops
+it. The receiver must report the digest refusal and observe child exit.
+
+All native image replies in these transactions are simulated. No service or
+SDK is started. The tests establish the source handoff and cleanup sequence.
+They do not authenticate the complete runtime, original release, real package
+signatures or revocation data, or prove recovery after creator death.
+
+The generated peer-test parent resolves its own temporary root before passing it to the isolated child. This normalizes Windows short-name aliases and lexical parent segments while retaining the child's strict canonical root check; production reader path checks are unchanged. Child startup failures include bounded fixture stderr in test diagnostics.
+
+Native SDK code must use the supplied `SourceAlive` callback throughout its lifecycle. The during-use source-death test verifies that this callback becomes false and original image custody still unwinds exactly once.
+
+### Pinned launch of the generated source child
+
+The surviving worker calls `Start-PinnedPublicBuildSource` with its live
+`NativeExecutableLease` and original stopwatch. It retains that lease until
+the transaction disposes its child. The worker must obtain the executable,
+bootstrap, module frame, selection and context pins independently. The tests
+measure generated fixtures locally. They establish continuity from those
+measurements only. The raw process constructor remains a transport test seam
+and cannot establish executable admission.
+
+The launcher freezes the reviewed bootstrap and module frame before starting
+Python with `-I -S -B -c`. It clears the environment except for SystemRoot
+on Windows. The script selects the fixed source entry. The publication
+entry retains its separate schema and 60-second deadline. The source entry
+accepts exactly 14 project modules, checks each digest and imports them from
+memory. The existing limits of 12 MiB per frame, 1 MiB per module and 8 MiB
+of decoded code still apply. The interpreter distribution, standard library,
+native dependencies and origin of the supplied pins require separate review.
+
+The parent withholds the input descriptor until the original child returns
+`FLTSRC01` and a SHA-256 digest over its actual interpreter arguments.
+Those arguments include the bootstrap text, code and selection pins, the
+generated root and a fresh challenge. The response binds this launch to its
+private pipes. It cannot authenticate an untrusted program on its own.
+Readiness has at most five seconds inside the original pre-SDK window. The
+parent checks the same process handle, executable lease, controller, working
+directory, argument list and environment before sending the descriptor,
+after capture and at permit and liveness checks. A refusal consumes the
+attempt. Only the original source child is stopped on launch failure.
+
+The descriptor uses strict JSON bounded to 256 KiB, the existing public
+catalog request limit. It names no command or script. The generated root
+has fixed source, package and CRL subdirectories. The original standalone
+test peer retains its 64 KiB fixture limit. Selection and context checks
+and all file, byte and time bounds still apply.
+
+Two additional Python tests cover the closed module set and the pinned
+worker path on Windows and Linux. Four transactions exercise success, a
+wrong selection, a wrong context and controller loss after image creation.
+Fourteen launch controls include a copied process, a closed executable lease,
+changed launch settings and a child started with a different challenge even
+though the caller restored the original argument list. These cases use
+generated inputs and simulated image replies. No actual SDK or recovery
+authority follows from the handshake.
+
+### Pinned source through SDK output
+
+`Invoke-PinnedPublicBuildSdkTransaction` joins the existing source, image and
+SDK transactions inside one trusted worker. It requires the original running
+stopwatch and a pinned source transport. The worker retains the executable
+lease and the native client until the transaction unwinds. The image and SDK
+operations share one dispatch callback. Replacing that callback or its SDK
+binding invalidates further work. Cleanup retains the original callback.
+
+Creating and inspecting the SDK container takes time after the Python
+permit. The parent checks again that more than 305 seconds remain in the
+original 420-second window before start. The fixed SDK command still has
+300 seconds. Controller and source checks continue through output delivery.
+The start attempt is consumed before dispatch. Its response must have exit
+code zero, the exact created ID with LF or CRLF, and empty stderr. An
+ambiguous response cannot authorize another start. The existing creation
+claim still controls removal. An unknown create yields no such claim.
+
+After a successful release and exit, the worker removes the SDK container
+and checks its absence before handing the live output lease to the consumer.
+The consumer must take the output once while the original image is live
+and return one Boolean true. A copied owner, an unused or discarded lease,
+or a failed read cannot establish delivery. The transaction returns only
+the bounded result and closes the image before disposing the source child.
+Any failed cleanup prevents success.
+
+The eleventh source peer test runs 16 transactions on both operating
+systems with an actual pinned Python child and generated Docker replies.
+It checks exact command order, a substituted clock or client, ambiguous
+create, start and removal replies, a late start, loss of the source or
+controller, a failed SDK exit, output handling and replay. A separate
+attempt to repeat a truncated start must make no second dispatch.
+These tests run no SDK container and publish no assembly. A real build,
+verification of signed packages and fresh revocation evidence, and
+independent recovery after owner death remain open.
+
+### Pinned SDK publication and readback
+
+The worker binds the live output to the original stopwatch before the
+consumer runs. Opening a publication pipe ties delivery to that pipe.
+Taking the bytes alone can no longer acknowledge publication. The peer
+must return a context and verify one readback, acknowledge release and
+exit with code zero. The worker checks the original controller and image
+owner throughout use and again at handoff. Cleanup can still release the
+peer after controller loss. The original 420-second scope, five-second
+readiness and 60-second publication deadline continue to apply.
+
+The twelfth source peer test drives seven transactions through both real
+pinned Python processes with generated SDK and readback archives. It
+checks the manifest, deterministic context and receipt against the parent
+fixture. It rejects a new clock, a copied owner, loss of the original
+controller behind a replacement callback, omitted or corrupted readback,
+and loss after release. Context and readback cannot be repeated. A clock
+mismatch creates no publication. The other six cases preserve the owned
+namespace including on failure. The test checks all four files in each
+before its temporary parent tears down the fixture. Production namespaces
+remain preserved. These checks use simulated Docker replies and establish
+neither a real image readback nor release provenance.
+
+### Generated target image and stopped copy
+
+The publication peer can also build the target context from the open
+bundle, the live control reservation and three validated base observations.
+This path accepts the pinned runtime profile and base inventory. The peer
+selects the fixed probe Dockerfile itself. The caller cannot supply a recipe
+or switch to the raw readback path. The original deadlines still apply.
+
+The worker checks the original client and a separate live target image
+claim. The retained build input must match the exact USTAR returned by
+the peer. Both inspections carry the full creation ID and the clock
+interval of the corresponding owner call. The peer binds one untagged
+image observation and verifies one stopped copy against the same image,
+labels, user, isolation settings, resources and environment as the cleanup
+guardian. The worker checks complete replies, including diagnostics.
+Each observation and the copy readback have one attempt. Releasing the
+peer before both target claims are closed prevents delivery.
+
+Four groups of eight portable cases use real source and publication peers
+and generated native replies. The model derives the copy in memory from
+the returned USTAR and checks the four generated files against the open
+publication. It exercises one successful transaction and 31 refusals.
+Known resources unwind in reverse order with separate absence checks.
+An incomplete creation reply gives no removal authority for that resource.
+The model starts no target, runs no Docker command and admits no service
+data.
+
+### Target commands in the original worker
+
+`New-PublicBuildDockerClient` retains the source build callback and its
+original context. Only the active custody operation on the owning thread
+can consume the source build, removal or absence call. The build checks
+the original archive. Even a matching ID and a copy of the context cannot
+authorize removal.
+
+After the SDK container closes, `UseTarget` accepts the live publication,
+pinned runtime profile and one trusted in-process consumer. The worker
+checks the SDK session and container against the publication and inspects
+the three fixed base references with the same executable lease, endpoint
+and private configuration. Each observation must have exactly the fields
+`id`, `layers` and `labels`. The worker adds the reference from its command
+and preserves nested JSON for the peer. It refuses reused image and
+container identities before assigning cleanup authority.
+
+The peer supplies the entire target build archive. The worker uses fixed
+arguments for the offline build, image and stopped container inspections,
+and the copy from `/tool/.`. The copy never starts. The worker records loss
+of the controller during a call, retains any complete creation reply for
+cleanup and stops further use. Each target call has a 15 second limit.
+The 75 second target bound cannot extend the 60 second publication window
+or the original source and SDK clocks. Readback is limited to 16 MiB.
+
+The consumer receives the live image context, original client and readback
+receipt only after confirmed copy removal. It must return exactly one
+Boolean true while ownership is still valid. Failed acknowledgement blocks
+delivery even when a caller catches the exception. The worker removes the
+target image and verifies its absence before releasing the publication.
+It never retries creation or reconstructs a claim from metadata.
+
+The eight command cases in `public_build_source_peer_tests.py` run the
+source and publication peers with an inert executable and generated
+process replies. They compare the command vectors with the Python guardian
+and check base diagnostics, duplicate keys, reused identities, transient
+loss during creation, false absence and an invalid acknowledgement.
+Live Docker observations, same-image schema extraction, independent
+cleanup after creator loss and unknown creation outcomes remain open.
