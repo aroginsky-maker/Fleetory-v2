@@ -336,6 +336,8 @@ namespace Fleetory.Pilot {
         private readonly long capturedAt=System.Diagnostics.Stopwatch.GetTimestamp();
         private readonly double priorSeconds;
         private readonly string image, container;
+        private System.Diagnostics.Stopwatch publicationScope;
+        private PublicSdkPublicationPipe publication;
         private byte[] bytes;
         private bool complete, consumed, delivered, disposed;
         private static void Require(bool value) {
@@ -354,15 +356,24 @@ namespace Fleetory.Pilot {
             Check();
         }
         private void CheckSource() {
+            Require(publicationScope==null || (publicationScope.IsRunning && publicationScope.ElapsedMilliseconds<420000));
             Require(process==Environment.ProcessId && thread==Environment.CurrentManagedThreadId &&
                 alive!=null && priorSeconds>=0 &&
                 priorSeconds+System.Diagnostics.Stopwatch.GetElapsedTime(capturedAt).TotalSeconds<310);
             Require(alive() && PublicBuildImageCustody.Id(imageContext,imageClient)==image);
         }
         private void Check() {Require(!disposed);CheckSource();}
+        public void BindPublicationScope(System.Diagnostics.Stopwatch original) {
+            Check();
+            Require(complete && !consumed && publicationScope==null && publication==null &&
+                original!=null && original.IsRunning && ReferenceEquals(imageClient,sdkClient));
+            publicationScope=original;
+        }
+        internal void CheckPublicationSource() {if(publicationScope!=null)CheckSource();}
         // A callback result, disposal alone or a consumed failed attempt is insufficient.
         public void RequireDelivered(System.Collections.IDictionary context,object client) {
             Require(complete && consumed && delivered && disposed && bytes==null &&
+                (publication==null || publication.ReadbackReleased) &&
                 ReferenceEquals(context,imageContext) && ReferenceEquals(client,imageClient) &&
                 ReferenceEquals(client,sdkClient) && AuditContainerCustody.Closed(stack,store,sdkClient));
             CheckSource();
@@ -388,8 +399,12 @@ namespace Fleetory.Pilot {
         }
         public int GetByteCount() {Check();Require(complete && !consumed && bytes!=null);return bytes.Length;}
         public bool IsClosed() {Check();Require(complete && !consumed);return AuditContainerCustody.Closed(stack,store,sdkClient);}
-        internal Tuple<System.Collections.IDictionary,object,string> PublicationSource() {
-            Check();Require(complete && !consumed && bytes!=null && AuditContainerCustody.Closed(stack,store,sdkClient));
+        internal Tuple<System.Collections.IDictionary,object,string> PublicationSource(
+            PublicSdkPublicationPipe pipe,System.Diagnostics.Stopwatch scope) {
+            Check();Require(complete && !consumed && bytes!=null && publication==null &&
+                AuditContainerCustody.Closed(stack,store,sdkClient));
+            publication=pipe;
+            Require(publicationScope==null || ReferenceEquals(scope,publicationScope));
             return Tuple.Create(imageContext,imageClient,image);
         }
         public byte[] Take() {
@@ -422,7 +437,10 @@ namespace Fleetory.Pilot {
         private System.Collections.IDictionary sourceContext;
         private object sourceClient;
         private string sourceImage;
-        private bool admitted, used, contextReady, readbackAttempted, disposed;
+        private PublicSdkOutputLease sourceLease;
+        private bool admitted, used, contextReady, readbackAttempted, readbackVerified, disposed;
+        internal bool ReadbackReleased {get;private set;}
+        public int? ExitCode {get;private set;}
         private static void Require(bool value) {
             if(!value) throw new InvalidOperationException("SDK publication private pipe refused.");
         }
@@ -441,6 +459,7 @@ namespace Fleetory.Pilot {
             Require(remaining>0);
             Require(sourceContext!=null && PublicBuildImageCustody.Id(sourceContext,sourceClient)==sourceImage);
             if(!closing) {
+                sourceLease.CheckPublicationSource();
                 Require(controller() && !child.HasExited);
                 validateChild(child);
             }
@@ -489,7 +508,8 @@ namespace Fleetory.Pilot {
             var pipe=new PublicSdkPublicationPipe(process,originalScope,originalChildAge,alive,validateOriginalChild,nonce);
             byte[] raw=null;
             try {
-                var source=sdk.PublicationSource();
+                pipe.sourceLease=sdk;
+                var source=sdk.PublicationSource(pipe,originalScope);
                 pipe.sourceContext=source.Item1;pipe.sourceClient=source.Item2;pipe.sourceImage=source.Item3;
                 pipe.Remaining(true);
                 Require(process.StartInfo.RedirectStandardInput && process.StartInfo.RedirectStandardOutput && process.StartInfo.RedirectStandardError);
@@ -536,16 +556,18 @@ namespace Fleetory.Pilot {
             byte[] payload=Frame("FLTSCHK1",4096);
             Require(payload.Length>64 && Equal(pin,payload.AsSpan(0,32).ToArray()) &&
                 Equal(Digest(manifest),payload.AsSpan(32,32).ToArray()));
-            Remaining();return payload.AsSpan(64).ToArray();
+            Remaining();readbackVerified=true;return payload.AsSpan(64).ToArray();
         }
         private void Abort() {
             if(disposed)return;
+            disposed=true;
             if(admitted) {
                 try {child.StandardInput.Close();} catch {}
-                try {if(!child.HasExited){child.Kill();child.WaitForExit(5000);}} catch {}
-                child.Dispose();
+                try {
+                    if(!child.WaitForExit(1000)){child.Kill();Require(child.WaitForExit(4000));}
+                    ExitCode=child.ExitCode;
+                } finally {child.Dispose();}
             }
-            disposed=true;
         }
         public void Dispose() {
             if(disposed)return;
@@ -554,6 +576,8 @@ namespace Fleetory.Pilot {
                 Write(new byte[]{82},true);child.StandardInput.Close();
                 Require(Frame("FLTSEND1",0,true).Length==0);
                 Require(child.WaitForExit(Math.Min(5000,Remaining(false,true))) && child.ExitCode==0);
+                Remaining(false,true);
+                ReadbackReleased=readbackVerified;
             } finally {Abort();}
         }
     }

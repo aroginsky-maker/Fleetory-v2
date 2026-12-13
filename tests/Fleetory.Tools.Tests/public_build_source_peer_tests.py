@@ -2,19 +2,23 @@ from pathlib import Path
 import base64
 import copy
 import hashlib
+import io
 import json
 import os
 import queue
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import unittest
+import uuid
 
 repo=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(repo/'eng/pilot'))
 sys.path.insert(0,str(Path(__file__).parent))
-from public_build import intake
+from public_build import intake, output
+import audit_publication_namespace as namespace
 import public_build_intake_tests as input_models
 from public_build import peer
 from public_build import publication_bootstrap as loader
@@ -29,6 +33,18 @@ def source_frame():
     return dict(schema='fleetory.source-code-frame.v1', modules=entries)
 
 
+def generated_context_pin(recipe, files):
+    stream = io.BytesIO()
+    contents = {'Dockerfile': recipe.encode('ascii')}
+    contents.update(('publish/' + name, files[name]) for name in sorted(files))
+    with tarfile.open(fileobj=stream, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+        for name, data in contents.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            archive.addfile(item, io.BytesIO(data))
+    return hashlib.sha256(stream.getvalue()).hexdigest()
+
+
 class PeerTests(unittest.TestCase):
     def setUp(self):
         self.fixture=input_models.IntakeTests();self.fixture.setUp();self.addCleanup(self.fixture.doCleanups)
@@ -39,7 +55,7 @@ class PeerTests(unittest.TestCase):
         (self.root/'peer-fixture.json').write_text(json.dumps(body),encoding='utf-8')
         self.expected=self.fixture.capture().take()
 
-    def powershell(self, marker, pinned=False, driver='PublicBuildSourceTransaction.Tests.ps1'):
+    def powershell(self, marker, pinned=False, driver='PublicBuildSourceTransaction.Tests.ps1', delivery=None):
         # Both pins come from the parent before the isolated child opens its files.
         python=Path(sys.executable).resolve(strict=True)
         pwsh=shutil.which('pwsh')
@@ -60,8 +76,20 @@ class PeerTests(unittest.TestCase):
             script=Path(loader.__file__).read_bytes()
             args.extend(['-PythonPath',str(python),'-BootstrapSha256',hashlib.sha256(script).hexdigest(),
                          '-CodeSha256',hashlib.sha256(frame).hexdigest()])
-        proc=subprocess.run(args,
-            stdin=subprocess.DEVNULL,capture_output=True,env=env,timeout=45,check=False)
+        body = None
+        if delivery is not None:
+            body = json.dumps(delivery, separators=(',', ':')).encode()
+            self.assertLessEqual(len(body), 16777216)
+            publisher = base64.b64decode(delivery['codeFrame'], validate=True)
+            pin = hashlib.sha256(publisher).hexdigest()
+            modules = loader.admitted_modules(publisher, pin)
+            for name, content in modules.items():
+                self.assertEqual((repo/'eng/pilot'/(name.replace('.', '/')+'.py')).read_bytes(), content)
+            for name, entry in json.loads(frame)['modules'].items():
+                self.assertEqual(entry['sha256'], hashlib.sha256(modules[name]).hexdigest())
+            args.extend(['-DeliverySha256', hashlib.sha256(body).hexdigest(), '-PublicationSha256', pin])
+        proc=subprocess.run(args, input=body, stdin=subprocess.DEVNULL if body is None else None,
+            capture_output=True,env=env,timeout=45,check=False)
         self.assertEqual(0,proc.returncode,proc.stderr[:2048].decode('utf-8','replace'))
         self.assertEqual([marker],proc.stdout.splitlines())
         self.assertEqual(b'',proc.stderr)
@@ -76,6 +104,59 @@ class PeerTests(unittest.TestCase):
     def test_pinned_source_sdk_lease_handoff(self):
         self.powershell(b'PASS 16 pinned source to SDK transactions with generated replies',
                         pinned=True, driver='PinnedSourceSdk.Tests.ps1')
+
+    def test_pinned_sdk_publication_and_readback(self):
+        fixture = Path(__file__).with_name('sdk_publication_fixture.py')
+        generated = subprocess.run([sys.executable, '-I', '-S', '-B', str(fixture)],
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=True)
+        self.assertEqual(b'', generated.stderr)
+        payload = json.loads(generated.stdout)
+        archive = base64.b64decode(payload['archive'], validate=True)
+        expected = output.inspect(archive, hashlib.sha256(archive).hexdigest())
+        self.assertEqual(4, len(expected))
+        manifest = namespace.bundle.manifest_from_files(expected)
+        value = json.loads(manifest)
+        receipt = namespace.bundle.prep.canonical(dict(verified=True, files=len(expected),
+            bytes=sum(map(len, expected.values())), bundleSha256=value['sha256']))
+        recipe = 'FROM separately-approved-generated-fixture\n'
+        cases = ('publish', 'other-scope', 'owner-copy', 'substitute-controller',
+                 'missing-readback', 'corrupt-copy', 'publication-loss')
+        payload.update(recipe=recipe, contextPin=generated_context_pin(recipe, expected),
+                       manifestPin=hashlib.sha256(manifest).hexdigest(), receiptPin=hashlib.sha256(receipt).hexdigest(),
+                       nonces={case: uuid.uuid4().hex for case in cases})
+        roots = {}
+        for case, nonce in payload['nonces'].items():
+            root = self.root.resolve(strict=True)/('fleetory-sdk-publication-' + nonce)
+            root.mkdir()
+            (root/'controls').mkdir()
+            (root/'repository/artifacts').mkdir(parents=True)
+            roots[case] = root, root.stat()
+        self.powershell(b'PASS 7 pinned SDK publication and readback transactions',
+                        pinned=True, driver='PinnedSourceSdk.Tests.ps1', delivery=payload)
+        for case, (root, original) in roots.items():
+            with self.subTest(case=case):
+                self.assertTrue(os.path.samestat(original, root.stat()))
+                artifacts = root/'repository/artifacts'
+                if case == 'other-scope':
+                    self.assertEqual([], list(artifacts.iterdir()))
+                else:
+                    self.check_retained(artifacts, str(uuid.UUID(hex=payload['nonces'][case])), expected)
+
+    def check_retained(self, artifacts, nonce, expected):
+        # Only the outer TemporaryDirectory owns teardown, including on peer refusal.
+        held = artifacts/namespace.name(nonce)
+        self.assertEqual([held], list(artifacts.iterdir()))
+        self.assertEqual({namespace.MARKER, namespace.OUTPUT}, {path.name for path in held.iterdir()})
+        marker = json.loads((held/namespace.MARKER).read_bytes())
+        self.assertEqual(nonce, marker['nonce'])
+        self.assertGreater(marker['ownerPid'], 0)
+        emitted = held/namespace.OUTPUT
+        self.assertEqual(set(expected), {path.name for path in emitted.iterdir()})
+        for name, data in expected.items():
+            path = emitted/name
+            self.assertEqual(path, path.resolve(strict=True))
+            self.assertEqual(1, path.stat().st_nlink)
+            self.assertEqual(data, path.read_bytes())
 
     def test_closed_source_module_set_refuses_even_rehashed_invalid_frames(self):
         frame = source_frame()

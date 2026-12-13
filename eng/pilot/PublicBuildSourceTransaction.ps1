@@ -91,6 +91,7 @@ function Invoke-PinnedPublicBuildSdkTransaction(
             if($output -isnot [Fleetory.Pilot.PublicSdkOutputLease]){throw 'Expected a live SDK output lease.'}
             try{
                 if(-not $output.IsClosed()){throw 'SDK container closure required before output use.'}
+                $output.BindPublicationScope($OriginalAge)
                 $ack=@(& $UseOutput $output $ImageContext $ImageClient $OriginalAge $sdkAlive)
                 $output.RequireDelivered($ImageContext,$ImageClient)
                 if($ack.Count -ne 1 -or $ack[0] -isnot [bool] -or -not $ack[0]){throw 'SDK output acknowledgement refused.'}

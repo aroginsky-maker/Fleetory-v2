@@ -310,3 +310,26 @@ attempt to repeat a truncated start must make no second dispatch.
 These tests run no SDK container and publish no assembly. A real build,
 verification of signed packages and fresh revocation evidence, and
 independent recovery after owner death remain open.
+
+### Pinned SDK publication and readback
+
+The worker binds the live output to the original stopwatch before the
+consumer runs. Opening a publication pipe ties delivery to that pipe.
+Taking the bytes alone can no longer acknowledge publication. The peer
+must return a context and verify one readback, acknowledge release and
+exit with code zero. The worker checks the original controller and image
+owner throughout use and again at handoff. Cleanup can still release the
+peer after controller loss. The original 420-second scope, five-second
+readiness and 60-second publication deadline continue to apply.
+
+The twelfth source peer test drives seven transactions through both real
+pinned Python processes with generated SDK and readback archives. It
+checks the manifest, deterministic context and receipt against the parent
+fixture. It rejects a new clock, a copied owner, loss of the original
+controller behind a replacement callback, omitted or corrupted readback,
+and loss after release. Context and readback cannot be repeated. A clock
+mismatch creates no publication. The other six cases preserve the owned
+namespace including on failure. The test checks all four files in each
+before its temporary parent tears down the fixture. Production namespaces
+remain preserved. These checks use simulated Docker replies and establish
+neither a real image readback nor release provenance.

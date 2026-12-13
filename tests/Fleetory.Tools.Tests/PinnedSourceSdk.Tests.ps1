@@ -1,5 +1,6 @@
 param([string]$FixtureRoot,[string]$PythonSha256,[string]$SelectionSha256,[string]$ContextSha256,
-      [string]$PythonPath,[string]$BootstrapSha256,[string]$CodeSha256)
+      [string]$PythonPath,[string]$BootstrapSha256,[string]$CodeSha256,
+      [string]$DeliverySha256,[string]$PublicationSha256)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../../eng/pilot/PublicBuildSourceTransaction.ps1')
@@ -66,6 +67,9 @@ $dispatch={param([string[]]$Arguments,[byte[]]$InputBytes)
     }
     $m.Trace.Add($event)
     $reply=Invoke-GeneratedSdkReply $m $Arguments $InputBytes
+    if($event -ceq 'copy' -and $DeliverySha256){
+        return [Tuple]::Create(0,[Convert]::FromBase64String($script:trialPayload.archive),[byte[]]@())
+    }
     if($m.Fault -ceq ('loss-'+$event)){$m.Active=$false}
     if($m.Fault -ceq 'source-lost' -and $event -ceq 'start'){
         $m.Child.Kill()
@@ -92,6 +96,7 @@ $use={param($Output,$Context,$Client,$Age,$StillAlive)
     Assert-Model ($Output.IsClosed() -and $m.Gone -and $m.Trace[-1] -ceq 'absent') 'delivery before absence'
     $m.Output=$Output
     $m.Trace.Add('use')
+    if($DeliverySha256){return Invoke-GeneratedPublication $Output $Context $Client $Age $StillAlive}
     if($m.Fault -ceq 'no-take'){return $true}
     if($m.Fault -ceq 'dispose-only'){$Output.Dispose();return $true}
     $m.OutputReplyBuffer[0]=88
@@ -124,8 +129,13 @@ $cases=[ordered]@{
     'late-loss'=$throughUse
     'wrong-ack'=$throughUse
 }
-Test-UnknownStartReceipt
+if($DeliverySha256){
+    . (Join-Path $PSScriptRoot 'PinnedSdkDelivery.ps1')
+    $script:trialPayload=Read-GeneratedDelivery
+    $cases=Get-DeliveryCases $throughUse
+}else{Test-UnknownStartReceipt}
 foreach($fault in $cases.Keys){
+    $success=$fault -cin @('normal','publish')
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $script:probe=@{Fault=$fault;Active=$true;Age=$clock;Image=('sha256:'+('b'*64));ContainerId=('c'*64)
         Session=[guid]::NewGuid().ToString('D');Created=0;Removed=0;Inspected=0;Started=0;Copied=0;Gone=$false;Released=$false
@@ -134,6 +144,7 @@ foreach($fault in $cases.Keys){
     $pipe=$null
     try{
         $options=New-PinnedFixtureOptions $lease $clock
+        if($DeliverySha256){$probe.Executable=$lease;$probe.Bootstrap=$options.Bootstrap;$probe.PeerExit=$null}
         $options.ControllerAlive=$alive
         if($fault -ceq 'late-start'){$options.DeadlineMilliseconds=307000}
         if($fault -ceq 'source-lost'){$pipe=New-ObservedSource $options $lease $clock}
@@ -142,14 +153,15 @@ foreach($fault in $cases.Keys){
         $failed=$false;$reason=''
         try{$result=Invoke-PinnedPublicBuildSdkTransaction $pipe $scope $ContextSha256 $probe.Native $alive $use}
         catch{
-            if($fault -ceq 'normal'){throw}
+            if($success){throw}
             $reason=$_.Exception.GetBaseException().Message
             $failed=$true
         }
         $trace=$cases[$fault]
         if($trace){$trace+=',image-rm,image-absent'}
         Assert-Model (($probe.Trace -join ',') -ceq $trace) "unexpected trace $($probe.Trace -join ',') after $reason"
-        Assert-Model ($failed -eq ($fault -cne 'normal')) 'unexpected admission'
+        Assert-Model ($failed -ne $success) 'unexpected admission'
+        if($DeliverySha256){Assert-DeliveryOutcome $probe $reason}
         $knownReasons=@{
             'other-clock'='Original pinned source scope required'
             'bind-swap'='Public SDK client changed during binding.'
@@ -162,7 +174,7 @@ foreach($fault in $cases.Keys){
             'wrong-ack'='SDK output acknowledgement refused.'
         }
         if($knownReasons.ContainsKey($fault)){Assert-Model ($reason -ceq $knownReasons[$fault]) "wrong refusal $reason"}
-        if($fault -ceq 'normal'){
+        if($success){
             Assert-Model ($result.imageClosed -and $result.result -and -not $result.nativeSdkLifecycleVerified -and -not $result.phase7Complete) 'scope'
         }
         $code=if($fault -ceq 'source-lost'){$probe.ChildExit}elseif($fault -ceq 'other-clock'){37}else{0}
@@ -179,4 +191,5 @@ foreach($fault in $cases.Keys){
         try{if($null -ne $pipe){$pipe.Dispose()}}finally{$lease.Dispose()}
     }
 }
-Write-Output "PASS $($cases.Count) pinned source to SDK transactions with generated replies"
+if($DeliverySha256){Write-Output "PASS $($cases.Count) pinned SDK publication and readback transactions"}
+else{Write-Output "PASS $($cases.Count) pinned source to SDK transactions with generated replies"}
