@@ -13,12 +13,14 @@ foreach($mode in @('normal','oversize','magic','digest','truncated','stall','per
     $arguments=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'PublicBuildTransportFixture.ps1'),$mode)
     foreach($argument in $arguments) { $info.ArgumentList.Add($argument) }
     $process=[System.Diagnostics.Process]::Start($info)
-    $transport=[Fleetory.Pilot.PublicBuildSourceTransport]::new($process,$age,2000)
+    # Keep the original two-second transport window plus the mandatory SDK reserve.
+    $transport=[Fleetory.Pilot.PublicBuildSourceTransport]::new($process,$age,(305000+2000))
     $failed=$false
     try {
         $raw=$transport.Take($pin)
         if([Convert]::ToHexString($raw) -cne [Convert]::ToHexString($expected)) { throw 'Unexpected bytes' }
         $transport.RequestBeforeSdk()
+        $transport.BeginSdkUse()
         if($mode -cne 'normal') { throw 'Negative accepted' }
         $replayRefused=$false
         try { $transport.RequestBeforeSdk() } catch { $replayRefused=$true }
@@ -26,8 +28,12 @@ foreach($mode in @('normal','oversize','magic','digest','truncated','stall','per
         $takeRefused=$false
         try { $null=$transport.Take($pin) } catch { $takeRefused=$true }
         if(-not $takeRefused) { throw 'Frame replay accepted' }
+        $handoffRefused=$false
+        try { $transport.BeginSdkUse() } catch { $handoffRefused=$true }
+        if(-not $handoffRefused) { throw 'SDK handoff replay accepted' }
     } catch {
         if($mode -ceq 'normal' -or $_.Exception.Message -eq 'Negative accepted') { throw }
+        if($transport.IsAlive()){throw 'Failed source still live'}
         $failed=$true
         $latePermitRefused=$false
         try { $transport.RequestBeforeSdk() } catch { $latePermitRefused=$true }

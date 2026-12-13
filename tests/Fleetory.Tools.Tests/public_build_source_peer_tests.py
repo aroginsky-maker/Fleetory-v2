@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -26,6 +27,26 @@ class PeerTests(unittest.TestCase):
             for key in ('thisUpdate','nextUpdate'):pin[key]=pin[key].isoformat()
         (self.root/'peer-fixture.json').write_text(json.dumps(body),encoding='utf-8')
         self.expected=self.fixture.capture().take()
+
+    def test_parent_pins_drive_the_actual_dotnet_source_transaction(self):
+        # Both pins come from the parent before the isolated child opens its files.
+        python=Path(sys.executable).resolve(strict=True)
+        pwsh=shutil.which('pwsh')
+        self.assertIsNotNone(pwsh)
+        env=os.environ.copy()
+        env['PATH']=str(python.parent)+os.pathsep+env['PATH']
+        entry=Path(__file__).with_name('PublicBuildSourceTransaction.Tests.ps1')
+        proc=subprocess.run([pwsh,'-NoProfile','-NonInteractive','-File',str(entry),
+            '-FixtureRoot',str(self.root.resolve(strict=True)),
+            '-PythonSha256',hashlib.sha256(python.read_bytes()).hexdigest(),
+            '-SelectionSha256',self.fixture.selection,
+            '-ContextSha256',hashlib.sha256(self.expected).hexdigest()],
+            stdin=subprocess.DEVNULL,capture_output=True,env=env,timeout=45,check=False)
+        self.assertEqual(0,proc.returncode,proc.stderr[:2048].decode('utf-8','replace'))
+        marker=b'PASS 7 generated Python to .NET source transactions'
+        self.assertEqual([marker],proc.stdout.splitlines())
+        self.assertEqual(b'',proc.stderr)
+        print(marker.decode('ascii'))
 
     def start(self,mode='normal'):
         process=subprocess.Popen([sys.executable,'-I','-S','-B',str(Path(__file__).with_name('PublicBuildSourceFixture.py')),str(self.root.resolve(strict=True)),mode,self.fixture.selection],

@@ -182,19 +182,50 @@ another thread and consumed failed attempts.
 
 `public_build.peer.serve_capture` consumes an actual captured public-input object before writing a fixed 60-byte frame header and at most 64 MiB of immutable context bytes. A private one-byte request consumes the sole pre-SDK freshness attempt; replay, unknown commands, source expiry and broken output refuse the operation. No CLI accepts a report or hash as a permission grant.
 
-`PublicBuildSourceTransport` receives that frame from an actual source-only Process under the original caller stopwatch (at most 420 seconds), checks the expected digest before allocating the context body, verifies the body, and consumes a single permit request. After the permit, an outstanding read detects EOF or unexpected source output. Failed frame capture cannot request a permit. Disposal closes the private input and, when needed, stops only this source-only child. This API never terminates a resource-owning worker and never adopts Docker resources.
+The parent supplies two independently retained SHA-256 values. The isolated
+Python child checks the input selection before it opens files. The .NET
+transport checks the expected context digest against the header before it
+allocates the body, then verifies every received byte. The child cannot set
+either expected digest. A changed selection prevents the first frame.
+A mismatched header stops the receiver before image creation.
 
-Required Windows/Linux gates run seven actual Python peer tests and seven actual child transport cases, including rejection of a re-pinned source before the first frame byte, size/magic/digest/truncation refusals, deadline, permit refusal and replay. The transport gate uses a generated PowerShell byte peer on both operating systems. The retained source filename rules and legacy Python source inventory remain unchanged.
+`PublicBuildSourceTransport` measures from the caller's original running
+stopwatch. It bounds the original start with monotonic timestamps at attachment
+so a new child or a restarted stopwatch cannot renew the window. The total
+deadline is at most 420 seconds. Capture, frame reads, the single permit
+exchange and the final controller check must leave more than 305 seconds,
+including 300 seconds for SDK work. At the full budget an elapsed 115 seconds
+already refuses admission. A shorter total budget advances that cutoff.
+For example, the transport test supplies 307 seconds total to keep its
+two-second pre-start timeout. The Python intake enforces its own integer
+monotonic deadline and CRL freshness independently.
 
-These libraries do not authenticate the original release or bind the complete Python runtime. The private surviving-owner integration and full native SDK handoff remain open. Windows-only held-file and controller/source/owner prototypes were tested separately on generated inputs with synthetic Docker replies; those results are not native recovery evidence. No original dumps, private PKI, live issuer or production tokens are admitted by this transport.
+After a permit, an outstanding read detects EOF or unexpected source output.
+`Invoke-PublicBuildSourceTransaction` rechecks the source and upstream
+controller before the one-use `BeginSdkUse` transition. That transition checks
+the original clock again and makes the reserved time available within the
+same total deadline. The SDK callback receives the original context, client and
+combined liveness check. Failure before acquisition causes no native dispatch.
+After acquisition the original image owner unwinds its live CWT custody before
+the transport disposes the source-only child and records its exit code.
 
-The intake lifetime and pre-SDK margin use integer monotonic nanoseconds. The exact 420-second expiry and 115-second pre-SDK boundary refuse admission; one nanosecond before each boundary remains within its unchanged limit. A backwards clock also refuses. This avoids floating-point subtraction rounding a nominal expiry below its deadline.
+The mandatory Windows and Linux tests include seven Python peer cases, seven
+PowerShell transport cases and seven source/image transaction cases. An eighth
+Python test runs seven additional transactions through a real isolated Python
+child and the .NET receiver. It covers normal handoff, invalid selection,
+invalid context digest, late build completion, controller loss after the
+permit, time spent in the final controller check and a restarted parent clock.
+The test parent measures the Python executable and supplies the two hashes
+separately from the generated input metadata. The child checks whether it
+actually received a permit request in the timing and control cases. For a
+rejected header, the source may still be writing the body when disposal stops
+it. The receiver must report the digest refusal and observe child exit.
 
-
-`Invoke-PublicBuildSourceTransaction` is the trusted in-process connection to the original image owner. It requires the actual typed source transport, checks upstream control before capture, combines upstream/source liveness for every image-transaction admission check, and consumes the source freshness permit before the caller uses the image for SDK creation. On success or refusal the image transaction first unwinds its original CWT custody; the outer finally then disposes only the source-only child. Caller callbacks must retain their original trusted state; no metadata/native CLI or recovery grant is introduced.
-
-Its mandatory Windows/Linux gate uses actual generated child processes with synthetic Docker replies: normal use and replay refusal, upstream loss before capture and after build, source death after build, source deadline after build, malformed source frame, and source death during use. It checks zero native dispatch before admission and exactly one original build/removal/absence sequence after acquisition. Native public SDK results remain separate protected operator evidence; accepted original release/purpose, complete runtime admission and full recovery remain open.
+All native image replies in these transactions are simulated. No service or
+SDK is started. The tests establish the source handoff and cleanup sequence.
+They do not authenticate the complete runtime, original release, real package
+signatures or revocation data, or prove recovery after creator death.
 
 The generated peer-test parent resolves its own temporary root before passing it to the isolated child. This normalizes Windows short-name aliases and lexical parent segments while retaining the child's strict canonical root check; production reader path checks are unchanged. Child startup failures include bounded fixture stderr in test diagnostics.
 
-The use callback receives `(Context, Client, SourceAlive)`. Native SDK code must use this supplied composed callback throughout its lifecycle, rather than an upstream-controller-only callback. The during-use source-death test verifies that this callback becomes false and original image custody still unwinds exactly once.
+Native SDK code must use the supplied `SourceAlive` callback throughout its lifecycle. The during-use source-death test verifies that this callback becomes false and original image custody still unwinds exactly once.

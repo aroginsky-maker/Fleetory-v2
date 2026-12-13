@@ -10,7 +10,7 @@ sys.path.insert(0,str(repo/'eng/pilot'))
 from public_build import intake
 from public_build.peer import serve_capture
 
-assert len(sys.argv)==4 and sys.argv[2] in ('normal','expiry')
+assert len(sys.argv)==4 and sys.argv[2] in ('normal','expiry','must-permit','must-withhold')
 root=Path(sys.argv[1]).absolute()
 assert root.name.startswith('fleetory-public-intake-model-') and root.resolve()==root
 metadata=(root/'peer-fixture.json').read_bytes();assert len(metadata)<=65536
@@ -23,6 +23,11 @@ try:
     captured=intake.capture(tuple(root/n for n in ('source','packages','crls')),value['sources'],value['packages'],crls,
                             checkout=intake.TestedCheckout(**value['checkout']),expected_selection_sha256=sys.argv[3])
     serve_capture(captured,0,1)
+    if sys.argv[2] in ('must-permit','must-withhold'):
+        expected=sys.argv[2]=='must-permit'
+        report=captured.report()
+        if report['sdkAttempted']!=expected or report['sdkAdmitted']!=expected:
+            raise ValueError('Unexpected generated permit state')
 except Exception:
     os.write(2,b'Public input fixture refused; no contents logged.\n')
     raise SystemExit(37)

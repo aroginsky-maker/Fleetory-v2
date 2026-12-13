@@ -23,6 +23,8 @@ function Invoke-PublicBuildSourceTransaction(
         }.GetNewClosure()
         $use={param($Context,$Client)
             $Source.RequestBeforeSdk()
+            if(-not (& $alive)){throw 'Controller or source lost during SDK handoff.'}
+            $Source.BeginSdkUse()
             return & $UseImage $Context $Client $alive
         }.GetNewClosure()
         return Invoke-PublicBuildImageTransaction $bytes $ExpectedContextSha256 $Native $alive $use
