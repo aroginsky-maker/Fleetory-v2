@@ -32,7 +32,7 @@ IMAGE_FORMAT=('{"schema":"fleetory.audit-probe-image-observation.v1","id":{{json
     '"tags":{{if .RepoTags}}{{json .RepoTags}}{{else}}[]{{end}},"digests":{{if .RepoDigests}}{{json .RepoDigests}}{{else}}[]{{end}},'
     '"created":{{json .Created}},"labels":{{json .Config.Labels}},"rootfs":{{json .RootFS.Type}},"layers":{{json .RootFS.Layers}},'
     '"os":{{json .Os}},"architecture":{{json .Architecture}},"user":{{json .Config.User}}}')
-STOP_SCHEMA='fleetory.retained-guardian-copy-observation.v1'
+STOP_SCHEMA=context.probe.STOP_SCHEMA
 
 
 def _format(schema,fields):
@@ -48,7 +48,7 @@ def ledger_name(kind,nonce):
     return 'retained-owned-'+kind+'-'+packet.identity(nonce)+'.json'
 
 
-def _copy_name(nonce):return 'fleetory-probe-copy-'+packet.identity(nonce).replace('-','')
+_copy_name=context.probe.copy_name
 
 
 def _copy_arguments(intent):
@@ -58,20 +58,7 @@ def _copy_arguments(intent):
 
 
 def copy_observation(raw,intent,identifier,opened,finished):
-    value=packet.strict_json(raw,container.MAX_OBSERVATION)
-    packet.keys(value,'schema '+' '.join(guard.native.FIELDS)+' status pid')
-    packet.require(value['schema']==STOP_SCHEMA and value['id']==identifier and value['name']=='/'+_copy_name(intent['nonce']) and
-        value['imageId']==value['configImage']==intent['imageId'] and
-        value['labels']==dict(intent['labels'],**{'fleetory.audit.control.copy':'public-probe-readback.v1'}))
-    created=container.timestamp_ns(value['created']);packet.require(opened<=created<=finished)
-    container._container_common_sandbox(value)
-    packet.require(value['running'] is False and value['autoRemove'] is False and value['status']=='created' and
-        type(value['pid']) is int and value['pid']==0 and type(value['networks']) is dict and set(value['networks']) in (set(),{'none'}))
-    packet.require(value['user']=='3322:3322' and value['entrypoint']==['/bin/true'] and value['command'] in (None,[]) and
-        value['environment']==runtime.ENVIRONMENT and value['ulimits']==runtime.PROFILE['ulimits'])
-    packet.require(all(type(value[k]) is int and value[k]==v for k,v in (('memory',67108864),('nanoCpus',250000000),('pidsLimit',32))))
-    packet.require(value['tmpfs'] is None or value['tmpfs']=={})
-    return value
+    return context.probe.stopped_copy(raw,intent,identifier,opened,finished,runtime.PROFILE)
 
 
 def owned_observation(kind,raw,intent,identifier,opened,finished):

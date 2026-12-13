@@ -18,6 +18,8 @@ repo=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(repo/'eng/pilot'))
 sys.path.insert(0,str(Path(__file__).parent))
 from public_build import intake, output
+import audit_backend_binding_tests as backend
+import audit_probe_image_tests as images
 import audit_publication_namespace as namespace
 import public_build_intake_tests as input_models
 from public_build import peer
@@ -105,7 +107,7 @@ class PeerTests(unittest.TestCase):
         self.powershell(b'PASS 16 pinned source to SDK transactions with generated replies',
                         pinned=True, driver='PinnedSourceSdk.Tests.ps1')
 
-    def test_pinned_sdk_publication_and_readback(self):
+    def generated_delivery(self):
         fixture = Path(__file__).with_name('sdk_publication_fixture.py')
         generated = subprocess.run([sys.executable, '-I', '-S', '-B', str(fixture)],
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=True)
@@ -118,12 +120,19 @@ class PeerTests(unittest.TestCase):
         value = json.loads(manifest)
         receipt = namespace.bundle.prep.canonical(dict(verified=True, files=len(expected),
             bytes=sum(map(len, expected.values())), bundleSha256=value['sha256']))
+        payload.update(manifestPin=hashlib.sha256(manifest).hexdigest(), receiptPin=hashlib.sha256(receipt).hexdigest())
+        return payload, expected
+
+    def test_pinned_sdk_publication_and_readback(self):
+        payload, expected = self.generated_delivery()
         recipe = 'FROM separately-approved-generated-fixture\n'
+        payload.update(recipe=recipe, contextPin=generated_context_pin(recipe, expected))
         cases = ('publish', 'other-scope', 'owner-copy', 'substitute-controller',
                  'missing-readback', 'corrupt-copy', 'publication-loss')
-        payload.update(recipe=recipe, contextPin=generated_context_pin(recipe, expected),
-                       manifestPin=hashlib.sha256(manifest).hexdigest(), receiptPin=hashlib.sha256(receipt).hexdigest(),
-                       nonces={case: uuid.uuid4().hex for case in cases})
+        self.drive_delivery(payload, expected, cases, 'publication and readback')
+
+    def drive_delivery(self, payload, expected, cases, label):
+        payload['nonces'] = {case: uuid.uuid4().hex for case in cases}
         roots = {}
         for case, nonce in payload['nonces'].items():
             root = self.root.resolve(strict=True)/('fleetory-sdk-publication-' + nonce)
@@ -131,7 +140,7 @@ class PeerTests(unittest.TestCase):
             (root/'controls').mkdir()
             (root/'repository/artifacts').mkdir(parents=True)
             roots[case] = root, root.stat()
-        self.powershell(b'PASS 7 pinned SDK publication and readback transactions',
+        self.powershell(f'PASS {len(cases)} pinned SDK {label} transactions'.encode('ascii'),
                         pinned=True, driver='PinnedSourceSdk.Tests.ps1', delivery=payload)
         for case, (root, original) in roots.items():
             with self.subTest(case=case):
@@ -140,7 +149,66 @@ class PeerTests(unittest.TestCase):
                 if case == 'other-scope':
                     self.assertEqual([], list(artifacts.iterdir()))
                 else:
-                    self.check_retained(artifacts, str(uuid.UUID(hex=payload['nonces'][case])), expected)
+                    nonce = str(uuid.UUID(hex=payload['nonces'][case]))
+                    self.check_retained(artifacts, nonce, expected)
+                    if 'target' in payload:
+                        self.check_target(root, nonce, case, expected, payload['manifestPin'])
+
+    def target_group(self, group, cases):
+        payload, expected = self.generated_delivery()
+        del payload['readback']  # The stopped copy must come from the returned context.
+        profile = (repo/'eng/pilot/probe-runtime-profile.json').read_bytes()
+        self.assertEqual(images.policy.PROFILE_SHA256, hashlib.sha256(profile).hexdigest())
+        runtime = json.loads(profile)
+        plan = json.loads(payload['planTemplate'])
+        plan['probeSha256'] = hashlib.sha256(expected['ServerBackendProbe.dll']).hexdigest()
+        payload['planTemplate'] = namespace.bundle.prep.canonical(plan).decode()
+        bases = images.BASE_VALUES
+        image = images.observed(dict(openedNs=0, labels={}, bases=bases))
+        stopped = backend.sample(dict(openedNs=0, name='generated', imageId=image['id'], labels={}), 'e'*64)
+        stopped.update(schema=images.policy.STOP_SCHEMA, configImage=image['id'], user='3322:3322', entrypoint=['/bin/true'],
+                       command=None, running=False, status='created', pid=0, autoRemove=False,
+                       environment=runtime['environment'], ulimits=runtime['ulimits'])
+        payload['target'] = dict(group=group, image=image, stopped=stopped, probePin=plan['probeSha256'],
+            bases=base64.b64encode(backend.binding.canonical(bases)).decode(), profile=base64.b64encode(profile).decode())
+        self.drive_delivery(payload, expected, cases, 'target ' + group)
+
+    def check_target(self, root, nonce, case, files, manifest_pin):
+        control = root/'controls'/namespace.control.namespace_name(nonce)
+        intent_file = control/'image-intent.json'
+        if case in ('bad-profile', 'wrong-base'):
+            self.assertFalse(intent_file.exists())
+            return
+        intent = json.loads(intent_file.read_bytes())['intent']
+        self.assertEqual(nonce, intent['nonce'])
+        self.assertEqual(hashlib.sha256((control/'reservation.json').read_bytes()).hexdigest(), intent['controlSha256'])
+        self.assertEqual(manifest_pin, intent['bundleManifestSha256'])
+        self.assertEqual(images.BASE_VALUES, intent['bases'])
+        recipe = images.policy.definition(intent)
+        self.assertEqual(hashlib.sha256(recipe).hexdigest(), intent['definitionSha256'])
+        self.assertEqual(generated_context_pin(recipe.decode('ascii'), files), intent['contextSha256'])
+        bound = control/'image-binding.json'
+        if case in ('unknown-build', 'foreign-image', 'foreign-client', 'different-context', 'build-stderr',
+                    'image-stderr', 'image-label', 'image-layers', 'image-time'):
+            self.assertFalse(bound.exists())
+        else:
+            self.assertEqual(images.BUILT, json.loads(bound.read_bytes())['imageId'])
+
+    def test_target_build_custody(self):
+        self.target_group('build', ('target-ok', 'bad-profile', 'wrong-base', 'unknown-build', 'foreign-image',
+                                    'foreign-client', 'different-context', 'build-stderr'))
+
+    def test_target_image_binding(self):
+        self.target_group('image', ('image-label', 'image-layers', 'image-time', 'image-stderr',
+                                    'unknown-create', 'create-stderr', 'foreign-store', 'copy-controller-loss'))
+
+    def test_target_stopped_copy_profile(self):
+        self.target_group('stopped', ('running', 'mounted', 'copy-time', 'copy-environment',
+                                      'wrong-image', 'copy-limit', 'copy-privileged', 'copy-missing'))
+
+    def test_target_readback_and_release(self):
+        self.target_group('readback', ('copy-stderr', 'copy-empty', 'wrong-bytes', 'loss-verified',
+                                      'false-absence', 'raw-bypass', 'early-release', 'bad-image-absence'))
 
     def check_retained(self, artifacts, nonce, expected):
         # Only the outer TemporaryDirectory owns teardown, including on peer refusal.

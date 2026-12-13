@@ -10,7 +10,7 @@ container, packet = linked.container, linked.packet
 SCHEMA = 'fleetory.audit-probe-runtime-intent.v1'
 PURPOSE = 'generated-probe-runtime-control-binding.v1'
 OBSERVATION_SCHEMA = 'fleetory.audit-probe-runtime-observation.v1'
-PROFILE_SHA256 = 'a1faa93a41f2fcd1c7f1a0ae0e069b9d7c5430634a9ba120cfd38874c04f619c'
+PROFILE_SHA256 = probe.PROFILE_SHA256
 
 
 def runtime_profile():

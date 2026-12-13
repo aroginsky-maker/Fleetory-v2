@@ -9,10 +9,37 @@ import audit_probe_bundle as bundle
 packet, container = image.packet, image.container
 SCHEMA = 'fleetory.audit-probe-image-intent.v1'
 PURPOSE = 'generated-probe-image-control-binding.v1'
+PROFILE_SHA256 = 'a1faa93a41f2fcd1c7f1a0ae0e069b9d7c5430634a9ba120cfd38874c04f619c'
+STOP_SCHEMA = 'fleetory.retained-guardian-copy-observation.v1'
 BASES = (
     'codenotary/immudb:1.11.2@sha256:f2efcf6a3de73b31691e0afb8dfec972642aaf0699b93387d1ec6074aedb2953',
     'codenotary/immuadmin:1.11.2@sha256:fd52f498485dcaf792677bf7d4b5b12c3bc77af80ab0718981aea9fd085ee8bd',
     'mcr.microsoft.com/dotnet/aspnet:10.0@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7')
+
+
+def copy_name(nonce):
+    return 'fleetory-probe-copy-' + packet.identity(nonce).replace('-', '')
+
+
+def stopped_copy(raw, intent, identifier, opened, finished, profile):
+    """Shared stopped-copy inspection for the guardian and in-memory publisher."""
+    packet.require(type(identifier) is str and re.fullmatch('[a-f0-9]{64}', identifier))
+    value = packet.strict_json(raw, container.MAX_OBSERVATION)
+    packet.keys(value, container.OBSERVATION_FIELDS + ' environment ulimits status pid')
+    packet.require(value['schema'] == STOP_SCHEMA and value['id'] == identifier and
+        value['name'] == '/' + copy_name(intent['nonce']) and value['imageId'] == value['configImage'] == intent['imageId'] and
+        value['labels'] == dict(intent['labels'], **{'fleetory.audit.control.copy': 'public-probe-readback.v1'}))
+    packet.require(opened <= container.timestamp_ns(value['created']) <= finished)
+    container._container_common_sandbox(value)
+    packet.require(value['running'] is False and value['autoRemove'] is False and value['status'] == 'created' and
+        type(value['pid']) is int and value['pid'] == 0 and type(value['networks']) is dict and
+        set(value['networks']) in (set(), {'none'}))
+    packet.require(value['user'] == '3322:3322' and value['entrypoint'] == ['/bin/true'] and value['command'] in (None, []) and
+        value['environment'] == profile['environment'] and container.canonical(value['ulimits']) == container.canonical(profile['ulimits']))
+    packet.require(all(type(value[k]) is int and value[k] == v for k, v in
+        (('memory', 67108864), ('nanoCpus', 250000000), ('pidsLimit', 32))))
+    packet.require(value['tmpfs'] is None or value['tmpfs'] == {})
+    return value
 
 
 def bases(value):

@@ -333,3 +333,31 @@ namespace including on failure. The test checks all four files in each
 before its temporary parent tears down the fixture. Production namespaces
 remain preserved. These checks use simulated Docker replies and establish
 neither a real image readback nor release provenance.
+
+### Generated target image and stopped copy
+
+The publication peer can also build the target context from the open
+bundle, the live control reservation and three validated base observations.
+This path accepts the pinned runtime profile and base inventory. The peer
+selects the fixed probe Dockerfile itself. The caller cannot supply a recipe
+or switch to the raw readback path. The original deadlines still apply.
+
+The worker checks the original client and a separate live target image
+claim. The retained build input must match the exact USTAR returned by
+the peer. Both inspections carry the full creation ID and the clock
+interval of the corresponding owner call. The peer binds one untagged
+image observation and verifies one stopped copy against the same image,
+labels, user, isolation settings, resources and environment as the cleanup
+guardian. The worker checks complete replies, including diagnostics.
+Each observation and the copy readback have one attempt. Releasing the
+peer before both target claims are closed prevents delivery.
+
+Four groups of eight portable cases use real source and publication peers
+and generated native replies. The model derives the copy in memory from
+the returned USTAR and checks the four generated files against the open
+publication. It exercises one successful transaction and 31 refusals.
+Known resources unwind in reverse order with separate absence checks.
+An incomplete creation reply gives no removal authority for that resource.
+The model starts no target, runs no Docker command and admits no service
+data. Actual base observations, native command binding, schema extraction
+through this path and recovery after creator loss remain open.

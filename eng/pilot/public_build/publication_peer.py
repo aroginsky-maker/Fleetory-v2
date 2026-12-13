@@ -10,6 +10,7 @@ import time
 import uuid
 
 import audit_publication_namespace as ns
+import audit_probe_image as probe
 from public_build import output
 
 LIFETIME = 60
@@ -81,9 +82,94 @@ class Pipe:
         require(len(magic) == 8 and len(nonce) == 32 and len(source_pin) == 32)
         self.write(magic + nonce + source_pin + struct.pack('!I', len(data)) + hashlib.sha256(data).digest() + data)
 
+    def request(self, limit):
+        size = struct.unpack('!I', self.read(4))[0]
+        require(0 < size <= limit)
+        pin, body = self.read(32), self.read(size)
+        require(hashlib.sha256(body).digest() == pin)
+        return pin, body
+
     def finish(self):
         require(not self.pending)
         require(self.messages.get(timeout=self.remaining()) == b'')
+
+
+class Target:
+    """Keep the actual probe binding and its original open publication in the peer."""
+    def __init__(self, session, held, request):
+        size = int.from_bytes(request[:4], 'big')
+        require(0 < size <= 4096 and size + 4 < len(request))
+        raw = request[4:4 + size]
+        require(ns.packet.digest(raw) == probe.PROFILE_SHA256)
+        self.profile = ns.packet.strict_json(raw, 4096)
+        bases = ns.packet.strict_json(request[4 + size:], probe.image.MAX_INTENT)
+        self.intent = probe.prepare(session, held, bases)
+        self.image = probe.ProbeImageBinding(session, self.intent, ns.packet.digest(self.intent), held)
+        self.image_id = None
+        self.stopped = False
+
+    def observe(self, command, body):
+        image = command == b'I'
+        require(not self.stopped and image == (self.image_id is None))
+        width = 71 if image else 64
+        identifier = body[:width].decode('ascii')
+        opened, finished = struct.unpack('!QQ', body[width:width + 16])
+        require(self.image.intent['openedNs'] <= opened <= finished <= time.time_ns() < self.image.intent['expiresNs'])
+        raw = body[width + 16:]
+        if image:
+            observed = ns.packet.strict_json(raw, probe.container.MAX_OBSERVATION)
+            require(opened <= probe.container.timestamp_ns(observed['created']) <= finished)
+            result = self.image.bind(raw, identifier)
+            require(result['generatedProbeImageRecipeBound'])
+            self.image_id = identifier
+            return b'FLTSIMG1'
+        self.image.report()
+        probe.stopped_copy(raw, dict(self.image.intent, imageId=self.image_id), identifier, opened, finished, self.profile)
+        self.stopped = True
+        return b'FLTSCPY1'
+
+
+def _context(pipe, command, session, held, nonce, source_pin, manifest_pin):
+    target = None
+    if command == b'T':
+        pin, data = pipe.request(4100 + probe.image.MAX_INTENT)
+        target = Target(session, held, data)
+        pipe.frame(b'FLTSINT1', nonce, source_pin, pin + manifest_pin + target.intent)
+        context = target.image.build_bytes()
+    else:
+        pin, recipe = pipe.request(4096)
+        context = held.context(recipe)
+    require(0 < len(context) <= MAX_CONTEXT)
+    pipe.frame(b'FLTSCTX1', nonce, source_pin, pin + manifest_pin + context)
+    return target
+
+
+def _commands(pipe, session, held, nonce, source_pin, manifest):
+    target = None
+    used = readback = False
+    manifest_pin = hashlib.sha256(manifest).digest()
+    while True:
+        command = pipe.read(1)
+        if command == b'R':
+            pipe.finish()
+            return
+        if command in (b'I', b'S'):
+            require(target is not None and not readback)
+            pin, data = pipe.request(probe.container.MAX_OBSERVATION + 87)
+            magic = target.observe(command, data)
+            pipe.frame(magic, nonce, source_pin, pin + manifest_pin + b'1')
+        elif command == b'B':
+            require(used and not readback and (target is None or target.stopped))
+            readback = True
+            pin, data = pipe.request(MAX_CONTEXT)
+            checked = ns.bundle.verify_readback(data, held)
+            if target is not None:
+                target.image.report()
+            pipe.frame(b'FLTSCHK1', nonce, source_pin, pin + manifest_pin + ns.bundle.prep.canonical(checked))
+        else:
+            require(command in (b'C', b'T') and not used)
+            used = True
+            target = _context(pipe, command, session, held, nonce, source_pin, manifest_pin)
 
 
 def serve(root, nonce, incoming=0, outgoing=1):
@@ -114,32 +200,7 @@ def serve(root, nonce, incoming=0, outgoing=1):
         with ns.OwnedPublication(root/'repository', intent, ns.packet.digest(intent)) as publication:
             publication.publish_sdk(raw, source_pin.hex())
             pipe.frame(b'FLTSOUT1', nonce_bytes, source_pin, manifest)
-            used, readback_used = False, False
-            while True:
-                command = pipe.read(1)
-                if command == b'R':
-                    pipe.finish()
-                    break
-                if command == b'B':
-                    require(used and not readback_used)
-                    readback_used = True
-                    size = struct.unpack('!I', pipe.read(4))[0]
-                    require(0 < size <= MAX_CONTEXT)
-                    request_pin, copied = pipe.read(32), pipe.read(size)
-                    require(hashlib.sha256(copied).digest() == request_pin)
-                    checked = ns.bundle.verify_readback(copied, publication.published)
-                    pipe.frame(b'FLTSCHK1', nonce_bytes, source_pin,
-                        request_pin + hashlib.sha256(manifest).digest() + ns.bundle.prep.canonical(checked))
-                    continue
-                require(command == b'C' and not used)
-                used = True
-                size = struct.unpack('!I', pipe.read(4))[0]
-                require(0 < size <= 4096)
-                request_pin, recipe = pipe.read(32), pipe.read(size)
-                require(hashlib.sha256(recipe).digest() == request_pin)
-                context = publication.published.context(recipe)
-                require(0 < len(context) <= MAX_CONTEXT)
-                pipe.frame(b'FLTSCTX1', nonce_bytes, source_pin, request_pin + hashlib.sha256(manifest).digest() + context)
+            _commands(pipe, session, publication.published, nonce_bytes, source_pin, manifest)
     pipe.frame(b'FLTSEND1', nonce_bytes, source_pin, b'')
 
 

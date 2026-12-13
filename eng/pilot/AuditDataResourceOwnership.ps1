@@ -34,6 +34,28 @@ namespace Fleetory.Pilot {
             return output=="" || output=="[]\n" || output=="[]\r\n";
         }
     }
+    // The observation must describe a resource created during this owner's call.
+    internal sealed class TargetCreation {
+        private readonly long begin=System.Diagnostics.Stopwatch.GetTimestamp();
+        internal readonly DateTimeOffset Started=DateTimeOffset.UtcNow;
+        private DateTimeOffset finished;
+        private TimeSpan elapsed;
+        internal void Finish() {
+            finished=DateTimeOffset.UtcNow;
+            elapsed=System.Diagnostics.Stopwatch.GetElapsedTime(begin);
+        }
+        private static long Nanos(DateTimeOffset value) => checked((value-DateTimeOffset.UnixEpoch).Ticks*100);
+        internal byte[] Observation(string id,DateTimeOffset after,byte[] raw) {
+            if(Started<after || finished<Started || elapsed.TotalSeconds>=15)
+                throw new InvalidOperationException("Target creation window refused.");
+            byte[] data=new byte[id.Length+16+raw.Length];
+            System.Text.Encoding.ASCII.GetBytes(id).CopyTo(data,0);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(data.AsSpan(id.Length,8),Nanos(Started));
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(data.AsSpan(id.Length+8,8),Nanos(finished));
+            raw.CopyTo(data,id.Length+16);
+            return data;
+        }
+    }
     // Separate facade instances retain independent live claims; no import API.
     internal sealed class AuditImageCustodyCore {
         private sealed class Claim {
@@ -42,7 +64,7 @@ namespace Fleetory.Pilot {
             internal readonly object[] Values;
             internal readonly byte[] Archive;
             internal readonly int Process=Environment.ProcessId;
-            internal readonly DateTimeOffset Started=DateTimeOffset.UtcNow;
+            internal readonly TargetCreation CreationWindow=new();
             internal Tuple<int,byte[],byte[]> Creation, Inspection, Removal;
             internal string Id;
             internal int State;
@@ -70,13 +92,20 @@ namespace Fleetory.Pilot {
             Claims.Add(context,claim);
             context["ImageClaimed"]=true; // Consumed before invoking the actual fixed native build.
             claim.Creation=AuditNativeReply.Hold(operation());
+            claim.CreationWindow.Finish();
             if(!archive.AsSpan().SequenceEqual(claim.Archive)) throw Refused();
             claim.Id=AuditNativeReply.Id(claim.Creation,"sha256:");
             context["ImageId"]=claim.Id;claim.State=1;
             return Get(context,client).Id;
         }
         internal string Id(System.Collections.IDictionary context, object client) => Get(context,client).Id;
-        internal DateTimeOffset Started(System.Collections.IDictionary context, object client) => Get(context,client).Started;
+        internal DateTimeOffset Started(System.Collections.IDictionary context, object client) => Get(context,client).CreationWindow.Started;
+        internal TargetCreation PublicationBuild(System.Collections.IDictionary context,object client,byte[] pin) {
+            var claim=Get(context,client);
+            if(claim.Creation.Item3.Length!=0 || !System.Security.Cryptography.SHA256.HashData(claim.Archive).AsSpan().SequenceEqual(pin))
+                throw Refused();
+            return claim.CreationWindow;
+        }
         internal bool Closed(System.Collections.IDictionary context, object client) {
             var claim=Get(context,client,false);return System.Threading.Volatile.Read(ref claim.State)==3;
         }
@@ -107,6 +136,8 @@ namespace Fleetory.Pilot {
         }
     }
     public static class AuditImageCustody {
+        internal static TargetCreation PublicationBuild(System.Collections.IDictionary context,object client,byte[] pin) =>
+            Core.PublicationBuild(context,client,pin);
         private static readonly AuditImageCustodyCore Core=new(16777216,new string[] {"Fixture","Root","ImageName","ProbeHash"});
         public static bool Attempted(System.Collections.IDictionary context) => Core.Attempted(context);
         public static string Build(System.Collections.IDictionary context, object client, byte[] archive, Func<Tuple<int,byte[],byte[]>> operation) => Core.Build(context,client,archive,operation);
@@ -370,6 +401,7 @@ namespace Fleetory.Pilot {
             publicationScope=original;
         }
         internal void CheckPublicationSource() {if(publicationScope!=null)CheckSource();}
+        internal bool BoundTo(System.Diagnostics.Stopwatch scope) => ReferenceEquals(scope,publicationScope);
         // A callback result, disposal alone or a consumed failed attempt is insufficient.
         public void RequireDelivered(System.Collections.IDictionary context,object client) {
             Require(complete && consumed && delivered && disposed && bytes==null &&
@@ -438,6 +470,11 @@ namespace Fleetory.Pilot {
         private object sourceClient;
         private string sourceImage;
         private PublicSdkOutputLease sourceLease;
+        private byte[] targetPin, targetIntent;
+        private System.Collections.IDictionary targetContext, copyStack, copyStore;
+        private string targetId, copyId;
+        private DateTimeOffset targetAfter, copyAfter;
+        private bool imageAttempted, copyAttempted;
         private bool admitted, used, contextReady, readbackAttempted, readbackVerified, disposed;
         internal bool ReadbackReleased {get;private set;}
         public int? ExitCode {get;private set;}
@@ -534,29 +571,100 @@ namespace Fleetory.Pilot {
         public void RequireSource(System.Collections.IDictionary context,object client) {
             Remaining();Require(Object.ReferenceEquals(context,sourceContext) && Object.ReferenceEquals(client,sourceClient));
         }
+        private byte[] Request(byte command,byte[] data) {
+            byte[] frozen=(byte[])data.Clone(),pin=Digest(frozen),request=new byte[37];
+            request[0]=command;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(request.AsSpan(1,4),(uint)frozen.Length);
+            pin.CopyTo(request,5);Write(request);Write(frozen);
+            return pin;
+        }
+        private byte[] Response(string magic,int maximum,byte[] pin) {
+            byte[] payload=Frame(magic,maximum);
+            Require(payload.Length>64 &&
+                Equal(pin,payload.AsSpan(0,32).ToArray()) && Equal(Digest(manifest),payload.AsSpan(32,32).ToArray()));
+            Remaining();return payload.AsSpan(64).ToArray();
+        }
         public byte[] Context(byte[] definition) {
             Require(!used);used=true;
             Remaining();Require(definition!=null && definition.Length>0 && definition.Length<=4096);
-            byte[] frozen=(byte[])definition.Clone(),pin=Digest(frozen),request=new byte[37];
-            request[0]=67;
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(request.AsSpan(1,4),(uint)frozen.Length);
-            pin.CopyTo(request,5);Write(request);Write(frozen);
-            byte[] payload=Frame("FLTSCTX1",16777216+64);
-            Require(payload.Length>64 && payload.Length-64<=16777216 &&
-                Equal(pin,payload.AsSpan(0,32).ToArray()) && Equal(Digest(manifest),payload.AsSpan(32,32).ToArray()));
-            Remaining();contextReady=true;return payload.AsSpan(64).ToArray();
+            byte[] data=Response("FLTSCTX1",16777216+64,Request((byte)'C',definition));
+            contextReady=true;return data;
+        }
+        // The peer builds the recipe from its own held files and reservation.
+        // These observations can never construct or authorize a native claim.
+        public byte[] TargetContext(byte[] bases,byte[] profile) {
+            Require(!used);used=true;
+            Remaining();Require(sourceLease.BoundTo(scopeAge) && bases!=null && bases.Length>0 && bases.Length<=4096 &&
+                profile!=null && profile.Length>0 && profile.Length<=4096);
+            byte[] request=new byte[4+profile.Length+bases.Length];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(request.AsSpan(0,4),(uint)profile.Length);
+            profile.CopyTo(request,4);bases.CopyTo(request,4+profile.Length);
+            byte[] pin=Request((byte)'T',request);
+            targetIntent=Response("FLTSINT1",4096+64,pin);
+            byte[] data=Response("FLTSCTX1",16777216+64,pin);
+            targetPin=Digest(data);targetAfter=DateTimeOffset.UtcNow;
+            return data;
+        }
+        public byte[] TargetIntent() {
+            Remaining();Require(targetPin!=null);return (byte[])targetIntent.Clone();
+        }
+        private byte[] Observed(Func<Tuple<int,byte[],byte[]>> inspect,int limit) {
+            Remaining();
+            long start=System.Diagnostics.Stopwatch.GetTimestamp();
+            var reply=inspect();
+            Remaining();
+            Require(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds<15 && reply.Item1==0 &&
+                reply.Item3.Length==0 && reply.Item2.Length>0 && reply.Item2.Length<=limit);
+            return reply.Item2;
+        }
+        private void Confirm(byte command,string magic,byte[] observation) {
+            byte[] ack=Response(magic,65,Request(command,observation));
+            Require(ack[0]==(byte)'1');
+        }
+        public void InspectTargetImage(System.Collections.IDictionary context,object client,Func<Tuple<int,byte[],byte[]>> operation) {
+            Require(!imageAttempted);imageAttempted=true;
+            Remaining();Require(targetPin!=null && ReferenceEquals(sourceClient,client) && !ReferenceEquals(context,sourceContext));
+            var window=AuditImageCustody.PublicationBuild(context,client,targetPin);
+            string id=AuditImageCustody.Id(context,client);
+            Require(id!=sourceImage && window.Started>=targetAfter);
+            byte[] raw=Observed(()=>AuditImageCustody.Inspect(context,client,operation),8192);
+            Require(AuditImageCustody.Id(context,client)==id);
+            Confirm((byte)'I',"FLTSIMG1",window.Observation(id,targetAfter,raw));
+            targetContext=context;targetId=id;copyAfter=DateTimeOffset.UtcNow;
+        }
+        private void CheckTarget() {
+            Remaining();Require(targetContext!=null && AuditImageCustody.Id(targetContext,sourceClient)==targetId);
+        }
+        public void InspectStoppedCopy(System.Collections.IDictionary stack,System.Collections.IDictionary store,object client,
+            Func<Tuple<int,byte[],byte[]>> operation) {
+            Require(!copyAttempted);copyAttempted=true;
+            CheckTarget();Require(ReferenceEquals(sourceClient,client));
+            var window=AuditContainerCustody.PublicationCopy(stack,store,client,targetId);
+            Require(window.Started>=copyAfter);
+            string id=AuditContainerCustody.Id(stack,store,client);
+            byte[] raw=Observed(()=>AuditContainerCustody.Inspect(stack,store,client,operation),8192);
+            CheckTarget();Require(AuditContainerCustody.Id(stack,store,client)==id);
+            Confirm((byte)'S',"FLTSCPY1",window.Observation(id,copyAfter,raw));
+            copyStack=stack;copyStore=store;copyId=id;
+        }
+        private void CheckCopy() {
+            CheckTarget();Require(copyId!=null && AuditContainerCustody.Id(copyStack,copyStore,sourceClient)==copyId);
+        }
+        public byte[] VerifyTargetReadback(Func<Tuple<int,byte[],byte[]>> operation) {
+            Require(!readbackAttempted);readbackAttempted=true;
+            CheckCopy();
+            byte[] data=Observed(()=>AuditContainerCustody.Inspect(copyStack,copyStore,sourceClient,operation),16777216);
+            CheckCopy();return Readback(data);
         }
         public byte[] VerifyReadback(byte[] archive) {
             Require(!readbackAttempted);readbackAttempted=true;
             Remaining();Require(contextReady && archive!=null && archive.Length>0 && archive.Length<=16777216);
-            byte[] frozen=(byte[])archive.Clone(),pin=Digest(frozen),request=new byte[37];
-            request[0]=66;
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(request.AsSpan(1,4),(uint)frozen.Length);
-            pin.CopyTo(request,5);Write(request);Write(frozen);
-            byte[] payload=Frame("FLTSCHK1",4096);
-            Require(payload.Length>64 && Equal(pin,payload.AsSpan(0,32).ToArray()) &&
-                Equal(Digest(manifest),payload.AsSpan(32,32).ToArray()));
-            Remaining();readbackVerified=true;return payload.AsSpan(64).ToArray();
+            return Readback(archive);
+        }
+        private byte[] Readback(byte[] archive) {
+            byte[] receipt=Response("FLTSCHK1",4096,Request((byte)'B',archive));
+            if(targetPin!=null)CheckCopy();
+            readbackVerified=true;return receipt;
         }
         private void Abort() {
             if(disposed)return;
@@ -577,7 +685,9 @@ namespace Fleetory.Pilot {
                 Require(Frame("FLTSEND1",0,true).Length==0);
                 Require(child.WaitForExit(Math.Min(5000,Remaining(false,true))) && child.ExitCode==0);
                 Remaining(false,true);
-                ReadbackReleased=readbackVerified;
+                ReadbackReleased=readbackVerified && (targetPin==null ||
+                    (AuditContainerCustody.Closed(copyStack,copyStore,sourceClient) &&
+                     AuditImageCustody.Closed(targetContext,sourceClient)));
             } finally {Abort();}
         }
     }
@@ -687,6 +797,7 @@ namespace Fleetory.Pilot {
             internal readonly object[] ContextValues, StoreValues;
             internal readonly int Process = Environment.ProcessId;
             internal Tuple<int, byte[], byte[]> Creation, Inspection, Removal, SdkStart;
+            internal readonly TargetCreation CreationWindow=new();
             internal int SdkStartAttempted;
             internal string Id;
             internal int State; // Unknown create, live, removal attempted, closed.
@@ -720,12 +831,19 @@ namespace Fleetory.Pilot {
             var claim=new Claim(context,store,client);
             Claims.Add(store,claim); // Consumed before the native call, even on exception/unknown output.
             claim.Creation=AuditNativeReply.Hold(operation());
+            claim.CreationWindow.Finish();
             claim.Id=CompleteId(claim.Creation);
             store["Id"]=claim.Id;
             claim.State=1;
             return Get(context,store,client).Id;
         }
         public static string Id(System.Collections.IDictionary context, System.Collections.IDictionary store, object client) => Get(context,store,client).Id;
+        internal static TargetCreation PublicationCopy(System.Collections.IDictionary context,System.Collections.IDictionary store,object client,string image) {
+            var claim=Get(context,store,client);
+            if(claim.Creation.Item3.Length!=0 || !Equals(context["ImageId"],image) || !Equals(store["Role"],"public-probe-copy") ||
+                !Equals(store["Started"],false) || !Equals(context["LifetimeSeconds"],75)) throw Refused("publication-copy");
+            return claim.CreationWindow;
+        }
         public static void StartSdk(System.Collections.IDictionary context, System.Collections.IDictionary store, object client,
             Func<Tuple<int,byte[],byte[]>> operation) {
             var claim=Get(context,store,client);

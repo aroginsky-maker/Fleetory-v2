@@ -40,6 +40,7 @@ function New-ObservedSource($Options,$Lease,$Age){
 $dispatch={param([string[]]$Arguments,[byte[]]$InputBytes)
     $m=$script:probe
     $op=$Arguments[0]
+    if($op -ceq 'target-model'){return Invoke-TargetReply $Arguments[1] $InputBytes}
     if($op -ceq 'build'){
         Assert-Model ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($InputBytes)).ToLowerInvariant() -ceq $ContextSha256) 'context bytes'
         $m.Trace.Add('build')
@@ -132,10 +133,14 @@ $cases=[ordered]@{
 if($DeliverySha256){
     . (Join-Path $PSScriptRoot 'PinnedSdkDelivery.ps1')
     $script:trialPayload=Read-GeneratedDelivery
-    $cases=Get-DeliveryCases $throughUse
+    if($trialPayload.Contains('target')){
+        . (Join-Path $PSScriptRoot 'PinnedTargetCopy.ps1')
+        . (Join-Path $PSScriptRoot 'PinnedTargetModel.ps1')
+        $cases=Get-TargetCases $throughUse
+    }else{$cases=Get-DeliveryCases $throughUse}
 }else{Test-UnknownStartReceipt}
 foreach($fault in $cases.Keys){
-    $success=$fault -cin @('normal','publish')
+    $success=$fault -cin @('normal','publish','target-ok')
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $script:probe=@{Fault=$fault;Active=$true;Age=$clock;Image=('sha256:'+('b'*64));ContainerId=('c'*64)
         Session=[guid]::NewGuid().ToString('D');Created=0;Removed=0;Inspected=0;Started=0;Copied=0;Gone=$false;Released=$false
@@ -191,5 +196,8 @@ foreach($fault in $cases.Keys){
         try{if($null -ne $pipe){$pipe.Dispose()}}finally{$lease.Dispose()}
     }
 }
-if($DeliverySha256){Write-Output "PASS $($cases.Count) pinned SDK publication and readback transactions"}
+if($DeliverySha256){
+    $label=if($trialPayload.Contains('target')){'target '+$trialPayload.target.group}else{'publication and readback'}
+    Write-Output "PASS $($cases.Count) pinned SDK $label transactions"
+}
 else{Write-Output "PASS $($cases.Count) pinned source to SDK transactions with generated replies"}
