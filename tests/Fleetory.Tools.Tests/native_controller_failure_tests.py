@@ -1,5 +1,9 @@
 """An invalid controller request must close its pipe and await the actual child."""
 import io
+import json
+from pathlib import Path
+import tempfile
+import time
 import shutil
 import subprocess
 import sys
@@ -44,9 +48,46 @@ class ControllerFailureTests(unittest.TestCase):
                 child.stderr.close()
 
 
+    def test_owner_exit_between_read_and_poll_gets_one_final_frame_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'proof'
+            path.write_bytes(b'')
+            expected = {'schema':'owner', 'done':True}
+
+            def exit_with_frame():
+                path.write_text(json.dumps(expected)+'\n', encoding='ascii')
+                return True
+
+            with patch.object(fixture.time, 'sleep', side_effect=AssertionError):
+                self.assertEqual(fixture.wait_frame(path, 'owner', exit_with_frame, time.monotonic()+5), expected)
+
+    def test_exited_owner_without_proof_refuses_immediately_without_output_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'proof'
+            for present in (True, False):
+                data = {'schema':'fleetory.native-pair-cleanup.v1' if present else 'other', 'marker':'not-for-output'}
+                path.write_text(json.dumps(data), encoding='ascii')
+                with patch.object(fixture.time, 'sleep', side_effect=AssertionError):
+                    with self.assertRaisesRegex(RuntimeError, f'cleanup frame present={present}') as error:
+                        fixture.wait_frame(path, 'owner', lambda: True, time.monotonic()+5)
+                self.assertNotIn(data['marker'], str(error.exception))
+
+    def test_expired_observation_never_reads_or_accepts_existing_frame(self):
+        with patch.object(fixture, 'frames', side_effect=AssertionError):
+            with self.assertRaises(TimeoutError):
+                fixture.wait_frame(None, 'owner', lambda: False, time.monotonic())
+
+    def test_duplicate_partial_or_oversized_proof_never_counts_as_terminal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'proof'
+            valid = b'{"schema":"owner"}\n'
+            for packet, error in ((valid*2, ValueError), (valid[:8], RuntimeError), (valid+b' '*8388608, ValueError)):
+                path.write_bytes(packet)
+                with self.assertRaises(error):
+                    fixture.wait_frame(path, 'owner', lambda: True, time.monotonic()+5)
+
     def test_held_executable_description_cannot_upgrade_authority_or_choose_io(self):
         import copy
-        from pathlib import Path
         valid=dict(schema='fleetory.native-docker-executable-binding.v1',
             path=str(Path.cwd()/'generated-public-client'),sha256='a'*64,bytes=4096,
             originAuthenticated=False,cleanupAuthorized=False,fullRuntimeInventoryVerified=False)

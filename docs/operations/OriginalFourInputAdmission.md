@@ -91,15 +91,37 @@ its terminal exit and independently checks ten exact resource absences, own
 payload removal and preservation of the shared PostgreSQL base image. The owner
 must refuse a late SQL request before dispatch and remove both targets once.
 Portable process contracts also exercise live/EOF/unexpected-byte handling and
-18 context/replay/sticky-loss refusals on Windows and Linux.
+21 context, replay and sticky-loss refusals on Windows and Linux.
+
+The owner checks the original parent handle, pipe and deadline on both sides
+of the process birth read. When that read throws, a new observation of the
+same live state must establish revocation before cancellation is reported.
+A read error with a live controller propagates. A different birth token
+remains an identity failure. The portable probe terminates its own actual
+parent at three points, during normal polling, immediately before the birth
+read, and between the read and the final admission check. Late work must
+stay refused in all three cases.
+
+After arming, the harness monitors the original read-only owner handle while
+waiting for evidence. It reads the bounded output once more on owner exit to
+catch a concurrent flush. A missing proof at exit fails immediately and the
+diagnostic says only whether a cleanup frame was seen. A live owner remains
+subject to the existing 180-second proof window within the original worker
+deadline. Neither the frame nor a timeout grants permission to remove resources.
+A proof must still match the terminal output and pass all absence checks.
+
+CI #460 reached the Linux death case and timed out waiting for the proof.
+Its log cannot establish the owner's final state or the cause. The controlled
+birth-read races reproduce missing proof on the previous implementation.
+They are separate evidence from that incident.
 
 The existing 15-minute native job and fixture/native deadlines remain in force.
 Run the focused native checks with `python3 -B
 tests/Fleetory.Tools.Tests/native_controller_loss.py --powershell /path/to/pwsh
 --case eof` and `--case death`, in the existing generated native fixture
 environment. No original backups, retained credentials, PKI, provider or VPS are
-used. This is a pre-work controller-loss rehearsal: active SQL interruption,
-owner/creator death, unknown create outcomes, full original execution inventory,
+used. These two cases cover pre-work loss. The active SQL case is described
+separately below. Creator death, unknown create outcomes, full execution inventory,
 original restoration and full-system RPO/RTO remain unverified. In particular,
 `independentCreatorDeathCleanupVerified` and full recovery/Phase 7 flags remain
 false. The existing normal, admission-loss and original-expiry jobs are retained.

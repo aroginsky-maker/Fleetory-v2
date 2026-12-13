@@ -54,7 +54,8 @@ def remaining(deadline, cap):
 
 
 def frames(path):
-    data = path.read_bytes()
+    with path.open("rb") as stream:
+        data = stream.read(8388609)
     if len(data) > 8388608:
         raise ValueError('Public fixture output exceeded its bound')
     result = {}
@@ -72,19 +73,19 @@ def frames(path):
     return result
 
 
-def wait_frame(path, schema, controller, seconds, allow_controller_exit=False):
-    deadline = time.monotonic() + seconds
+def wait_frame(path, schema, has_exited, deadline):
     while time.monotonic() < deadline:
         found = frames(path).get(schema)
         if found is not None:
             return found
-        if not allow_controller_exit and controller.poll() is not None:
-            # Read once more after the observed terminal process.
-            found = frames(path).get(schema)
-            if found is not None:
-                return found
-            raise RuntimeError('Owner ended without the required frame')
-        time.sleep(.1)
+        if has_exited():
+            # The owner can flush its proof between the read and exit observation.
+            terminal = frames(path)
+            if schema in terminal:
+                return terminal[schema]
+            cleanup = 'fleetory.native-pair-cleanup.v1' in terminal
+            raise RuntimeError(f'Observed process exited without required frame (cleanup frame present={cleanup})')
+        time.sleep(min(.1, max(0, deadline - time.monotonic())))
     raise TimeoutError('Bounded native owner observation expired')
 
 
@@ -125,26 +126,31 @@ class ExitObservation:
             raise ValueError('Owner birth differs from arm')
         self.require_live()
 
-    def require_live(self):
+    def exited(self, milliseconds=0):
+        if self.handle is None:
+            raise ValueError('Closed process observation')
         if os.name == 'nt':
-            exited = self.api.WaitForSingleObject(self.handle, 0) == 0
-        else:
-            poll = select.poll()
-            poll.register(self.handle, select.POLLIN)
-            exited = bool(poll.poll(0))
-        if exited:
+            status = self.api.WaitForSingleObject(self.handle, milliseconds)
+            if status not in (0, 258):  # WAIT_OBJECT_0 or WAIT_TIMEOUT
+                raise OSError('Process wait failed')
+            return status == 0
+        poll = select.poll()
+        poll.register(self.handle, select.POLLIN)
+        events = poll.poll(milliseconds)
+        if not events:
+            return False
+        if len(events) != 1 or events[0][0] != self.handle or not (events[0][1] & select.POLLIN):
+            raise OSError('Process observation failed')
+        return True
+
+    def require_live(self):
+        if self.exited():
             self.close()
             raise ValueError('Observed process exited before fault injection')
 
     def wait(self, seconds):
-        if os.name == 'nt':
-            if self.api.WaitForSingleObject(self.handle, int(seconds*1000)) != 0:
-                raise TimeoutError('Owner did not exit')
-        else:
-            poll = select.poll()
-            poll.register(self.handle, select.POLLIN)
-            if not poll.poll(int(seconds*1000)):
-                raise TimeoutError('Owner did not exit')
+        if not self.exited(int(seconds * 1000)):
+            raise TimeoutError('Owner did not exit')
 
     def close(self):
         if self.handle is not None:
@@ -221,7 +227,8 @@ def rehearse(runtime, case, record, deadline):
             proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--controller',
                 '--powershell', str(runtime), '--case', case], stdin=subprocess.PIPE,
                 stdout=output, stderr=errors, cwd=REPO)
-            arm = wait_frame(output_path, 'fleetory.native-owner-controller-arm.v1', proc, remaining(deadline,590))
+            arm = wait_frame(output_path, 'fleetory.native-owner-controller-arm.v1',
+                             lambda: proc.poll() is not None, min(deadline, time.monotonic() + 590))
             if arm['controllerPid'] != proc.pid or arm['ownerPid'] == proc.pid or arm['cleanupAuthorized']:
                 raise ValueError('Actual controller/owner arm mismatch')
             if arm['controllerImageSha256'] != hashlib.sha256(Path(sys.executable).resolve().read_bytes()).hexdigest():
@@ -248,13 +255,18 @@ def rehearse(runtime, case, record, deadline):
             else:
                 proc.stdin.write(b'e')
                 proc.stdin.flush()
-            proof = wait_frame(output_path, 'fleetory.native-original-four-service-use-stage.v1', proc, remaining(deadline,180), case != 'eof')
+            # The killed controller cannot tell us when its surviving owner has finished.
+            proof_schema = 'fleetory.native-original-four-service-use-stage.v1'
+            proof = wait_frame(output_path, proof_schema, observer.exited, min(deadline, time.monotonic() + 180))
             if client_observer is not None:
                 client_observer.wait(remaining(deadline,10))
             observer.wait(remaining(deadline,10))
             if case == 'eof' and proc.wait(timeout=remaining(deadline,10)) != 0:
                 raise ValueError('Native owner returned failure')
-        cleanup = frames(output_path)['fleetory.native-pair-cleanup.v1']
+        terminal = frames(output_path)
+        if terminal.get(proof_schema) != proof:
+            raise ValueError('Native owner proof changed at exit')
+        cleanup = terminal['fleetory.native-pair-cleanup.v1']
         require_executable_binding(proof['nativeDockerExecutable'], active_sql)
         native = proof['case']
         observation = native['externalControllerObservation']

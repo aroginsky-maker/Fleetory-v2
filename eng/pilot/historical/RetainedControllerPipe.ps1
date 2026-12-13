@@ -60,9 +60,7 @@ function Read-RetainedControllerPipeState($Context){
     Assert-ImmuData ($held.ownerId -eq $PID -and -not $held.closed) 'controller-pipe-live-owner'
     return $held
 }
-function Assert-RetainedControllerPipe($Context){
-    $held=Read-RetainedControllerPipeState $Context
-    $held.checks++
+function Assert-RetainedControllerLive($held){
     if(-not $held.lost){
         $reason=$null
         if($held.parent.HasExited){$reason='parent-exited'}
@@ -73,8 +71,21 @@ function Assert-RetainedControllerPipe($Context){
         if($null -ne $reason){$held.lost=$true;$held.lossKind=$reason}
     }
     if($held.lost){throw [OperationCanceledException]::new('Retained external controller is no longer admitted.')}
-    $birth=Get-HistoricalNativeBirth $held.parent
+}
+function Assert-RetainedControllerPipe($Context){
+    $held=Read-RetainedControllerPipeState $Context
+    $held.checks++
+    Assert-RetainedControllerLive $held
+    try{
+        $birth=Get-HistoricalNativeBirth $held.parent
+    }catch{
+        # The parent may exit between HasExited and the process identity read.
+        # Only an independently observed revocation can turn this into cancellation.
+        Assert-RetainedControllerLive $held
+        throw
+    }
     Assert-ImmuData ($birth.kind -ceq $held.birth.kind -and $birth.token -ceq $held.birth.token) 'controller-parent-birth'
+    Assert-RetainedControllerLive $held
 }
 function Get-RetainedControllerFaultPoint($Context){
     return (Read-RetainedControllerPipeState $Context).faultPoint
