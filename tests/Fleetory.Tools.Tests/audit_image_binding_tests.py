@@ -3,12 +3,14 @@ import copy
 from datetime import datetime, timezone
 import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
 import uuid
+from types import MappingProxyType
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'eng/pilot'))
@@ -265,6 +267,31 @@ class ImageBindingTests(unittest.TestCase):
                     resource.report()
         with self.assertRaises(ValueError):
             resource.report()
+
+
+class ImageEnvironmentTests(unittest.TestCase):
+    def test_child_pins_never_mutate_the_parent_or_leak_between_calls(self):
+        from native_audit_image_binding import NativeImages
+
+        client = NativeImages()
+        parent = MappingProxyType({'GIT_CONFIG_VALUE_0': '', 'COMPOSE_FILE': 'ignored.yaml',
+                                   'DOCKER_BUILDKIT': '1', 'DOCKER_API_VERSION': 'other'})
+        with patch.object(os, 'environ', parent), patch.object(subprocess, 'run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=b'ok')
+            self.assertEqual(client.call(['image', 'inspect']), b'ok')
+            first = run.call_args.kwargs['env']
+            self.assertEqual(first, {'GIT_CONFIG_VALUE_0': '', 'COMPOSE_DISABLE_ENV_FILE': '1',
+                                     'DOCKER_BUILDKIT': '0', 'DOCKER_API_VERSION': '1.48'})
+            first['COMPOSE_FILE'] = 'stale.yaml'
+            run.return_value = subprocess.CompletedProcess([], 1)
+            with self.assertRaises(RuntimeError):
+                client.call(['build'])
+            second = run.call_args.kwargs['env']
+            self.assertNotIn('COMPOSE_FILE', second)
+            self.assertEqual(second['DOCKER_BUILDKIT'], '0')
+            self.assertEqual(second['DOCKER_API_VERSION'], '1.48')
+            self.assertEqual(os.environ['GIT_CONFIG_VALUE_0'], '')
+            self.assertEqual(os.environ['DOCKER_BUILDKIT'], '1')
 
 
 if __name__ == '__main__':

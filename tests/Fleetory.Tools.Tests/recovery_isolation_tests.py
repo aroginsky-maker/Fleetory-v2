@@ -154,7 +154,7 @@ class ContractTests(unittest.TestCase):
         injected = {'COMPOSE_ENV_FILES':'private.synthetic.env','COMPOSE_FILE':'live.yaml',
                     'COMPOSE_PROFILES':'unreviewed','COMPOSE_DISABLE_ENV_FILE':'0'}
         completed = subprocess.CompletedProcess([],0,stdout=b'',stderr=b'')
-        with patch.dict(os.environ,injected), patch.object(subprocess,'run',return_value=completed) as invoked:
+        with patch.object(os, "environ", injected.copy()), patch.object(subprocess,'run',return_value=completed) as invoked:
             DockerRehearsal().call(['context','show'])
             forwarded = invoked.call_args.kwargs['env']
             self.assertEqual(forwarded['COMPOSE_DISABLE_ENV_FILE'],'1')
@@ -207,10 +207,15 @@ class DockerRehearsal:
         self.packet = json.dumps(self.model).encode()
         self.created = False
 
-    def call(self, args, data=None, timeout=30):
+    @staticmethod
+    def docker_environment():
         environment = {key:value for key,value in os.environ.items() if not key.startswith('COMPOSE_')}
         environment['COMPOSE_DISABLE_ENV_FILE'] = '1'
-        result = subprocess.run(['docker', *args], input=data, capture_output=True, timeout=timeout,env=environment)
+        return environment
+
+    def call(self, args, data=None, timeout=30):
+        result = subprocess.run(['docker', *args], input=data, capture_output=True, timeout=timeout,
+                                env=self.docker_environment())
         if result.returncode:
             raise RuntimeError('Synthetic Docker operation refused; no production data logged.')
         if len(result.stdout) > 262144:

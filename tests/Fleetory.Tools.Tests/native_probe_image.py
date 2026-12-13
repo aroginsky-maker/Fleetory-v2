@@ -2,7 +2,6 @@
 from contextlib import ExitStack
 import io
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -34,8 +33,7 @@ STOP_FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Image}}
 def bounded_docker(args, data=None, limit=262144, timeout=60):
     """Fixed fixture callers only; input/output bounded and no shell command construction."""
     packet.require(type(args) is list and (data is None or type(data) is bytes and len(data) <= bundle.MAX_CONTEXT))
-    environment = {k:v for k,v in os.environ.items() if not k.startswith('COMPOSE_')}
-    environment.update(DOCKER_BUILDKIT='0', DOCKER_API_VERSION='1.48', COMPOSE_DISABLE_ENV_FILE='1')
+    environment = NativeImages.docker_environment()
     with subprocess.Popen(['docker', *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             bufsize=0, env=environment) as child:
         pumps = bundle.process._Pumps(child, data or b'')

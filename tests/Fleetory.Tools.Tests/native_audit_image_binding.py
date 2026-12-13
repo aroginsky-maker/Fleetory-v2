@@ -1,7 +1,6 @@
 """Fresh local label-only untagged builds; no container, private input or original service."""
 from contextlib import ExitStack
 import json
-import os
 from pathlib import Path
 import tempfile
 import uuid
@@ -26,11 +25,13 @@ class NativeImages(DockerRehearsal):
         super().__init__()
         self.image_receipts = []
 
-    def call(self, args, data=None, timeout=30):
-        # Parent is omitted by newer inspect APIs. Pin the common 28/29 metadata API,
-        # rather than treating the missing parent field as an authenticated match.
-        with patch.dict(os.environ, {'DOCKER_API_VERSION': '1.48'}):
-            return super().call(args, data, timeout)
+    @staticmethod
+    def docker_environment():
+        # API 1.48 retains the parent field. Scope both pins to Docker children.
+        # Clearing os.environ on Windows can drop empty values used by Git.
+        environment = DockerRehearsal.docker_environment()
+        environment.update(DOCKER_API_VERSION='1.48', DOCKER_BUILDKIT='0')
+        return environment
 
     def observed(self, identifier):
         image.image_id(identifier)
@@ -42,9 +43,8 @@ class NativeImages(DockerRehearsal):
         with control.DirectoryLease(empty) as held:
             image.packet.require(list(empty.iterdir()) == [])
             held.check()
-            with patch.dict(os.environ, {'DOCKER_BUILDKIT': '0'}):
-                result = self.call(['build', '--quiet', '--network=none', '--pull=false', '--no-cache',
-                    '--file', '-', str(empty)], image.definition(intent), timeout=60)
+            result = self.call(['build', '--quiet', '--network=none', '--pull=false', '--no-cache',
+                                '--file', '-', str(empty)], image.definition(intent), timeout=60)
             # Quiet build stdout is the separate immutable-ID receipt. No tag is requested.
             identifier = result.decode('ascii').strip()
             image.image_id(identifier)

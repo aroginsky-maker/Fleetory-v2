@@ -43,6 +43,12 @@ The original Python image, linked container and native metadata profiles retain
 their exact types, recipes and schemas. They reject this new image type. The
 library has no Docker, execution, backend cleanup or original-data CLI/API.
 
+Image inspections, builds and readback use a fresh environment for each
+Docker child. The fixture pins API 1.48 and the classic builder there,
+filters Compose overrides and disables default environment file loading.
+The parent process keeps its Git configuration, including empty values
+that Windows can lose when an entire environment is cleared and restored.
+
 Portable negative contracts are mandatory on Windows and Linux. The separate
 native Linux CI gate and local Windows Docker rehearsal perform the real public
 publication without restore, check its source snapshot before/after publication,
