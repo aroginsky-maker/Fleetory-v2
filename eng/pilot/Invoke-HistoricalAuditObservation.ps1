@@ -343,7 +343,9 @@ function Invoke-IndependentHistoricalObservation([ValidateSet('complete','contro
         $toController.Dispose()
         $proof=(Read-IndependentFrame $output $token)|ConvertFrom-Json -AsHashtable -Depth 20
         $null=$holder.WaitForExitAsync($token).GetAwaiter().GetResult()
-        Assert-ImmuData ($holder.ExitCode -eq 0 -and $output.ReadByte() -eq -1 -and $errorStream.ReadByte() -eq -1) 'independent-supervisor-exit'
+        Assert-ImmuData ($holder.ExitCode -eq 0) 'independent-supervisor-exit'
+        Assert-HistoricalWitnessEnd $output $token 'independent-supervisor-exit'
+        Assert-HistoricalWitnessEnd $errorStream $token 'independent-supervisor-exit'
         $fence=if($IsLinux){'linux-process-group'}else{'windows-job-object'}
         Assert-ImmuData ($proof.Count -eq 13 -and $proof.schema -ceq 'fleetory.historical-independent-controller.v2' -and
             $proof.flow -ceq $Flow -and $proof.nonce -ceq $plan.nonce -and $proof.supervisorPid -eq $holder.Id -and
@@ -386,6 +388,7 @@ function Invoke-IndependentHistoricalObservation([ValidateSet('complete','contro
         $proof.nativeStages=$script:independentNativeStages.ToArray()
         $proof.controllerAliveAfterCleanup=$controllerAliveAfterCleanup
         $proof.nativeObservationCalls=[int]$managedCalls['observation-history-read']-$beforeNativeCalls
+        $token.ThrowIfCancellationRequested()
         return $proof
     }finally{
         if($null -ne $holder){

@@ -193,8 +193,11 @@ function Invoke-HistoricalInFlightDocker([string[]]$Arguments,$Request,$Token,$I
         $null=$gate.WaitForExitAsync($drain.Token).GetAwaiter().GetResult()
         foreach($task in $copies){$null=$task.WaitAsync($drain.Token).GetAwaiter().GetResult()}
         Assert-ImmuData ($native.ExitCode -eq 0 -and $errorOutput.Length -eq 0 -and $gate.ExitCode -eq 0 -and
-            $gateError.Length -eq 0 -and $gate.StandardOutput.BaseStream.ReadByte() -eq -1) 'inflight-original-native-reply'
-        return @{ExitCode=$native.ExitCode;StdoutBytes=$output.ToArray();StderrBytes=$errorOutput.ToArray();RequesterReleased=$released}
+            $gateError.Length -eq 0) 'inflight-original-native-reply'
+        Assert-HistoricalWitnessEnd $gate.StandardOutput.BaseStream $drain.Token 'inflight-original-native-reply'
+        $reply=@{ExitCode=$native.ExitCode;StdoutBytes=$output.ToArray();StderrBytes=$errorOutput.ToArray();RequesterReleased=$released}
+        $drain.Token.ThrowIfCancellationRequested()
+        return $reply
     }catch{
         $category='inflight-'+$phase
         if($null -ne $gate -and $gate.HasExited){

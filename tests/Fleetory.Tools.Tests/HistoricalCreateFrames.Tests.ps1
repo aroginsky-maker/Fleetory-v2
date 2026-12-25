@@ -231,3 +231,97 @@ foreach($case in 'lf','crlf','lost','pid','nonce','stage','id','digest','prefix'
     Test-SyntheticTerminal $case
 }
 'WITNESS CLOSE PASS 3 exact replies, 10 refusals, 13 blocked replays'
+
+function Test-CoordinatorCompletion([string]$Mode,[switch]$OverrideToken){
+    $plan=@{nonce='e4d722f9b3d548d59f5465d683e3e54b'}
+    $life=[Threading.CancellationTokenSource]::new(5000)
+    $other=[Threading.CancellationTokenSource]::new(3000)
+    $chosen=if($OverrideToken){$other}else{$life}
+    $output=[IO.MemoryStream]::new()
+    $diagnostics=[IO.MemoryStream]::new()
+    try{
+        if($Mode -ceq 'stdout'){$output.WriteByte(1);$output.Position=0}
+        if($Mode -ceq 'stderr'){$diagnostics.WriteByte(1);$diagnostics.Position=0}
+        $holder=[pscustomobject]@{Id=740001;ExitCode=0;StandardError=@{BaseStream=$diagnostics};Waits=0;Deadline=$chosen;Expire=($Mode -ceq 'expired')}
+        $holder | Add-Member -MemberType ScriptMethod -Name WaitForExitAsync -Value {
+            param($Token)
+            if(-not $Token.Equals($this.Deadline.Token)){throw 'incorrect token'}
+            $Token.ThrowIfCancellationRequested()
+            $this.Waits++
+            if($this.Expire){$this.Deadline.Cancel()}
+            return [Threading.Tasks.Task]::CompletedTask
+        }
+        $peer=@{holder=$holder;cancel=$life;output=$output;flow='fixture';projection='fixture';allocationReplayRefused=$false;
+            allocationRequests=1;workRequests=1;workAdmitted=$true;expiredLiveCleanup=$false;workStatusRequests=0;workStatusChecks=0}
+        $proof=@{schema='fleetory.historical-recovery-coordinator.v1';nonce=$plan.nonce;flow=$peer.flow;projection=$peer.projection;
+            supervisorPid=$holder.Id;coordinatorPid=740002;identityVerified=$true;membersAbsent=$true;exitObservedHeld=$true;
+            fence=$(if($IsLinux){'linux-process-group'}else{'windows-job-object'});coordinatorExitCode=0;
+            lateRequestRefused=$false;allocationReplayRefused=$false}
+        if($Mode -ceq 'invalid'){$proof.membersAbsent=$false}
+        $frame=$proof|ConvertTo-Json -Depth 3 -Compress
+        if($proof.Count -ne 13){throw 'wrong coordinator fixture size'}
+        $result=$null
+        try{
+            if($OverrideToken){$result=Receive-HistoricalCoordinatorCompletion $peer completed $frame -Token $chosen.Token}
+            else{$result=Receive-HistoricalCoordinatorCompletion $peer completed $frame}
+            if($Mode -cne 'valid'){throw 'invalid coordinator success'}
+        }catch{
+            $cause=$_.Exception.GetBaseException()
+            if($Mode -ceq 'expired'){
+                if($cause -isnot [OperationCanceledException] -or -not $chosen.IsCancellationRequested){throw}
+            }elseif($Mode -ceq 'valid' -or $cause.Message -cne 'Audit data fixture refused: coordinator-evidence'){throw}
+        }
+        if($holder.Waits -ne 1 -or ($OverrideToken -and $life.IsCancellationRequested)){throw 'wrong coordinator deadline'}
+        if($Mode -ceq 'valid'){
+            if($null -eq $result -or $result.ownerPid -ne $PID -or $result.Count -ne 20){throw 'incorrect coordinator result'}
+            foreach($key in 'allocationRequests','workRequests','workAdmitted','expiredLiveCleanup','workStatusRequests','workStatusChecks'){
+                if($result[$key] -cne $peer[$key]){throw 'changed coordinator counters'}
+            }
+            foreach($key in $proof.Keys){
+                if($result[$key] -cne $proof[$key]){throw 'changed coordinator evidence'}
+            }
+        }elseif($null -ne $result){throw 'unexpected coordinator evidence'}
+    }finally{
+        $output.Dispose()
+        $diagnostics.Dispose()
+        $other.Dispose()
+        $life.Dispose()
+    }
+}
+foreach($override in $false,$true){
+    foreach($case in 'valid','invalid','stdout','stderr','expired'){
+        Test-CoordinatorCompletion $case -OverrideToken:$override
+    }
+}
+'COORDINATOR COMPLETION PASS 2 exact receipts, 2 damaged receipts refused, 4 trailing bytes refused, 2 cancellations at exit (default and explicit tokens)'
+
+function Test-WitnessRefusalReader([string]$Message,[string]$Expected,[switch]$Expired){
+    $deadline=[Threading.CancellationTokenSource]::new(3000)
+    $data=[IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($Message))
+    $reader=[IO.StreamReader]::new($data,[Text.Encoding]::UTF8,$false,128)
+    try{
+        if($Expired){$deadline.Cancel()}
+        try{
+            $code=Get-HistoricalWitnessRefusal $reader $deadline.Token
+            if($Expired){throw 'witness read after cancellation'}
+            if($Expected){
+                if(-not [StringComparer]::Ordinal.Equals($code,$Expected)){throw 'wrong witness classification'}
+            }elseif($null -ne $code){throw 'unexpected witness diagnostic'}
+        }catch{
+            if(-not $Expired -or $_.Exception.GetBaseException() -isnot [OperationCanceledException]){throw}
+        }
+    }finally{
+        $reader.Dispose()
+        $deadline.Dispose()
+    }
+}
+$start='Generated create witness refused: '
+$line=$start+'InvalidOperationException; line=71; reason=create-witness-close.'
+Test-WitnessRefusalReader ($line+"`n") 'create-witness-close'
+Test-WitnessRefusalReader ($start+"IOException; line=41; reason=unknown.`r`n") 'ioexception-41'
+Test-WitnessRefusalReader ($start+('X'*50)+'; line=12345; reason='+('a'*64)+".`r`n") ('a'*64)
+Test-WitnessRefusalReader ($line+"`n") '' -Expired
+foreach($invalid in @('', $line, ($line+"`nextra"), ($line+"`n`n"), ("extra"+$line+"`n"), ($line.ToUpperInvariant()+"`n"), ('x'*256), ('x'*4096))){
+    Test-WitnessRefusalReader $invalid ''
+}
+'WITNESS DIAGNOSTIC PASS 3 exact classifications, 8 unclassified messages, expiry refused'

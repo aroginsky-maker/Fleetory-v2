@@ -22,14 +22,6 @@ function Write-HistoricalWitnessFrame($Output,$Token,$Value){
     Send-IndependentFrame $Output $bytes $Token
 }
 
-function Assert-HistoricalWitnessEnd([IO.Stream]$Stream,[Threading.CancellationToken]$Token,[string]$Reason){
-    $Token.ThrowIfCancellationRequested()
-    $last=[byte[]]::new(1)
-    $count=$Stream.ReadAsync($last,0,1,$Token).WaitAsync($Token).GetAwaiter().GetResult()
-    $Token.ThrowIfCancellationRequested()
-    Assert-ImmuData ($count -eq 0) $Reason
-}
-
 function Invoke-HistoricalCreateWitness([string]$RequestSha256){
     $deadline=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(42))
     $inputStream=[Console]::OpenStandardInput();$outputStream=[Console]::OpenStandardOutput()
@@ -84,6 +76,27 @@ function Invoke-HistoricalCreateWitness([string]$RequestSha256){
     }finally{$terminal.Dispose()}
 }
 
+function Get-HistoricalWitnessRefusal([IO.StreamReader]$Reader,[Threading.CancellationToken]$Token){
+    # The longest permitted diagnostic fits in 256 characters including CRLF.
+    $buffer=[char[]]::new(256)
+    $used=0
+    while($used -lt $buffer.Length){
+        $Token.ThrowIfCancellationRequested()
+        $target=[Memory[char]]::new($buffer,$used,$buffer.Length-$used)
+        $count=$Reader.ReadAsync($target,$Token).AsTask().WaitAsync($Token).GetAwaiter().GetResult()
+        $Token.ThrowIfCancellationRequested()
+        if($count -eq 0){
+            $message=[string]::new($buffer,0,$used)
+            if($message -cmatch '^Generated create witness refused: ([A-Za-z0-9]{1,50}); line=([0-9]{1,5}); reason=([a-z0-9-]{1,64})[.]\r?\n\z'){
+                if($Matches[3] -cne 'unknown'){return $Matches[3]}
+                return $Matches[1].ToLowerInvariant()+'-'+$Matches[2]
+            }
+            return
+        }
+        $used+=$count
+    }
+}
+
 function Open-HistoricalCreateWitness($Request){
     $bytes=[Text.Encoding]::UTF8.GetBytes(($Request|ConvertTo-Json -Compress))
     $start=New-HistoricalChildStart ([Environment]::ProcessPath)
@@ -114,11 +127,8 @@ function Open-HistoricalCreateWitness($Request){
     }catch{
         try{
             if($null -ne $peer.process -and $peer.process.HasExited){
-                $errorText=$peer.process.StandardError.ReadToEnd()
-                if($errorText -cmatch '^Generated create witness refused: ([A-Za-z0-9]{1,50}); line=([0-9]{1,5}); reason=([a-z0-9-]{1,64})[.]\r?\n\z'){
-                    $code=if($Matches[3] -cne 'unknown'){$Matches[3]}else{$Matches[1].ToLowerInvariant()+'-'+$Matches[2]}
-                    Assert-ImmuData $false ('create-witness-'+$code)
-                }
+                $code=Get-HistoricalWitnessRefusal $peer.process.StandardError $deadline.Token
+                if($code){Assert-ImmuData $false ('create-witness-'+$code)}
             }
         }finally{Close-HistoricalCreateWitness $peer}
         throw

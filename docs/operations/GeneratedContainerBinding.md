@@ -78,10 +78,26 @@ Both end-of-stream reads use the original witness deadline. Cancellation
 at process exit prevents a successful close even if the wait completed.
 The deadline is checked again before the caller accepts the result.
 
+The coordinator and independent supervisor check stdout and stderr for
+trailing bytes under the same deadline used for the process wait. A caller
+may supply a shorter coordinator deadline. Expiry during either read or
+before proof acceptance invalidates the result, even after a zero exit.
+The native gate checks stdout under its existing 15-second drain deadline.
+This interval starts before release and covers both process waits and the
+stream copies. A lost requester does not interrupt that drain.
+
+If opening a witness fails after the child exits, the parent reads at most
+256 diagnostic characters under the existing opening deadline. Only a
+complete, recognized line ending at EOF can supply the short refusal code.
+The parent discards malformed and oversized diagnostics.
+
 The portable suite round-trips seven valid frames through the witness writer
 and bounded reader. It rejects 146 malformed or inconsistent frames with one
 fixed error category. A separate in-memory transport checks three successful
 closures, ten refusals, and rejection of all thirteen repeated completions.
+The coordinator tests repeat five cases under both the default and an
+explicit deadline. They accept an intact receipt and reject malformed proof,
+trailing stdout or stderr, and cancellation immediately after the wait.
 These fixtures simulate process exit and grant no permission to
 adopt a resource, retry a create or infer removal from a missing reply.
 

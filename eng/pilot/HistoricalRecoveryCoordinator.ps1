@@ -1,3 +1,11 @@
+function Assert-HistoricalWitnessEnd([IO.Stream]$Stream,[Threading.CancellationToken]$Token,[string]$Reason){
+    $Token.ThrowIfCancellationRequested()
+    $last=[byte[]]::new(1)
+    $count=$Stream.ReadAsync($last,0,1,$Token).WaitAsync($Token).GetAwaiter().GetResult()
+    $Token.ThrowIfCancellationRequested()
+    Assert-ImmuData ($count -eq 0) $Reason
+}
+
 function Send-IndependentFrame([IO.Stream]$Stream,[byte[]]$Bytes,[Threading.CancellationToken]$Token){
     Assert-ImmuData ($Bytes.Length -gt 0 -and $Bytes.Length -le 184320) 'independent-input-bound'
     $header=[BitConverter]::GetBytes([Net.IPAddress]::HostToNetworkOrder([int]$Bytes.Length))
@@ -75,8 +83,10 @@ function Receive-HistoricalCoordinatorCompletion($Peer,[ValidateSet('terminate',
     $holder=$Peer.holder
     $null=$holder.WaitForExitAsync($token).GetAwaiter().GetResult()
     $fence=if($IsLinux){'linux-process-group'}else{'windows-job-object'}
-    Assert-ImmuData ($holder.ExitCode -eq 0 -and $Peer.output.ReadByte() -eq -1 -and $holder.StandardError.BaseStream.ReadByte() -eq -1 -and
-        $result.Count -eq 13 -and $result.schema -ceq 'fleetory.historical-recovery-coordinator.v1' -and
+    Assert-ImmuData ($holder.ExitCode -eq 0) 'coordinator-evidence'
+    Assert-HistoricalWitnessEnd $Peer.output $token 'coordinator-evidence'
+    Assert-HistoricalWitnessEnd $holder.StandardError.BaseStream $token 'coordinator-evidence'
+    Assert-ImmuData ($result.Count -eq 13 -and $result.schema -ceq 'fleetory.historical-recovery-coordinator.v1' -and
         $result.nonce -ceq $plan.nonce -and $result.flow -ceq $Peer.flow -and $result.projection -ceq $Peer.projection -and
         $result.supervisorPid -eq $holder.Id -and $result.coordinatorPid -is [long] -and $result.coordinatorPid -gt 0 -and
         $result.coordinatorPid -notin @($PID,$holder.Id) -and $result.identityVerified -eq $true -and
@@ -92,6 +102,7 @@ function Receive-HistoricalCoordinatorCompletion($Peer,[ValidateSet('terminate',
     $result.expiredLiveCleanup=$Peer.expiredLiveCleanup
     $result.workStatusRequests=$Peer.workStatusRequests
     $result.workStatusChecks=$Peer.workStatusChecks
+    $token.ThrowIfCancellationRequested()
     return $result
 }
 function Complete-HistoricalCoordinatorCreateRefusal($Peer){
