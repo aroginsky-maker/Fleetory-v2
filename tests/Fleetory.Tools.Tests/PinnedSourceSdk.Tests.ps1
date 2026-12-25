@@ -147,6 +147,20 @@ if($DeliverySha256){
             . (Join-Path $PSScriptRoot 'PinnedTargetCommands.ps1')
             $cases=Get-CommandCases $throughUse
         }else{$cases=Get-TargetCases $throughUse}
+        # Each part uses the original eight names and nonces. Reject any
+        # mismatch before launching a child or claiming a resource.
+        $names=@($trialPayload.nonces.Keys)
+        $part=$trialPayload.target.part
+        if($part -isnot [string] -or $part -cnotin @('1/2','2/2') -or
+           $names.Count -ne 8 -or $cases.Count -ne 8 -or
+           ($names -join "`0") -cne ($cases.Keys -join "`0")){
+            throw 'Generated target partition refused.'
+        }
+        $offset=if($part -ceq '1/2'){0}else{4}
+        $selected=[ordered]@{}
+        foreach($name in $names[$offset..($offset+3)]){$selected[$name]=$cases[$name]}
+        if($selected.Count -ne 4){throw 'Generated target partition incomplete.'}
+        $cases=$selected
     }else{$cases=Get-DeliveryCases $throughUse}
 }else{Test-UnknownStartReceipt}
 foreach($fault in $cases.Keys){
@@ -213,7 +227,7 @@ foreach($fault in $cases.Keys){
     }
 }
 if($DeliverySha256){
-    $label=if($trialPayload.Contains('target')){'target '+$trialPayload.target.group}else{'publication and readback'}
+    $label=if($trialPayload.Contains('target')){'target '+$trialPayload.target.group+' part '+$trialPayload.target.part}else{'publication and readback'}
     Write-Output "PASS $($cases.Count) pinned SDK $label transactions"
 }
 else{Write-Output "PASS $($cases.Count) pinned source to SDK transactions with generated replies"}

@@ -394,6 +394,22 @@ profile and runs only `dotnet /tool/ServerBackendProbe.dll restore-schema`.
 The fixed profile has no network or mounts, a read-only root, UID/GID 3322,
 cap-drop ALL, NNP, no restart, 256 MiB, one CPU, 64 PIDs and a 64 MiB private tmpfs.
 
+Before start, the owner validates the raw UTF-8 inspection reply as an array
+of exactly one object. JSON member names must be unique at every depth,
+including escaped and case variants. The owner checks exact JSON types,
+argument boundaries, stopped state, both image references, the complete
+resource profile, empty mounts, links, inherited volumes and port bindings.
+Network mode must be `none`. The network map can be empty or contain only
+the `none` entry. A malformed or ambiguous inspection blocks start and SQL
+delivery. The original create claim still requires cleanup and an absence
+check. The portable tests exercise both the standalone owner and the
+[verified target path](RetainedBuildRuntimePolicy.md#same-image-schema-handoff).
+Each of the seven target groups uses two processes with four cases each.
+Both parts receive the full ordered plan with the same eight nonces.
+The parent checks both part receipts and all eight retained directories.
+Each process keeps its 45-second timeout. Worker deadlines and CI job
+limits are unchanged.
+
 The target window is 75 seconds. Each native operation has 15 seconds.
 Stdout is limited to 262144 bytes. The shared native runner retains its 64 MiB
 maximum and 1 MiB stderr limit. The
@@ -424,7 +440,9 @@ image context, native container store and client. It captures the complete nativ
 start reply inside the original guarded callback. Completion requires original
 container removal and confirmed absence. `TakeSql` then returns bytes exactly
 once to the same context/client while the original image and controller remain
-live. Premature completion/take, replay, malformed replies and failed claims
+live. The caller borrows the buffer until disposal, which clears it. A failed
+claim cannot count as a completed transfer. Premature completion/take,
+replay, malformed replies and failed claims
 cannot be repaired. JSON copies and another context/store/client cannot import
 the lease. The existing 75-second clock is retained and an independent monotonic
 age prevents restarting that clock from extending the remaining allowance.

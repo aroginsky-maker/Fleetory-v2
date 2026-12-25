@@ -74,7 +74,7 @@ function Get-SchemaReply($Model,$Step){
             return New-ImageReply ($id+"`n")
         }
         'schema-state' {
-            $state=$fixture|ConvertTo-Json -Depth 10 -Compress
+            $state=ConvertTo-Json -InputObject @($fixture) -Depth 10 -Compress
             if($Model.Fault -ceq 'schema-profile'){$state=$state.Replace('"NetworkMode":"none"','"NetworkMode":"host"')}
             return New-ImageReply $state
         }

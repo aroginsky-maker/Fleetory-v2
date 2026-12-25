@@ -143,8 +143,17 @@ class PeerTests(unittest.TestCase):
             (root/'controls').mkdir()
             (root/'repository/artifacts').mkdir(parents=True)
             roots[case] = root, root.stat()
-        self.powershell(f'PASS {len(cases)} pinned SDK {label} transactions'.encode('ascii'),
-                        pinned=True, driver='PinnedSourceSdk.Tests.ps1', delivery=payload)
+        if 'target' in payload:
+            # Keep the 45-second subprocess limit. Both children receive a
+            # separately pinned plan for the same eight distinct namespaces.
+            self.assertEqual((8, 8), (len(cases), len(roots)))
+            for part in ('1/2', '2/2'):
+                payload['target']['part'] = part
+                self.powershell(f'PASS 4 pinned SDK {label} part {part} transactions'.encode('ascii'),
+                                pinned=True, driver='PinnedSourceSdk.Tests.ps1', delivery=payload)
+        else:
+            self.powershell(f'PASS {len(cases)} pinned SDK {label} transactions'.encode('ascii'),
+                            pinned=True, driver='PinnedSourceSdk.Tests.ps1', delivery=payload)
         for case, (root, original) in roots.items():
             with self.subTest(case=case):
                 self.assertTrue(os.path.samestat(original, root.stat()))
@@ -204,8 +213,10 @@ class PeerTests(unittest.TestCase):
         })
         payload['schema'] = dict(
             Id=identifier, Image=image, Mounts=[], State=dict(Status='created', Running=False, Pid=0),
+            NetworkSettings=dict(Ports={}, Networks={'none': {}}),
             Config=dict(Image=image, User='3322:3322', Entrypoint=['dotnet'], Cmd=command),
             HostConfig=dict(NetworkMode='none', ReadonlyRootfs=True, Privileged=False, AutoRemove=False,
+                            PublishAllPorts=False, PortBindings={}, Links=None, VolumesFrom=None,
                             Memory=268435456, NanoCpus=1000000000, PidsLimit=64, CapDrop=['ALL'], CapAdd=None,
                             PidMode='', IpcMode='private', UTSMode='', Binds=None, Devices=[], DeviceRequests=None,
                             SecurityOpt=['no-new-privileges:true'], RestartPolicy=dict(Name='no'),

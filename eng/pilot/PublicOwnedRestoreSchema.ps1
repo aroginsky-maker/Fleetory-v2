@@ -87,23 +87,7 @@ function Invoke-OwnedSchemaCore([hashtable]$ImageContext,[scriptblock]$ImageClie
         if($null -ne $Ready){$null=& $Ready $identifier}
         $inspect=Schema-Native @('inspect',$identifier)
         if($inspect.Item1 -ne 0 -or $inspect.Item3.Length -ne 0){throw 'Original schema container inspection refused.'}
-        $items=@([Text.Encoding]::UTF8.GetString($inspect.Item2)|ConvertFrom-Json -AsHashtable)
-        if($items.Count -ne 1){throw 'Original schema container count refused.'};$v=$items[0];$h=$v.HostConfig
-        if($v.Id -cne $identifier -or $v.Image -cne $image -or $v.Config.Image -cne $image -or
-            $v.State.Status -cne 'created' -or $v.State.Running -or $v.State.Pid -ne 0 -or
-            $v.Config.User -cne '3322:3322' -or ($v.Config.Entrypoint -join '|') -cne 'dotnet' -or
-            ($v.Config.Cmd -join '|') -cne '/tool/ServerBackendProbe.dll|restore-schema' -or $h.NetworkMode -cne 'none' -or
-            -not $h.ReadonlyRootfs -or $h.Privileged -or $h.AutoRemove -or $v.Mounts.Count -ne 0 -or
-            $h.Memory -ne 268435456 -or $h.NanoCpus -ne 1000000000 -or $h.PidsLimit -ne 64 -or
-            ($h.CapDrop -join '|') -cne 'ALL' -or ($null -ne $h.CapAdd -and @($h.CapAdd).Count -ne 0) -or
-            $h.PidMode -cne '' -or $h.IpcMode -cne 'private' -or $h.UTSMode -cne '' -or
-            ($null -ne $h.Binds -and @($h.Binds).Count -ne 0) -or
-            ($null -ne $h.Devices -and @($h.Devices).Count -ne 0) -or
-            ($null -ne $h.DeviceRequests -and @($h.DeviceRequests).Count -ne 0) -or
-            ($h.SecurityOpt -join '|') -cne 'no-new-privileges:true' -or $h.RestartPolicy.Name -cne 'no' -or
-            $h.Tmpfs.Count -ne 1 -or $h.Tmpfs['/tmp'] -cne 'rw,noexec,nosuid,nodev,size=67108864,uid=3322,gid=3322,mode=0700'){
-            throw 'Original schema creation profile drift.'
-        }
+        [Fleetory.Pilot.OwnedSchemaInspection]::Validate($inspect.Item2,$identifier,$image)
         $sqlAlive={
             $value=@(& $ControllerAlive)
             return ($value.Count -eq 1 -and $value[0] -is [bool] -and $value[0])

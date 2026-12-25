@@ -5,7 +5,102 @@ if(-not ('Fleetory.Pilot.ExclusiveAuditDirectory' -as [type])){
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 namespace Fleetory.Pilot {
+    public static class OwnedSchemaInspection {
+        private const string Invalid="Original schema container inspection refused.";
+        private const string Drift="Original schema creation profile drift.";
+
+        private static void ValidateJson(JsonElement value) {
+            if(value.ValueKind==JsonValueKind.Object) {
+                var keys=new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach(var field in value.EnumerateObject()) {
+                    if(!keys.Add(field.Name)) throw new InvalidOperationException(Invalid);
+                    ValidateJson(field.Value);
+                }
+            } else if(value.ValueKind==JsonValueKind.Array) {
+                foreach(var item in value.EnumerateArray()) ValidateJson(item);
+            } else if(value.ValueKind==JsonValueKind.String) {
+                value.GetString(); // Decode even unknown values, including escaped surrogate pairs.
+            }
+        }
+
+        private static bool Empty(JsonElement value, JsonValueKind kind) {
+            if(value.ValueKind==JsonValueKind.Null) return true;
+            if(value.ValueKind!=kind) return false;
+            return kind==JsonValueKind.Array ? value.GetArrayLength()==0 : !value.EnumerateObject().MoveNext();
+        }
+
+        private static bool ExactArray(JsonElement value, params string[] expected) {
+            if(value.ValueKind!=JsonValueKind.Array || value.GetArrayLength()!=expected.Length) return false;
+            for(int i=0;i<expected.Length;i++) if(value[i].GetString()!=expected[i]) return false;
+            return true;
+        }
+
+        private static bool Only(JsonElement value, string name, JsonValueKind kind) {
+            if(value.ValueKind!=JsonValueKind.Object) return false;
+            var fields=value.EnumerateObject();
+            return fields.MoveNext() && fields.Current.NameEquals(name) &&
+                fields.Current.Value.ValueKind==kind && !fields.MoveNext();
+        }
+
+        private static bool Matches(JsonElement container, string id, string image) {
+            var config=container.GetProperty("Config");
+            var state=container.GetProperty("State");
+            var host=container.GetProperty("HostConfig");
+            var network=container.GetProperty("NetworkSettings");
+            var networks=network.GetProperty("Networks");
+            var tmpfs=host.GetProperty("Tmpfs");
+            return container.GetProperty("Id").GetString()==id && container.GetProperty("Image").GetString()==image &&
+                config.GetProperty("Image").GetString()==image && config.GetProperty("User").GetString()=="3322:3322" &&
+                ExactArray(config.GetProperty("Entrypoint"),"dotnet") &&
+                ExactArray(config.GetProperty("Cmd"),"/tool/ServerBackendProbe.dll","restore-schema") &&
+                state.GetProperty("Status").GetString()=="created" && !state.GetProperty("Running").GetBoolean() &&
+                state.GetProperty("Pid").GetInt64()==0 && container.GetProperty("Mounts").GetArrayLength()==0 &&
+                host.GetProperty("NetworkMode").GetString()=="none" && host.GetProperty("ReadonlyRootfs").GetBoolean() &&
+                !host.GetProperty("Privileged").GetBoolean() && !host.GetProperty("AutoRemove").GetBoolean() &&
+                !host.GetProperty("PublishAllPorts").GetBoolean() &&
+                Empty(host.GetProperty("PortBindings"),JsonValueKind.Object) &&
+                Empty(network.GetProperty("Ports"),JsonValueKind.Object) &&
+                networks.ValueKind==JsonValueKind.Object &&
+                (Empty(networks,JsonValueKind.Object) || Only(networks,"none",JsonValueKind.Object)) &&
+                host.GetProperty("Memory").GetInt64()==268435456 && host.GetProperty("NanoCpus").GetInt64()==1000000000 &&
+                host.GetProperty("PidsLimit").GetInt64()==64 && ExactArray(host.GetProperty("CapDrop"),"ALL") &&
+                Empty(host.GetProperty("CapAdd"),JsonValueKind.Array) &&
+                host.GetProperty("PidMode").GetString()=="" && host.GetProperty("IpcMode").GetString()=="private" &&
+                host.GetProperty("UTSMode").GetString()=="" && Empty(host.GetProperty("Binds"),JsonValueKind.Array) &&
+                Empty(host.GetProperty("Devices"),JsonValueKind.Array) && Empty(host.GetProperty("DeviceRequests"),JsonValueKind.Array) &&
+                Empty(host.GetProperty("Links"),JsonValueKind.Array) && Empty(host.GetProperty("VolumesFrom"),JsonValueKind.Array) &&
+                ExactArray(host.GetProperty("SecurityOpt"),"no-new-privileges:true") &&
+                host.GetProperty("RestartPolicy").GetProperty("Name").GetString()=="no" &&
+                Only(tmpfs,"/tmp",JsonValueKind.String) &&
+                tmpfs.GetProperty("/tmp").GetString()=="rw,noexec,nosuid,nodev,size=67108864,uid=3322,gid=3322,mode=0700";
+        }
+
+        public static void Validate(byte[] raw, string id, string image) {
+            if(raw==null || raw.Length==0 || raw.Length>262144) throw new InvalidOperationException(Invalid);
+            JsonDocument document;
+            try {
+                document=JsonDocument.Parse(new System.Text.UTF8Encoding(false,true).GetString(raw),
+                    new JsonDocumentOptions { MaxDepth=64 });
+            } catch(Exception error) when(error is JsonException || error is System.Text.DecoderFallbackException) {
+                throw new InvalidOperationException(Invalid);
+            }
+            using(document) {
+                var root=document.RootElement;
+                if(root.ValueKind!=JsonValueKind.Array) throw new InvalidOperationException(Invalid);
+                if(root.GetArrayLength()!=1) throw new InvalidOperationException("Original schema container count refused.");
+                if(root[0].ValueKind!=JsonValueKind.Object) throw new InvalidOperationException(Invalid);
+                try { ValidateJson(root[0]); }
+                catch(InvalidOperationException) { throw new InvalidOperationException(Invalid); }
+                try {
+                    if(Matches(root[0],id,image)) return;
+                } catch(Exception error) when(error is InvalidOperationException || error is FormatException ||
+                    error is System.Collections.Generic.KeyNotFoundException) {}
+                throw new InvalidOperationException(Drift);
+            }
+        }
+    }
     internal static class AuditNativeReply {
         internal static object[] Values(System.Collections.IDictionary source, string[] keys) {
             var values=new object[keys.Length];
