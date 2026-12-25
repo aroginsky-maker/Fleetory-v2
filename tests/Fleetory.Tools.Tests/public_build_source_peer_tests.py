@@ -134,7 +134,7 @@ class PeerTests(unittest.TestCase):
 
     def drive_delivery(self, payload, expected, cases, label):
         payload['nonces'] = {case: uuid.uuid4().hex for case in cases}
-        if label == 'target commands':
+        if label in ('target commands', 'target schema', 'target schema-cleanup'):
             self.command_fixture(payload)
         roots = {}
         for case, nonce in payload['nonces'].items():
@@ -185,6 +185,31 @@ class PeerTests(unittest.TestCase):
         payload['commands'] = fixed
         payload['creates'] = {case: guardian._copy_arguments(dict(nonce=str(uuid.UUID(hex=nonce)), imageId=image))
                               for case, nonce in payload['nonces'].items()}
+
+        if payload['target']['group'] in ('schema', 'schema-cleanup'):
+            self.schema_fixture(payload, image)
+
+    def schema_fixture(self, payload, image):
+        identifier = 'd'*64
+        tmpfs = 'rw,noexec,nosuid,nodev,size=67108864,uid=3322,gid=3322,mode=0700'
+        command = ['/tool/ServerBackendProbe.dll', 'restore-schema']
+        payload['commands'].update({
+            'schema-create': ['create', '--name', '', '--network=none', '--read-only', '--user=3322:3322',
+                              '--cap-drop=ALL', '--security-opt=no-new-privileges:true', '--memory=256m',
+                              '--cpus=1', '--pids-limit=64', '--restart=no', '--tmpfs', '/tmp:' + tmpfs,
+                              '--entrypoint=dotnet', image, *command],
+            'schema-state': ['inspect', identifier],
+            'schema-start': ['start', '--attach', identifier],
+            'schema-rm': ['rm', '--force', identifier],
+        })
+        payload['schema'] = dict(
+            Id=identifier, Image=image, Mounts=[], State=dict(Status='created', Running=False, Pid=0),
+            Config=dict(Image=image, User='3322:3322', Entrypoint=['dotnet'], Cmd=command),
+            HostConfig=dict(NetworkMode='none', ReadonlyRootfs=True, Privileged=False, AutoRemove=False,
+                            Memory=268435456, NanoCpus=1000000000, PidsLimit=64, CapDrop=['ALL'], CapAdd=None,
+                            PidMode='', IpcMode='private', UTSMode='', Binds=None, Devices=[], DeviceRequests=None,
+                            SecurityOpt=['no-new-privileges:true'], RestartPolicy=dict(Name='no'),
+                            Tmpfs={'/tmp': tmpfs}))
 
     def target_group(self, group, cases):
         payload, expected = self.generated_delivery()
@@ -241,6 +266,14 @@ class PeerTests(unittest.TestCase):
     def test_target_readback_and_release(self):
         self.target_group('readback', ('copy-stderr', 'copy-empty', 'wrong-bytes', 'loss-verified',
                                       'false-absence', 'raw-bypass', 'early-release', 'bad-image-absence'))
+
+    def test_target_schema_binding(self):
+        self.target_group('schema', ('schema-ok', 'schema-no-take', 'schema-ack', 'schema-loss',
+                                     'schema-short', 'schema-reused', 'schema-profile', 'schema-output'))
+
+    def test_target_schema_cleanup(self):
+        self.target_group('schema-cleanup', ('schema-skip', 'schema-throw', 'schema-two', 'schema-disposed',
+                                            'schema-reused-copy', 'schema-diagnostic', 'schema-start-loss', 'schema-absence'))
 
     def test_target_command_binding(self):
         self.target_group('commands', ('commands-ok', 'base-error', 'base-duplicate', 'base-reused',

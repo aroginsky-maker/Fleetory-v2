@@ -398,5 +398,32 @@ source and publication peers with an inert executable and generated
 process replies. They compare the command vectors with the Python guardian
 and check base diagnostics, duplicate keys, reused identities, transient
 loss during creation, false absence and an invalid acknowledgement.
-Live Docker observations, same-image schema extraction, independent
-cleanup after creator loss and unknown creation outcomes remain open.
+
+### Same-image schema handoff
+
+The trusted worker may choose `UseSchema` in place of `UseTarget`. Both
+consume the same single attempt, including failures. After verified
+readback and confirmed copy removal, the worker uses the existing client,
+private configuration, endpoint and clocks to create a network-free
+`restore-schema` container from the exact target image ID. The returned ID
+must differ from both the SDK container and the removed copy. A complete
+new ID is retained for cleanup even on controller loss. A truncated ID
+does not authorize removal. Every schema call has the same 15 second
+deadline and a 256 KiB output limit.
+
+The worker inspects the created profile before starting the probe. It
+checks that the reply reports no database, HTTP host or issuer activity,
+then removes the schema container and confirms its absence. Only then
+does the consumer receive a fourth argument, the original SQL lease.
+It must borrow the bytes once with `TakeSql` using the exact context and
+client and return one Boolean true. The worker checks a successful
+transfer and clears the borrowed buffer on success, refusal or exception.
+Only a successful return through the original transaction after confirmed
+image removal can acknowledge delivery. SQL is public metadata. This operation
+does not authorize SQL execution.
+
+The sixteen generated schema cases exercise real source and publication peers
+with modeled native replies. They cover loss at create, short and reused
+IDs, diagnostics, profile drift, duplicate SQL, refusal or failure of the
+consumer, loss during start and a mismatched absence reply. Live Docker observations, independent cleanup after
+creator loss and unknown creation outcomes remain open.

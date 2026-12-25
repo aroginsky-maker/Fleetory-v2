@@ -1,9 +1,9 @@
 #requires -Version 7.3
 . (Join-Path $PSScriptRoot 'PublicBuildTargetPolicy.ps1')
 
-# Internal worker of the held client. Only UseTarget supplies its private owner.
+# Internal worker of the held client. Both entry points share a single attempt.
 function Invoke-PublicBuildTargetTransaction($Owner,[Fleetory.Pilot.PublicSdkPublicationPipe]$Publication,
-    [byte[]]$Profile,[scriptblock]$UseImage,[scriptblock]$Policy,[string[]]$Bases,$BaseCommands){
+    [byte[]]$Profile,[scriptblock]$UseImage,[scriptblock]$Policy,[string[]]$Bases,$BaseCommands,[scriptblock]$SchemaCore){
     $client=$Owner.Dispatch
     $source=$Owner.Image
     $window=@{Age=[Diagnostics.Stopwatch]::StartNew();Lost=$false}
@@ -85,10 +85,36 @@ function Invoke-PublicBuildTargetTransaction($Owner,[Fleetory.Pilot.PublicSdkPub
         }
         Assert-TargetOwner
         $Publication.RequireVerifiedTarget($target,$client)
-        $ack=@(& $UseImage $target $client $receipt)
-        Assert-TargetOwner
-        if($ack.Count -ne 1 -or $ack[0] -isnot [bool] -or -not $ack[0]){throw 'Target consumer acknowledgement refused.'}
-        $Publication.AcceptVerifiedTarget($target,$client)
+        $lease=$null
+        try{
+            if($null -eq $SchemaCore){
+                $ack=@(& $UseImage $target $client $receipt)
+            }else{
+                # Only the closed-copy path may run restore-schema. Keep the
+                # publication, target clock and original executable throughout.
+                $alive={
+                    & $observe
+                    if(-not $window.Lost){
+                        try{$Publication.RequireVerifiedTarget($target,$client)}catch{$window.Lost=$true}
+                    }
+                    return -not $window.Lost
+                }.GetNewClosure()
+                $runSchema={param([string[]]$Arguments,[bool]$Cleanup)
+                    Send-Target $Arguments -Limit 262144 -Cleanup:$Cleanup
+                }
+                $lease=& $SchemaCore $target $client $alive $window.Age $runSchema $null @($Owner.Sdk.Id,$copy)
+                if($lease -isnot [Fleetory.Pilot.PublicOwnedSchemaLease]){throw 'Target schema lease refused.'}
+                Assert-TargetOwner
+                $Publication.RequireVerifiedTarget($target,$client)
+                $ack=@(& $UseImage $target $client $receipt $lease)
+                $lease.RequireTransferred($target,$client)
+            }
+            Assert-TargetOwner
+            if($ack.Count -ne 1 -or $ack[0] -isnot [bool] -or -not $ack[0]){throw 'Target consumer acknowledgement refused.'}
+            $Publication.RequireVerifiedTarget($target,$client)
+        }finally{
+            if($null -ne $lease){$lease.Dispose()}
+        }
     }finally{
         $removeImage=[Func[Tuple[int,byte[],byte[]]]]{Send-Target (& $Policy 'probe-rm' $image) -Cleanup}
         [Fleetory.Pilot.AuditImageCustody]::Remove($target,$client,$removeImage)

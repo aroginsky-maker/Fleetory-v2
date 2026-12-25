@@ -7,6 +7,35 @@ function Get-CommandCases($Prefix){
     $removed=$created+',copy-rm,copy-gone'
     $readback=$created+',copy-state,copy-bytes,copy-rm,copy-gone'
     $end=',probe-rm,probe-gone,closed'
+    if($script:trialPayload.Contains('schema')){
+        $create=$readback+',schema-create'
+        $state=$create+',schema-state'
+        $start=$state+',schema-start'
+        $cleanup=',schema-rm,schema-gone'
+        $consumed=$start+$cleanup+',consumer'+$end
+        if($script:trialPayload.target.group -ceq 'schema-cleanup'){
+            return [ordered]@{
+                'schema-skip'=$consumed
+                'schema-throw'=$consumed
+                'schema-two'=$consumed
+                'schema-disposed'=$consumed
+                'schema-reused-copy'=($create+$end)
+                'schema-diagnostic'=($create+$cleanup+$end)
+                'schema-start-loss'=($start+$cleanup+$end)
+                'schema-absence'=($start+$cleanup+$end)
+            }
+        }
+        return [ordered]@{
+            'schema-ok'=$consumed
+            'schema-no-take'=$consumed
+            'schema-ack'=$consumed
+            'schema-loss'=($create+$cleanup+$end)
+            'schema-short'=($create+$end)
+            'schema-reused'=($create+$end)
+            'schema-profile'=($state+$cleanup+$end)
+            'schema-output'=($start+$cleanup+$end)
+        }
+    }
     return [ordered]@{
         'commands-ok'=($readback+',consumer'+$end)
         'base-error'=($first+',closed')
@@ -25,13 +54,51 @@ function Initialize-CommandClient($Model,$Dispatch){
     $Model.Expected=$data.commands.Clone()
     $Model.Expected['copy-create']=$data.creates[$Model.Fault]
     $Model.CommandLease=$null
+    if($data.Contains('schema')){
+        $Model.Expected['schema-create']=$data.commands['schema-create'].Clone()
+    }
     $Model.Config=Join-Path $FixtureRoot ('private-'+$data.nonces[$Model.Fault])
     $docker=Join-Path $FixtureRoot $(if($IsWindows){'docker.exe'}else{'docker'})
     $Model.Native=New-PublicBuildDockerClient $docker $data.clientPin $Model.Config
 }
+function Get-SchemaReply($Model,$Step){
+    $Model.Trace.Add($Step)
+    $fixture=$script:trialPayload.schema
+    $id=$fixture.Id
+    switch -CaseSensitive ($Step){
+        'schema-create' {
+            if($Model.Fault -ceq 'schema-short'){return New-ImageReply $id}
+            if($Model.Fault -ceq 'schema-reused-copy'){$id=$script:trialPayload.target.stopped.id}
+            if($Model.Fault -ceq 'schema-diagnostic'){return [Tuple]::Create(0,[Text.Encoding]::ASCII.GetBytes($id+"`n"),[byte[]]@(42))}
+            if($Model.Fault -ceq 'schema-reused'){$id=$Model.ContainerId}
+            return New-ImageReply ($id+"`n")
+        }
+        'schema-state' {
+            $state=$fixture|ConvertTo-Json -Depth 10 -Compress
+            if($Model.Fault -ceq 'schema-profile'){$state=$state.Replace('"NetworkMode":"none"','"NetworkMode":"host"')}
+            return New-ImageReply $state
+        }
+        'schema-start' {
+            $raw='{"category":"restore-schema","databaseOpened":false,"httpHostStarted":false,"issuerActivated":false,"sql":"SELECT 1;"}'
+            if($Model.Fault -ceq 'schema-output'){$raw='{"sql":"extra",'+$raw.Substring(1)}
+            return New-ImageReply $raw
+        }
+        'schema-rm' {
+            # Inspecting the removed container uses the same argv as the live inspection.
+            $Model.Expected.Remove('schema-state')
+            $Model.Expected['schema-gone']=@('inspect',$id)
+            return New-ImageReply ($id+"`n")
+        }
+        'schema-gone' {
+            if($Model.Fault -ceq 'schema-absence'){$id=$Model.ContainerId}
+            return New-ImageReply '' ("Error: no such container: "+$id+"`n")
+        }
+    }
+}
 function Get-CommandReply($Model,$Step,[byte[]]$Bytes){
     $data=$script:trialPayload
     $fault=$Model.Fault
+    if($Step.StartsWith('schema-')){return Get-SchemaReply $Model $Step}
     if($Step.StartsWith('base-')){
         $Model.Trace.Add($Step)
         $raw=$data.baseReplies[$Step]
@@ -69,6 +136,10 @@ function Invoke-NativeBytes($Executable,[string[]]$Arguments,[byte[]]$InputBytes
         }
         $reply=& $m.DispatchModel $argv $InputBytes
     }else{
+        if($m.Expected.Contains('schema-create') -and $argv[-1] -ceq 'restore-schema'){
+            Assert-Model ($argv[2] -cmatch '^fleetory-sdk-schema-[a-f0-9]{32}\z') 'schema container name'
+            $m.Expected['schema-create'][2]=$argv[2]
+        }
         $matched=@(foreach($key in $m.Expected.Keys){
             if([string]::Equals(($argv -join "`0"),($m.Expected[$key] -join "`0"),[StringComparison]::Ordinal)){$key}
         })
@@ -76,13 +147,15 @@ function Invoke-NativeBytes($Executable,[string[]]$Arguments,[byte[]]$InputBytes
         $step=$matched[0]
         $m.Expected.Remove($step)
         $cleanup=$step -cmatch '-(rm|gone)$'
-        $limit=if($step -ceq 'copy-bytes'){16777216}else{8192}
+        $limit=if($step -ceq 'copy-bytes'){16777216}elseif($step.StartsWith('schema-')){262144}else{8192}
         Assert-Model ($OutputLimit -eq $limit -and ($null -eq $ObserveProcess) -eq $cleanup -and
             ($null -ne $InputBytes) -eq ($step -ceq 'probe-build')) 'target call bounds'
         $reply=Get-CommandReply $m $step $InputBytes
         if(-not $cleanup){
             # Simulate loss during create, with connectivity back before return.
             if($step -ceq 'copy-create' -and $m.Fault -ceq 'commands-loss'){$m.Active=$false}
+            if($step -ceq 'schema-create' -and $m.Fault -ceq 'schema-loss'){$m.Active=$false}
+            if($step -ceq 'schema-start' -and $m.Fault -ceq 'schema-start-loss'){$m.Active=$false}
             try{& $ObserveProcess}finally{$m.Active=$true}
         }
     }
@@ -92,27 +165,50 @@ function Invoke-TargetCommands($Publication){
     $m=$script:probe
     $m.Pub=$Publication
     $profile=[Convert]::FromBase64String($script:trialPayload.target.profile)
-    $consume={param($Target,$Client,[byte[]]$Receipt)
+    $schema=$script:trialPayload.Contains('schema')
+    $worker=if($schema){$m.Native.UseSchema}else{$m.Native.UseTarget}
+    $consume={param($Target,$Client,[byte[]]$Receipt,[Fleetory.Pilot.PublicOwnedSchemaLease]$Lease)
         $m=$script:probe
-        Assert-Model ($m.Trace[-1] -ceq 'copy-gone' -and (Get-DeliveryDigest $Receipt) -ceq $script:trialPayload.receiptPin) 'early or incorrect receipt'
+        $expectedStep=if($script:trialPayload.Contains('schema')){'schema-gone'}else{'copy-gone'}
+        Assert-Model ($m.Trace[-1] -ceq $expectedStep -and (Get-DeliveryDigest $Receipt) -ceq $script:trialPayload.receiptPin) 'early or incorrect receipt'
         Assert-Model ([object]::ReferenceEquals($Client,$m.Native.Invoke) -and
             [Fleetory.Pilot.AuditImageCustody]::Id($Target,$Client) -ceq $script:trialPayload.target.image.id) 'live target client'
         $m.Target=$Target
         $m.Pub.RequireVerifiedTarget($Target,$Client)
         Assert-PinnedRefusal {$m.Pub.RequireVerifiedTarget($Target.Clone(),$Client)} 'SDK publication private pipe refused.'
         Assert-PinnedRefusal {$m.Pub.RequireVerifiedTarget($Target,{})} 'SDK publication private pipe refused.'
+        Assert-PinnedRefusal {$m.Pub.RunTarget($m.Context,$Client,$m.ContainerId,$m.Session,[Func[bool]]{throw 'nested target reached'})} 'SDK publication private pipe refused.'
         $m.Trace.Add('consumer')
-        if($m.Fault -ceq 'commands-ack'){return 1}
+        if($expectedStep -ceq 'schema-gone'){
+            Assert-Model ($null -ne $Lease) 'missing schema lease'
+            if($m.Fault -ceq 'schema-skip'){return $true}
+            if($m.Fault -ceq 'schema-no-take'){
+                Assert-PinnedRefusal {$null=$Lease.TakeSql($Target.Clone(),$Client)} 'Original native SQL lease refused.'
+                return $true
+            }
+            $m.Sql=$Lease.TakeSql($Target,$Client)
+            Assert-Model ([Text.Encoding]::UTF8.GetString($m.Sql) -ceq 'SELECT 1;') 'schema SQL bytes'
+            Assert-PinnedRefusal {$null=$Lease.TakeSql($Target,$Client)} 'Original native SQL lease refused.'
+        }
+        if($m.Fault -ceq 'schema-throw'){throw 'Generated schema consumer failure.'}
+        if($m.Fault -ceq 'schema-two'){return $true,$true}
+        if($m.Fault -ceq 'schema-disposed'){$Lease.Dispose()}
+        if($m.Fault -cin @('commands-ack','schema-ack')){return 1}
         return $true
     }
     try{
-        $result=& $m.Native.UseTarget $Publication $profile $consume
+        $result=& $worker $Publication $profile $consume
         Assert-Model ($result -is [bool] -and $result) 'target transaction result'
     }catch{
         # A consumer error must still block SDK delivery if an outer caller swallows it.
-        if($m.Fault -cne 'commands-ack' -or $_.Exception.GetBaseException().Message -cne 'Target consumer acknowledgement refused.'){throw}
+        $refusal=if($m.Fault -cin @('schema-no-take','schema-skip','schema-disposed')){'Original native SQL lease refused.'}
+            elseif($m.Fault -ceq 'schema-throw'){'Generated schema consumer failure.'}
+            elseif($m.Fault -cin @('commands-ack','schema-ack','schema-two')){'Target consumer acknowledgement refused.'}
+        if($null -eq $refusal -or $_.Exception.GetBaseException().Message -cne $refusal){throw}
     }finally{
-        Assert-PinnedRefusal {& $m.Native.UseTarget $Publication $profile $consume} 'Target worker unavailable.'
+        foreach($other in @($m.Native.UseTarget,$m.Native.UseSchema)){
+            Assert-PinnedRefusal {& $other $Publication $profile $consume} 'Target worker unavailable.'
+        }
     }
 }
 function Assert-CommandOutcome($Model,$Reason){
@@ -120,7 +216,24 @@ function Assert-CommandOutcome($Model,$Reason){
     if($Model.Trace.Contains('consumer')){
         Assert-Model ([Fleetory.Pilot.AuditImageCustody]::Closed($Model.Target,$Model.Native.Invoke)) 'live target after use'
     }
+    if($Model.Fault -cin @('schema-ok','schema-ack','schema-two','schema-throw','schema-disposed')){
+        Assert-Model ($Model.Sql.Length -eq 9 -and -not ($Model.Sql -ne 0)) 'schema SQL retained'
+    }
     $expected=switch -CaseSensitive ($Model.Fault){
+        'schema-ok' {
+            Assert-Model ($Model.Expected.Count -eq 0) 'skipped schema command'
+            ''
+        }
+        {$_ -cin @('schema-no-take','schema-ack','schema-skip','schema-throw','schema-two','schema-disposed')} {'Public SDK output handoff refused.'}
+        'schema-reused-copy' {'Original schema container identity reused.'}
+        'schema-diagnostic' {'Original schema creation diagnostic refused.'}
+        'schema-start-loss' {'Original schema controller unavailable or expired.'}
+        'schema-absence' {'Audit container live custody refused: reply.'}
+        'schema-loss' {'Original schema controller unavailable or expired.'}
+        'schema-short' {'Audit native ID reply refused.'}
+        'schema-reused' {'Original schema container identity reused.'}
+        'schema-profile' {'Original schema creation profile drift.'}
+        'schema-output' {'Original native SQL lease refused.'}
         'commands-ok' {Assert-Model ($Model.Expected.Count -eq 0) 'skipped command';''}
         'base-error' {'Target base inspection failed.'}
         'base-duplicate' {'Duplicate target base field.'}

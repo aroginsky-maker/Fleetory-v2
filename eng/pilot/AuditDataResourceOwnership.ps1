@@ -237,8 +237,14 @@ namespace Fleetory.Pilot {
             try {
                 Check();Require(complete && sql!=null && Object.ReferenceEquals(context,originalContext) &&
                     Object.ReferenceEquals(client,originalClient) && AuditContainerCustody.Closed(context,store,client));
-                byte[] result=sql;sql=null;return result;
+                // The consumer borrows this buffer until the owner disposes the lease.
+                return sql;
             }catch{Dispose();throw;}
+        }
+        public void RequireTransferred(System.Collections.IDictionary originalContext,object originalClient) {
+            Check();
+            Require(complete && consumed && sql!=null && Object.ReferenceEquals(context,originalContext) &&
+                Object.ReferenceEquals(client,originalClient) && AuditContainerCustody.Closed(context,store,client));
         }
         public void Dispose() {if(sql!=null){Array.Clear(sql,0,sql.Length);sql=null;}disposed=true;}
     }
@@ -591,11 +597,20 @@ namespace Fleetory.Pilot {
         public void RequireSource(System.Collections.IDictionary context,object client) {
             Remaining();Require(Object.ReferenceEquals(context,sourceContext) && Object.ReferenceEquals(client,sourceClient));
         }
-        public void RequireOriginalSdk(System.Collections.IDictionary context,object client,string id,string session) {
+        // Only a successful return through the original worker can release delivery.
+        // A callback cannot acknowledge the publication itself, even if its caller
+        // catches a refusal and then disposes the public pipe normally.
+        public bool RunTarget(System.Collections.IDictionary context,object client,string id,string session,Func<bool> transaction) {
             RequireSource(context,client);
-            Require(!used && !targetWorker && sourceLease.BoundTo(scopeAge));
+            Require(!used && !targetWorker && sourceLease.BoundTo(scopeAge) && transaction!=null);
             targetWorker=true;
             sourceLease.CheckSdk(id,session);
+            Require(transaction());
+            RequireSource(context,client);
+            Require(readbackVerified && targetPin!=null && AuditContainerCustody.Closed(copyStack,copyStore,sourceClient) &&
+                AuditImageCustody.Closed(targetContext,sourceClient));
+            targetAccepted=true;
+            return true;
         }
         private byte[] Request(byte command,byte[] data) {
             byte[] frozen=(byte[])data.Clone(),pin=Digest(frozen),request=new byte[37];
@@ -686,11 +701,6 @@ namespace Fleetory.Pilot {
             CheckTarget();
             Require(readbackVerified && ReferenceEquals(context,targetContext) && ReferenceEquals(client,sourceClient) &&
                 AuditContainerCustody.Closed(copyStack,copyStore,sourceClient));
-        }
-        public void AcceptVerifiedTarget(System.Collections.IDictionary context,object client) {
-            Require(targetWorker && !targetAccepted);
-            RequireVerifiedTarget(context,client);
-            targetAccepted=true;
         }
         public byte[] VerifyReadback(byte[] archive) {
             Require(!readbackAttempted);readbackAttempted=true;

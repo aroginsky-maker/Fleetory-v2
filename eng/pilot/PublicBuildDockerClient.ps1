@@ -5,6 +5,7 @@
 . (Join-Path $PSScriptRoot 'PublicBuildImagePolicy.ps1')
 . (Join-Path $PSScriptRoot 'PublicBuildSdkPolicy.ps1')
 . (Join-Path $PSScriptRoot 'PublicBuildTargetTransaction.ps1')
+. (Join-Path $PSScriptRoot 'PublicOwnedRestoreSchema.ps1')
 
 # Must be created inside the surviving trusted worker. The delegate accepts no
 # endpoint, config, executable or operation profile from a wire request.
@@ -16,6 +17,7 @@ function New-PublicBuildDockerClient([string]$Docker,[string]$ExpectedDockerSha2
     $sdkArguments=${function:Get-PublicBuildSdkArguments}
     $targetArguments=${function:Get-PublicTargetArguments}
     $targetWorker=${function:Invoke-PublicBuildTargetTransaction}
+    $schemaWorker=${function:Invoke-OwnedSchemaCore}
     $bases=Get-PublicTargetBases
     $baseCommands=foreach($reference in $bases){& $targetArguments 'base-state' $reference}
     $nativeBytes=${function:Invoke-NativeBytes}
@@ -92,18 +94,28 @@ function New-PublicBuildDockerClient([string]$Docker,[string]$ExpectedDockerSha2
                 CreateAttempted=$false;StartAttempted=$false;RemoveAttempted=$false;ReleaseAttempted=$false}
             return $state.Sdk.Session
         }.GetNewClosure()
-        $useTarget={param([Fleetory.Pilot.PublicSdkPublicationPipe]$Publication,[byte[]]$Profile,[scriptblock]$UseImage)
+        $runTarget={param([Fleetory.Pilot.PublicSdkPublicationPipe]$Publication,[byte[]]$Profile,[scriptblock]$UseImage,[scriptblock]$SchemaCore)
             if($state.Closed -or $state.TargetAttempted -or $null -eq $state.Sdk -or -not $state.Sdk.RemoveAttempted){throw 'Target worker unavailable.'}
             $state.TargetAttempted=$true
-            $Publication.RequireOriginalSdk($state.Image,$state.Dispatch,$state.Sdk.Id,$state.Sdk.Session)
-            return & $targetWorker $state $Publication $Profile $UseImage $targetArguments $bases $baseCommands
+            $transaction=[Func[bool]]{
+                $result=@(& $targetWorker $state $Publication $Profile $UseImage $targetArguments $bases $baseCommands $SchemaCore)
+                return ($result.Count -eq 1 -and $result[0] -is [bool] -and $result[0])
+            }
+            return $Publication.RunTarget($state.Image,$state.Dispatch,$state.Sdk.Id,$state.Sdk.Session,$transaction)
+        }.GetNewClosure()
+        # Both entry points consume the same attempt. Callers cannot supply a native runner.
+        $useTarget={param($Publication,$Profile,$UseImage)
+            & $runTarget $Publication $Profile $UseImage $null
+        }.GetNewClosure()
+        $useSchema={param($Publication,$Profile,$UseImage)
+            & $runTarget $Publication $Profile $UseImage $schemaWorker
         }.GetNewClosure()
         $dispose={
             if($state.Closed){throw 'Public build native client disposal replay refused.'}
             $state.Closed=$true
             try{[IO.Directory]::Delete($state.Config,$false)}finally{$state.Held.Dispose()}
         }.GetNewClosure()
-        return @{Invoke=$invoke;Dispose=$dispose;BindSdk=$bindSdk;UseTarget=$useTarget}
+        return @{Invoke=$invoke;Dispose=$dispose;BindSdk=$bindSdk;UseTarget=$useTarget;UseSchema=$useSchema}
     }catch{
         $held.Dispose()
         if($created){[IO.Directory]::Delete($PrivateConfig,$false)}

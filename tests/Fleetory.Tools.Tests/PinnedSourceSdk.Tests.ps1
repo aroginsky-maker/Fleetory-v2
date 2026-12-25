@@ -150,7 +150,7 @@ if($DeliverySha256){
     }else{$cases=Get-DeliveryCases $throughUse}
 }else{Test-UnknownStartReceipt}
 foreach($fault in $cases.Keys){
-    $success=$fault -cin @('normal','publish','target-ok','commands-ok')
+    $success=$fault -cin @('normal','publish','target-ok','commands-ok','schema-ok')
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $script:probe=@{Fault=$fault;Active=$true;Age=$clock;Image=('sha256:'+('b'*64));ContainerId=('c'*64)
         Session=[guid]::NewGuid().ToString('D');Created=0;Removed=0;Inspected=0;Started=0;Copied=0;Gone=$false;Released=$false
