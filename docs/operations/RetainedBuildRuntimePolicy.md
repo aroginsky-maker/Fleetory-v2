@@ -447,11 +447,29 @@ select this path by returning a different receipt. The database path takes
 no user SQL, executable, callback, connection parameters or credentials.
 
 The transaction checks the original schema claim, source, client, running
-clock and the exact Linux `restore-schema` bytes before any database call.
-This revision pins the SHA-256 digest
+clock and the exact `restore-schema` bytes before any database call.
+The sole accepted SHA-256 digest remains
 `07731dd6edf9caa00e5621ea372a37dfca3148aefd0f1e31a3c055f7bfcab79d`.
 Do not normalize line endings. A migration change requires a fresh review
 of the generated Linux output and table inventory.
+
+Linux alone does not identify these bytes. The local generated fixture for
+the accepted digest contains 14,970 bytes, including 31 CRLF pairs in
+multiline migration SQL. CI #472's native Linux PostgreSQL fixture reported
+`currentSchemaSqlSha256` equal to
+`6514f53158c77c802a24df470de031bf3211d1c69982ac257ff860e57f77d6b7`.
+A reconstructed 14,939-byte LF variant produced that digest and was refused
+before PostgreSQL dispatch. The CI digest is diagnostic evidence only.
+The actual public SDK path still needs a separately verified checkout,
+input selection and measurement of the resulting SQL.
+
+`OwnedGeneratedPostgres.Tests.ps1` uses small generated strings with
+independently pinned UTF-8 bytes. It checks exact mixed endings, all LF,
+all CRLF and a moved CR that preserves both byte count and line counts.
+Mismatches must fail before image inspection or registration of a database
+container. Each scenario checks direct SQL borrowing and database retry
+on separate fresh leases. Testing them sequentially could let the first
+refusal conceal an invalid second attempt.
 
 The worker resolves a cached PostgreSQL 18.6 image by digest. It creates a
 fresh, read-only, network-free container with three private tmpfs mounts.

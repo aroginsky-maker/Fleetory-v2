@@ -19,14 +19,25 @@ $script:tables=@(
     'platform.authorization_scope_versions','platform.authorization_scopes','platform.person_projections'
 )
 $script:inventory=($script:tables -join "`n")+"`n"
-$script:sql=(@('CREATE SCHEMA core;','CREATE SCHEMA platform;')+@(
+$sqlLines=@('CREATE SCHEMA core;','CREATE SCHEMA platform;')+@(
     foreach($table in $script:tables){
         $schema,$name=$table.Split('.')
         'CREATE TABLE '+$schema+'."'+$name+'" (id integer);'
     }
-) -join "`n")+"`n"
-$script:sqlBytes=[Text.Encoding]::UTF8.GetBytes($script:sql)
-$script:validSqlPin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($script:sqlBytes)).ToLowerInvariant()
+)
+# Independent fixture digests. Never derive the admission pin from the captured bytes.
+$lfSql=($sqlLines -join "`n")+"`n"
+$lfDigest='22831b0c0b9a05d669891f42e72895151bebbea97ec9389fe8d591cf03a47a41'
+$mixedDigest='061637b29913d5efbef2d9b75518dfd754d76cd855e78ca76361caaedaad13a3'
+$lineEndings=@{
+    'mixed-ok'=@{Text=($sqlLines -join "`r`n")+"`n";Hash=$mixedDigest}
+    'mixed-to-lf'=@{Text=$lfSql;Hash=$lfDigest}
+    'mixed-to-crlf'=@{Text=($sqlLines -join "`r`n")+"`r`n"
+        Hash='4aefc5e31cf48007ef0b79aa356e3c87490266836fe0fe5648d493b25941d30d'}
+    # Move a single CR from the first separator to the last, keeping size and counts.
+    'mixed-moved'=@{Text=$sqlLines[0]+"`n"+($sqlLines[1..($sqlLines.Count-1)] -join "`r`n")+"`r`n"
+        Hash='247d8191b27747305105bdf500ece226bfd2d4a4d4d0fdf58443a8ae67a5a2e8'}
+}
 $script:bootstrap='CREATE ROLE fleetory_migrator NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;CREATE DATABASE fleetory OWNER fleetory_migrator;REVOKE ALL ON DATABASE fleetory FROM PUBLIC;'
 $script:query="SELECT n.nspname||'.'||c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('core','platform') AND c.relkind='r' ORDER BY 1;"
 $script:tmpfs=@{
@@ -203,6 +214,10 @@ $cases=[ordered]@{
     'inventory-reversed'='inventory'
     'image-missing'='image'
     'hash-mismatch'='preflight'
+    'mixed-ok'='inventory'
+    'mixed-to-lf'='preflight'
+    'mixed-to-crlf'='preflight'
+    'mixed-moved'='preflight'
     'hidden-loss'='image'
     'wrong-clock'='preflight'
     'wrong-client'='preflight'
@@ -230,7 +245,7 @@ $cases=[ordered]@{
     'remove-mismatch'='inventory'
     'absence-mismatch'='inventory'
 }
-foreach($fault in $cases.Keys){
+function Test-GeneratedCase([bool]$BorrowFirst){
     $script:active=$true
     $script:alive={return $script:active}
     $script:trace=[Collections.Generic.List[string]]::new()
@@ -247,6 +262,15 @@ foreach($fault in $cases.Keys){
         $script:route+='remove'
         if($fault -cne 'remove-mismatch'){$script:route+='absent'}
     }
+    $script:sql=$lfSql
+    $pin=$lfDigest
+    $validSqlPin=$lfDigest
+    if($lineEndings.ContainsKey($fault)){
+        $variant=$lineEndings[$fault]
+        $script:sql=$variant.Text
+        $validSqlPin=$variant.Hash
+        $pin=$mixedDigest
+    }
     $model=New-Model
     $callback=$script:alive
     $client=$model.Client
@@ -257,9 +281,11 @@ foreach($fault in $cases.Keys){
     if($fault -ceq 'paused-clock'){$clock.Stop()}
     if($fault -ceq 'wrong-source'){$reservedIds[2]='8'*64}
     if($fault -ceq 'wrong-client'){$client={throw 'Unexpected client call'}}
-    $pin=$script:validSqlPin
     if($fault -ceq 'hash-mismatch'){$pin='0'*64}
     try{
+        if($lineEndings.ContainsKey($fault) -or $fault -ceq 'normal'){
+            Check ($model.Lease.SqlSha256() -ceq $validSqlPin) 'capture changed fixture bytes'
+        }
         $result=$null
         $reason=$null
         try{
@@ -267,11 +293,21 @@ foreach($fault in $cases.Keys){
         }catch{$reason=$_.Exception.GetBaseException().Message}
         Check ($null -eq $script:problem) $script:problem
         Check (($script:trace -join ',') -ceq ($script:route -join ',')) "trace $($script:trace -join ',') after $reason"
-        if($fault -cin @('normal','inventory-reversed')){
+        if($fault -cin @('normal','inventory-reversed','mixed-ok')){
             Check ($result -is [bool] -and $result -and $null -eq $reason) "expected success: $reason"
             $model.Lease.RequireTransferred($model.Context,$model.Client)
         }else{
             Check ($null -ne $reason) 'unexpected admission'
+            if($fault -ceq 'hash-mismatch' -or $lineEndings.ContainsKey($fault)){
+                Check ($reason -ceq 'Generated PostgreSQL SQL pin refused.') 'unexpected digest refusal'
+                Check ($script:trace.Count -eq 0 -and $model.Context.Stores.Count -eq 1) 'database reached on mismatch'
+                Check ([Fleetory.Pilot.AuditContainerCustody]::Closed($model.Context,$model.Context.Stores[0],$model.Client)) 'schema claim reopened'
+                $digestBlocked=$false
+                try{$null=$model.Lease.SqlSha256()}catch{
+                    $digestBlocked=$_.Exception.GetBaseException().Message -ceq 'Original native SQL lease refused.'
+                }
+                Check $digestBlocked 'digest remained readable after refusal'
+            }
         }
         if($script:route -ccontains 'absent' -and $fault -cne 'absence-mismatch'){
             $store=$model.Context.Stores[1]
@@ -279,24 +315,26 @@ foreach($fault in $cases.Keys){
         }
         if($script:route -ccontains 'apply'){
             Check ($null -ne $script:borrowed -and -not ($script:borrowed -ne 0)) 'borrowed SQL retained'
-            $rejected=$false
-            try{$null=$model.Lease.TakeSql($model.Context,$model.Client)}catch{$rejected=$true}
-            Check $rejected 'SQL replay'
         }
-        # Restore liveness and the correct digest so only the consumed attempt blocks repair.
+        # Each refusal can dispose the lease. Exercise each path first on its own
+        # fresh instance, with liveness, identity and the correct fixture digest restored.
         $script:active=$true
         if(-not $model.Clock.IsRunning){$model.Clock.Start()}
-        if($fault -cnotin @('normal','inventory-reversed')){
-            $takeBlocked=$false
-            try{$null=$model.Lease.TakeSql($model.Context,$model.Client)}catch{$takeBlocked=$true}
-            Check $takeBlocked 'SQL issued after failed database attempt'
-        }
         $count=$script:trace.Count
-        $rejected=$false
+        $replayReason=$null
         try{
-            $null=Invoke-GeneratedPostgresCore $model.Context $model.Client $script:alive $model.Clock $runNative $model.Lease $script:reserved $script:validSqlPin
-        }catch{$rejected=$true}
-        Check ($rejected -and $script:trace.Count -eq $count -and $null -eq $script:problem) 'replay reached native boundary'
+            if($BorrowFirst){
+                $null=$model.Lease.TakeSql($model.Context,$model.Client)
+            }else{
+                $null=Invoke-GeneratedPostgresCore $model.Context $model.Client $script:alive $model.Clock $runNative $model.Lease $script:reserved $validSqlPin
+            }
+        }catch{$replayReason=$_.Exception.GetBaseException().Message}
+        Check ($replayReason -ceq 'Original native SQL lease refused.') "unexpected replay result, borrow=$BorrowFirst"
+        Check ($script:trace.Count -eq $count -and $null -eq $script:problem) 'replay reached native boundary'
     }finally{$model.Lease.Dispose()}
 }
-Write-Output "OWNED GENERATED POSTGRES PASS: $($cases.Count) cases;native replies modeled;no Docker or original inputs."
+foreach($fault in $cases.Keys){
+    Test-GeneratedCase $true
+    Test-GeneratedCase $false
+}
+Write-Output "OWNED GENERATED POSTGRES PASS: $($cases.Count) cases;independent borrow and retry;native replies modeled;no Docker or original inputs."
