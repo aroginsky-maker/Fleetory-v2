@@ -1,9 +1,19 @@
 #requires -Version 7.3
 # Library called by trusted owner code. Metadata cannot select commands, callbacks or permission.
+function Assert-RetainedHostStatusChecks($Admission,$Result){
+    # Two work checks per dispatch plus every observation. The service peer also checks
+    # capture twice, both resource creations and the final live status.
+    $checks=2*$Result.nativeWorkDispatches+$Result.processObservationChecks
+    $coordinator=$Result.coordinator
+    Assert-Pair ($coordinator.workStatusRequests -is [int] -and $coordinator.workStatusRequests -eq $checks -and
+        $coordinator.workStatusChecks -is [int] -and $coordinator.workStatusChecks -eq $checks -and
+        $Admission.statusChecks -is [int] -and $Admission.statusChecks -eq ($checks+5) -and
+        $Admission.statusChecks -le 256) 'observed-client-status-count'
+}
 function Invoke-RetainedDataStageHost([string]$Repository,[string]$Python,[string]$InputRoot,
     [hashtable]$RawMetadata,[hashtable]$Commitments,[hashtable]$Expected,$AuditPoint,$ImageContext,$Material,
     [ValidateSet('normal','exit-on-request','expire-after-restore')][string]$Mode='normal',
-    [scriptblock]$GeneratedAfterCapture=$null,[hashtable]$OriginalExpected=$null,$ControllerPipe=$null){
+    [scriptblock]$GeneratedAfterCapture=$null,[hashtable]$OriginalExpected=$null,$ControllerPipe=$null,$DockerCommitment=$null){
     if($null -ne $GeneratedAfterCapture){
         $namespace=Split-Path ([IO.Path]::GetFullPath($InputRoot)) -Parent
         $parent=[IO.Path]::GetFullPath((Split-Path $namespace -Parent))
@@ -30,6 +40,9 @@ function Invoke-RetainedDataStageHost([string]$Repository,[string]$Python,[strin
                 $OriginalExpected.imageId -ceq $Commitments.imageId -and $OriginalExpected.imageId -ceq $ImageContext.ImageId -and
                 $OriginalExpected.probeSha256 -ceq $Commitments.probeSha256 -and $OriginalExpected.probeSha256 -ceq $ImageContext.ProbeHash -and
                 $OriginalExpected.configurationSha256 -ceq $Commitments.configurationSha256) 'original-host-binding-drift'
+        }
+        Enter-RetainedDockerUse $state $DockerCommitment
+        if($null -ne $OriginalExpected){
             $admission=Open-OriginalFourServiceUsePeer $Repository $Python $InputRoot $RawMetadata $Commitments -ExpectedBinding $OriginalExpected -Mode $Mode
         }else{
             $admission=Open-RetainedServiceUsePeer $Repository $Python $InputRoot $RawMetadata $Commitments -Mode $Mode
@@ -66,19 +79,20 @@ function Invoke-RetainedDataStageHost([string]$Repository,[string]$Python,[strin
         }
         Remove-AuditDataImage $ImageContext
         Assert-ImmuData (Test-AuditDataImageClosed $ImageContext) 'retained-host-own-image-removed'
-        if(-not $loss){$null=Complete-RetainedServiceUse $admission ([Text.Encoding]::UTF8.GetBytes(($result|ConvertTo-Json -Compress -Depth 24)))}
-        $executableBinding=$null
-        if($state.ContainsKey('DockerExecutableLease')){
-            $description=$state.DockerExecutableLease.Describe()
-            $executableBinding=@{schema='fleetory.native-docker-executable-binding.v1';path=$description.Item1;
-                sha256=$description.Item2;bytes=$description.Item3;originAuthenticated=$false;cleanupAuthorized=$false;
-                fullRuntimeInventoryVerified=$false}
+        $executableBinding=Complete-RetainedDockerUse $state $DockerCommitment $result -BeforeWork:($externalLoss -and -not $externalSql) -Interrupted:$externalSql
+        $completionDigest=$null
+        if(-not $loss){
+            Assert-RetainedHostStatusChecks $admission $result
+            $result.nativeDockerExecutable=$executableBinding
+            $packet=[Text.Encoding]::UTF8.GetBytes(($result|ConvertTo-Json -Compress -Depth 24))
+            $receipt=Complete-RetainedServiceUse $admission $packet
+            $completionDigest=$receipt.resultSha256
         }
         return @{schema='fleetory.retained-native-data-host.v1';verified=$true;case=$result;
             measuredImageId=$Commitments.imageId;probeSha256=$Commitments.probeSha256;configurationSha256=$Commitments.configurationSha256;
             privateFourPacketTransferVerified=$true;statusChecks=$admission.statusChecks;
             heldCodeFiles=$admission.codeFiles;heldCodePlanSha256=$admission.codePlanSha256;
-            nativeDockerExecutable=$executableBinding;
+            nativeDockerExecutable=$executableBinding;completionResultSha256=$completionDigest;
             codeLeaseHandoffBound=$true;fullTransitiveExecutionVerified=$false;
             actualChildExitVerified=($admission.closed -or ($loss -and $admission.holder.HasExited -and $admission.holder.ExitCode -ne 0));
             admissionLossAfterPgRestoreVerified=($loss -and -not $externalLoss);

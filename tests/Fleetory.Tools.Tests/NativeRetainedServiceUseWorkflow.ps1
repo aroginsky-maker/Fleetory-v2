@@ -32,7 +32,8 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
                 [IO.File]::WriteAllText($path,'generated path replaced after private transfer')
             }
         }
-        $hostOptions=@{}
+        $dockerCommitment=Get-RetainedDockerCommitment $state
+        $hostOptions=@{DockerCommitment=$dockerCommitment}
         if($ControllerLossRehearsal){$hostOptions.ControllerPipe=$retainedExternalController}
         if($OriginalPurpose){
             Assert-Pair ($Metadata.generatedFixtureOnly -and $gates.generatedFixtureOnly) 'original-native-generated-scope'
@@ -42,7 +43,6 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
             $manifest=[Text.Encoding]::UTF8.GetString($raw.manifest)|ConvertFrom-Json -AsHashtable
             $references=@{}
             foreach($kind in @('application-postgres','signer-postgres','audit-immudb','audit-export')){$references[$kind]=$manifest.artifacts[$kind]}
-            $dockerCommitment=Get-RetainedDockerCommitment $state
             $measured=[ordered]@{schema='fleetory.generated-original-native-binding.v1';source=$snapshot;probe=$bundle;
                 dockerClient=$dockerCommitment;fixture=$fixture;
                 imageId=$imageContext.ImageId;configurationSha256=$configuration.Sha256;scope='generated native rehearsal; full runtime/command/resource inventory remains unverified'}
@@ -55,7 +55,8 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
         $result=Invoke-RetainedDataStageHost $repo $Python $InputRoot $raw $commitments $Expected $AuditPoint $imageContext $material -Mode $mode -GeneratedAfterCapture $afterCapture @hostOptions
         $result.schema='fleetory.native-retained-service-use-stage.v1'
         if($OriginalPurpose){$result.schema='fleetory.native-original-four-service-use-stage.v1';$result.generatedBindingSha256=$inventoryPin;
-            $result.generatedDockerCommitment=$dockerCommitment;$result.fullRuntimeCommandResourceInventoryVerified=$false}
+            $result.fullRuntimeCommandResourceInventoryVerified=$false}
+        $result.generatedDockerCommitment=$dockerCommitment
         $result.allFourGeneratedPathsReplacedAfterCapture=$true
         $result.sourceOriginalFilesRead=$false
         return $result

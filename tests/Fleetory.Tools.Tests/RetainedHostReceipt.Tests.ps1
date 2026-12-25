@@ -1,0 +1,264 @@
+#requires -Version 7.3
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$pilot=Join-Path $PSScriptRoot '../../eng/pilot'
+. (Join-Path $pilot 'AuditDataResourceOwnership.ps1')
+. (Join-Path $pilot 'ImmuDataRoundtripPolicy.ps1')
+. (Join-Path $pilot 'historical/RetainedInFlightSql.ps1')
+. (Join-Path $pilot 'historical/RetainedNativeClient.ps1')
+. (Join-Path $pilot 'historical/RetainedDataStageHost.ps1')
+
+function Assert-Pair([bool]$Condition,[string]$Category){
+    if(-not $Condition){throw $Category}
+}
+function Resolve-RetainedDockerPath { $script:selected }
+function Invoke-NativeBytes([string]$Executable,[string[]]$Arguments,[byte[]]$InputBytes,
+    [int]$TimeoutSeconds,[scriptblock]$ObserveProcess,[switch]$DockerClientEnvironment,$ExecutableLease){
+    $ExecutableLease.ValidateRequest($Executable)
+    $script:delivered++
+    if($script:cancel){throw [OperationCanceledException]::new('synthetic-interruption')}
+    @{ExitCode=0;Stdout='';Stderr=''}
+}
+
+# In-memory dependencies for the normal OriginalPurpose host path.
+function Open-OriginalFourServiceUsePeer($Repository,$Python,$InputRoot,$RawMetadata,$Commitments,$ExpectedBinding,$Mode){
+    if($Mode -cne 'normal'){throw 'fixture-normal-only'}
+    @{
+        cancel=@{Token=[Threading.CancellationToken]::None}
+        statusChecks=0
+        codeFiles=1
+        codePlanSha256=('a'*64)
+        closed=$false
+    }
+}
+
+function Receive-RetainedServicePayload($Admission){
+    @{generatedFixtureOnly=$true}
+}
+
+function Confirm-RetainedServiceUseLive($Admission,$Token){
+    if($Admission.closed){throw 'fixture-peer-closed'}
+    $Admission.statusChecks++
+}
+
+function Invoke-RetainedPostgresTarget($Repository,$Python,$Payload,$Expected,$Flow,$AuditStage){
+    if($Flow -cne 'complete'){throw 'fixture-complete-only'}
+    $AuditStage.AdmissionPeer.statusChecks+=6 # Two allocations, two work checks and two observations.
+    $inspected=1
+    $observed=2
+    $coordinator=@{workStatusRequests=4;workStatusChecks=4}
+    if($case -cnotin 'never-launched','absent'){
+        $null=Invoke-Docker $probe -ObserveProcess $observer
+    }
+    switch($case){
+        'zero' {$script:dispatches=0}
+        'overcount' {$script:dispatches=2}
+        'typed' {$script:dispatches=$true}
+        'closed' {$state.DockerExecutableLease.Dispose()}
+        'removed' {$state.Remove('DockerExecutableLease')}
+        'clone' {$script:state=$owner.Clone()}
+        'substitution' {
+            $script:substitute=[Fleetory.Pilot.NativeExecutableLease]::new($path,$pin.sha256)
+            $state.DockerExecutableLease=$substitute
+        }
+        'fixture' {$state.Fixture=[guid]::NewGuid().ToString('D')}
+        'path' {$script:record.path=Join-Path $root 'other.bin'}
+        'hash' {$script:record.sha256='1'*64}
+        'length' {$script:record.bytes=[long]4}
+        'extra' {$script:record.extra=$false}
+        'inspections' {$inspected=0}
+        'observations' {$observed=0}
+        'requests' {$coordinator.workStatusRequests=3}
+        'checks' {$coordinator.workStatusChecks=5}
+        'service' {$AuditStage.AdmissionPeer.statusChecks--}
+        'case' {$script:record.sha256=$pin.sha256.ToUpperInvariant()}
+    }
+
+    @{
+        generatedFixtureOnly=$true
+        verified=$true
+        cleanupVerified=$true
+        nativePgRestores=2
+        nativeAuditRestored=$true
+        serverStarted=$true
+        runtimeLoginVerified=$true
+        admissionLossAfterPgRestoreVerified=$false
+        ownRemovalCalls=1
+        ownedAuditRemovalCalls=1
+        configurationSha256=$script:commit.configurationSha256
+        nativeWorkDispatches=$script:dispatches
+        runtimeWorkInspections=$inspected
+        processObservationChecks=$observed
+        coordinator=$coordinator
+        server=@{
+            boundedRestartVerified=$true
+            sameTargetBackendRestartVerified=$true
+            postgresOutageRefusedBeforeHost=$true
+            auditOutageRefusedBeforeHost=$true
+            nativeApplicationStarts=2
+            nativeApplicationStops=2
+        }
+    }
+}
+
+function Remove-AuditDataImage($ImageContext){
+    $script:removed++
+    $ImageContext.ImageClaimed=$false
+}
+
+function Test-AuditDataImageClosed($ImageContext){
+    return -not $ImageContext.ImageClaimed
+}
+
+function Complete-RetainedServiceUse($Admission,[byte[]]$Result){
+    $script:frames++
+    if($script:loseReceipt){
+        $script:lostReceipts++
+        throw 'fixture-receipt-lost'
+    }
+    $script:receipts++
+    $script:packet=$Result
+    $Admission.closed=$true
+    @{resultSha256=(Get-ImmuDataHash $Result)}
+}
+
+function Close-RetainedServiceUsePeer($Admission){
+    $script:closes++
+    if($null -ne $Admission){$Admission.closed=$true}
+}
+
+function Assert-ReceiptBinding($Binding,[string]$Source){
+    Assert-Pair ($Binding.path -is [string] -and $Binding.path -ceq $pin.path -and
+        $Binding.sha256 -is [string] -and $Binding.sha256 -ceq $pin.sha256 -and
+        $Binding.bytes -is [long] -and $Binding.bytes -eq $pin.bytes) "$Source identity"
+    foreach($role in 'originAuthenticated','cleanupAuthorized','fullRuntimeInventoryVerified'){
+        Assert-Pair ($Binding[$role] -is [bool] -and -not $Binding[$role]) "$Source $role"
+    }
+}
+
+function Test-ControllerLoss([bool]$BeforeWork,[bool]$Cancel,[bool]$ClaimInterruption,[bool]$Accept){
+    $state=@{Fixture=[guid]::NewGuid().ToString('D');Canaries=@()}
+    $script:cancel=$Cancel
+    $count=[int](-not $BeforeWork)
+    $target=@{nativeWorkDispatches=$count;runtimeWorkInspections=$count;processObservationChecks=$count}
+    try{
+        Initialize-RetainedDockerClient $state $pin
+        Enter-RetainedDockerUse $state $pin
+        if(-not $BeforeWork){
+            $caught=$false
+            try{$null=Invoke-Docker $probe -ObserveProcess $observer}
+            catch [OperationCanceledException]{$caught=$true}
+            Assert-Pair ($caught -eq $Cancel) 'expected interruption'
+        }
+        $reason=''
+        $reply=$null
+        try{$reply=Complete-RetainedDockerUse $state $pin $target -BeforeWork:$BeforeWork -Interrupted:$ClaimInterruption}
+        catch{$reason=$_.Exception.GetBaseException().Message}
+        if($Accept){
+            Assert-Pair ($reason -ceq '') "loss completion $reason"
+            if($BeforeWork){Assert-Pair ($null -eq $reply) 'pre-work description'}
+            else{Assert-ReceiptBinding $reply 'interrupted'}
+        }else{Assert-Pair ($reason -ceq 'observed-client-closed') 'false interruption'}
+        $before=$script:delivered
+        $refused=$false
+        try{$null=Invoke-Docker $probe -ObserveProcess $observer}
+        catch{$refused=$_.Exception.GetBaseException().Message -ceq 'observed-client-closed'}
+        Assert-Pair ($refused -and $script:delivered -eq $before) 'late native work'
+    }finally{
+        $script:cancel=$false
+        Close-RetainedDockerClient $state
+    }
+}
+
+function Test-HostCompletion([string]$Case,$Record,[bool]$ExpectSuccess){
+    $script:removed=0
+    $script:closes=0
+    $before=$script:receipts
+    $previousPacket=$script:packet
+    $image=@{ImageClaimed=$true;ImageId=$commit.imageId;ProbeHash=$commit.probeSha256}
+    $proof=$null
+    $reason=''
+    try {
+        $proof=Invoke-RetainedDataStageHost 'unused' 'unused' 'generated-root' @{} $commit @{} $null $image $null `
+            -OriginalExpected $binding -DockerCommitment $Record
+    } catch {
+        $reason=$_.Exception.GetBaseException().Message
+    }
+    Assert-Pair ($script:removed -eq 1 -and $script:closes -eq 1 -and -not $image.ImageClaimed) "$Case cleanup"
+    if($ExpectSuccess){
+        Assert-Pair ($null -ne $proof -and $proof.verified -is [bool] -and $proof.verified -and
+            $script:receipts -eq $before+1 -and $null -ne $script:packet) "$Case receipt $reason"
+        $decoded=[Text.Encoding]::UTF8.GetString($script:packet) | ConvertFrom-Json -AsHashtable
+        Assert-ReceiptBinding $proof.nativeDockerExecutable 'host'
+        Assert-ReceiptBinding $decoded.nativeDockerExecutable 'packet'
+        Assert-Pair ($proof.completionResultSha256 -is [string] -and
+            $proof.completionResultSha256 -ceq (Get-ImmuDataHash $script:packet)) 'receipt hash'
+        Assert-Pair ($decoded.nativeWorkDispatches -is [int64] -and $decoded.nativeWorkDispatches -eq 1) 'packet dispatches'
+    } else {
+        $expectedReason=if($script:loseReceipt){'^fixture-receipt-lost$'}else{'^observed-client-[a-z-]+$'}
+        Assert-Pair ($null -eq $proof -and $script:receipts -eq $before -and
+            [object]::ReferenceEquals($previousPacket,$script:packet) -and
+            $reason -cmatch $expectedReason) "$Case refusal $reason"
+    }
+}
+
+$watch=[Diagnostics.Stopwatch]::StartNew()
+$cleaning=$false
+$probe=@('exec','-i',('a'*64),'pg_isready','-q','-U','postgres')
+$observer={throw 'no process expected'}
+$script:commit=@{revision=('1'*40);imageId='sha256:'+('2'*64);probeSha256=('3'*64);configurationSha256=('4'*64)}
+$binding=$commit.Clone()
+$binding.root='generated-root'
+$script:receipts=0
+$script:lostReceipts=0
+$script:frames=0
+$script:packet=$null
+$script:delivered=0
+$script:cancel=$false
+$cases='control','never-launched','zero','overcount','typed','closed','removed','clone','substitution',
+    'fixture','path','hash','length','extra','absent','case','inspections','observations','requests','checks','service','lost-receipt'
+$root=[IO.Directory]::CreateTempSubdirectory('fleetory-client-receipt-').FullName
+try {
+    $path=Join-Path $root 'inert.bin'
+    [IO.File]::WriteAllBytes($path,[byte[]](1,2,3))
+    $script:selected=$path
+    $pin=@{path=$path;bytes=[long]3;sha256=(Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()}
+    foreach($case in $cases){
+        $state=@{Fixture=[guid]::NewGuid().ToString('D');Canaries=@()}
+        $owner=$state
+        $script:dispatches=1
+        $script:record=$null
+        $script:loseReceipt=$case -ceq 'lost-receipt'
+        $substitute=$null
+        $before=$script:delivered
+        try {
+            Initialize-RetainedDockerClient $owner $pin
+            $script:record=Get-RetainedDockerCommitment $owner
+            if($case -ceq 'absent'){$script:record=$null}
+            Test-HostCompletion $case $record ($case -ceq 'control')
+            if($case -cin 'control','hash','lost-receipt'){
+                $script:loseReceipt=$false
+                # Keep the original owner and lease. Repair the record before retrying.
+                $record.sha256=$pin.sha256
+                Test-HostCompletion "$case replay" $record $false
+            }
+            Assert-Pair ($script:delivered -eq $before+[int]($case -cnotin 'never-launched','absent')) "$case deliveries"
+        } finally {
+            Close-RetainedDockerClient $owner
+            if($null -ne $substitute){$substitute.Dispose()}
+        }
+    }
+    Test-ControllerLoss -BeforeWork $true -Cancel $false -ClaimInterruption $false -Accept $true
+    Test-ControllerLoss -BeforeWork $false -Cancel $true -ClaimInterruption $true -Accept $true
+    Test-ControllerLoss -BeforeWork $false -Cancel $true -ClaimInterruption $false -Accept $false
+    Test-ControllerLoss -BeforeWork $false -Cancel $false -ClaimInterruption $true -Accept $false
+    Assert-Pair ($cases.Count -eq 22 -and $script:receipts -eq 1 -and $script:lostReceipts -eq 1 -and $script:frames -eq 2) 'receipt count'
+} finally {
+    $owned=[IO.DirectoryInfo]::new($root)
+    Assert-Pair ($owned.Parent.FullName -ceq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) -and
+        $owned.Name.StartsWith('fleetory-client-receipt-',[StringComparison]::Ordinal) -and
+        -not ($owned.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'test-owned-namespace'
+    [IO.File]::Delete((Join-Path $root 'inert.bin'))
+    $owned.Delete($false)
+}
+Write-Output 'RETAINED HOST RECEIPT PASS: 1 control, 20 refusals, 1 lost receipt, 3 replay refusals, 1 simulated receipt, 4 loss checks.'

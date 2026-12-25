@@ -125,6 +125,15 @@ function Confirm-RetainedServiceUseLive($Peer,[Threading.CancellationToken]$Toke
     $Peer.statusChecks=$sequence
     Assert-RetainedServicePeer $Peer
 }
+function Assert-RetainedServiceReply($Peer,[Collections.Specialized.OrderedDictionary]$Expected,[string]$Reason){
+    # Python sends compact, sorted ASCII keys with fixed scalar values. Compare the whole
+    # frame before any JSON conversion could coerce a field or collapse duplicate keys.
+    $token=$Peer.cancel.Token
+    $expectedText=$Expected|ConvertTo-Json -Depth 2 -Compress
+    $actual=Read-IndependentFrame $Peer.output $token 32768
+    $token.ThrowIfCancellationRequested()
+    Assert-ImmuData ([string]::Equals($expectedText,$actual,[StringComparison]::Ordinal)) $Reason
+}
 function Complete-RetainedServiceUse($Peer,[byte[]]$Result){
     Assert-RetainedServicePeer $Peer
     Assert-ImmuData (-not $Peer.result -and $null -ne $Peer.payloadSha256 -and $Result.Length -gt 0 -and $Result.Length -le 184320) 'service-peer-result-stage'
@@ -132,16 +141,15 @@ function Complete-RetainedServiceUse($Peer,[byte[]]$Result){
     $digest=Get-ImmuDataHash $Result
     Send-RetainedServiceMessage $Peer @{kind='result';nonce=$Peer.nonce;resultSha256=$digest}
     Send-IndependentFrame $Peer.input $Result $Peer.cancel.Token
-    $receipt=Read-RetainedServiceMessage $Peer
-    Assert-ImmuData ($receipt.Count -eq 11 -and $receipt.codePlanSha256 -ceq $Peer.codePlanSha256 -and $receipt.codeFiles -eq $Peer.codeFiles -and $receipt.kind -ceq 'receipt' -and $receipt.nonce -ceq $Peer.nonce -and
-        $receipt.planSha256 -ceq $Peer.planSha256 -and $receipt.resultSha256 -ceq $digest -and
-        $receipt.statusChecks -eq $Peer.statusChecks -and $receipt.actualParentIdentityBound -eq $true -and
-        $receipt.nativeResultAuthenticated -eq $false -and $receipt.executionAuthorized -eq $false -and $receipt.phase7Complete -eq $false) 'service-peer-result-receipt'
+    $receipt=[ordered]@{actualParentIdentityBound=$true;codeFiles=$Peer.codeFiles;codePlanSha256=$Peer.codePlanSha256;
+        executionAuthorized=$false;kind='receipt';nativeResultAuthenticated=$false;nonce=$Peer.nonce;
+        phase7Complete=$false;planSha256=$Peer.planSha256;resultSha256=$digest;statusChecks=$Peer.statusChecks}
+    Assert-RetainedServiceReply $Peer $receipt 'service-peer-result-receipt'
     Send-RetainedServiceMessage $Peer @{kind='close';nonce=$Peer.nonce}
     $Peer.input.Dispose();$Peer.input=$null
-    $closed=Read-RetainedServiceMessage $Peer
-    Assert-ImmuData ($closed.Count -eq 3 -and $closed.kind -ceq 'closed' -and $closed.nonce -ceq $Peer.nonce -and $closed.phase7Complete -eq $false) 'service-peer-closed'
+    Assert-RetainedServiceReply $Peer ([ordered]@{kind='closed';nonce=$Peer.nonce;phase7Complete=$false}) 'service-peer-closed'
     Assert-ImmuData ($Peer.holder.WaitForExit(3500) -and $Peer.holder.ExitCode -eq 0) 'service-peer-exit'
+    Assert-HistoricalWitnessEnd $Peer.output $Peer.cancel.Token 'service-peer-trailing-output'
     $Peer.closed=$true
     return $receipt
 }

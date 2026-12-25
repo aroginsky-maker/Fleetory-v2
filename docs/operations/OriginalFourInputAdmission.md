@@ -247,6 +247,36 @@ the held description and the commitment. The validator never opens the path
 from a report. The portable commitment test uses inert files and a simulated
 launcher to check refusals and successful reuse without starting Docker.
 
+### Result receipt for the observed Docker client
+
+Both generated service-use profiles claim the live owner once before opening
+the peer. The host verifies the executable commitment again after target
+cleanup and before submitting the result. Each observed dispatch must have
+one completed call and one resource inspection. A command may have several
+process observations. For a successful run the coordinator must acknowledge
+two checks per dispatch and one per observation. The admission peer also
+checks both sides of capture, each allocation and final liveness. The existing
+256 status checks, 108-second window and 184,320-byte frame limit still apply.
+
+The host puts the held description in `case.nativeDockerExecutable` before it
+serializes the result. The peer acknowledges the digest of those exact bytes.
+The host compares the receipt and close frames to the peer's compact, sorted
+JSON format before exposing a digest. Duplicate keys, substituted types and
+unexpected fields invalidate the exchange. The peer must exit successfully
+and its output must reach EOF within the original deadline.
+The outer report repeats the same description and records the acknowledged
+`completionResultSha256`. The peer treats the bytes as opaque. Its receipt
+cannot attest to the origin of the client or authenticate the native result.
+
+A failed comparison or a lost acknowledgement consumes the attempt. Loss
+and expiry reports carry no completion digest. Before work they have no
+execution description. During an observed SQL interruption, exactly one
+dispatch may lack a return, and only after cancellation. Neither case
+authorizes retries. The generated host test models the peer and target,
+including a missing acknowledgement and attempts to replay the result.
+
+### Executable lease and launch checks
+
 The owner holds a `NativeExecutableLease` across observed calls. Windows
 requires one `docker.exe` application, avoiding the separate Unix `docker` file
 shipped beside Docker Desktop. The lease holds the executable without write or
