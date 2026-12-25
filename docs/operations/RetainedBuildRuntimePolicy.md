@@ -222,6 +222,34 @@ authenticate the supplied certificate descriptions. This model grants no
 execution, publication or network authority and provides no verification
 of signatures, timestamp provenance, trust chains or revocation.
 
+### Generated CRL distribution point metadata
+
+Run `python -B ./tests/Fleetory.Tools.Tests/package_crl_tests.py` from the
+repository root with PowerShell available. Both CI platforms require this test.
+It generates all DER in memory. A PowerShell child compiles the fixed reader
+and test cases from source and returns only the generated addresses and counts.
+The parent limits the child to 15 seconds and checks its result under the same
+hold on 35 generated packages. The original monotonic deadline still applies.
+
+The reader accepts only a DER `[3] EXPLICIT Extensions` wrapper of at most
+32,768 bytes with at most 32 distinct OIDs. Each encoded OID is at most
+64 bytes. Each value is a primitive OCTET STRING of 1 to 8,192 bytes. An
+explicit critical flag, including FALSE, is outside this profile. Exactly one
+`2.5.29.31` is required. Other values remain opaque, even if they contain
+identical bytes. Only fullName URI points are supported, up to eight points
+and eight distinct addresses in total. Each address contains 1 to 512 visible
+IA5 characters without spaces. The reader sorts the raw strings ordinally.
+The package inventory separately enforces its host, scheme and path rules.
+
+The generated suite checks 73 point cases, 46 extension cases and all 32
+target positions. Six accepted address sets reach both certificate roles of
+every package. For each of 22 invalid sets, the first repository entry must
+fail with zero packages processed and the final timestamp entry with 34.
+The harness supplies generated observations alongside the held files.
+It does not extract a certificate from a package, parse CMS, use a certificate
+store, fetch CRLs or establish signature validity, trust or revocation status.
+No result authorizes execution or access to real credentials.
+
 ## Live public input capture
 
 The trusted host must check the live revision and tree and obtain a separate

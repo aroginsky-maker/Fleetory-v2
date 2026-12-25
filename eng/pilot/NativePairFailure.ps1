@@ -1,0 +1,66 @@
+function Get-NativePairFailureCode([System.Management.Automation.ErrorRecord]$Record) {
+    $source = 'unknown'
+    if ($null -ne $Record -and $null -ne $Record.InvocationInfo) {
+        $file = [IO.Path]::GetFileName($Record.InvocationInfo.ScriptName)
+        if ([string]::Equals($file, 'NativeServerPair.Tests.ps1', [StringComparison]::Ordinal)) { $source = 'pair' }
+        if ([string]::Equals($file, 'PilotNativeProcess.ps1', [StringComparison]::Ordinal)) { $source = 'pilot-process' }
+        if ([string]::Equals($file, 'HistoricalRecoveryCoordinator.ps1', [StringComparison]::Ordinal)) { $source = 'coordinator' }
+        if ([string]::Equals($file, 'RetainedInFlightRestore.ps1', [StringComparison]::Ordinal)) { $source = 'restore' }
+        if ([string]::Equals($file, 'RetainedInFlightSql.ps1', [StringComparison]::Ordinal)) { $source = 'observation' }
+    }
+
+    $cause = 'unknown'
+    $lease = 'unknown'
+    if ($null -ne $Record -and $null -ne $Record.Exception) {
+        $exception = $Record.Exception
+        $known = [string[]]@('start', 'image-query', 'image-path-match', 'image-file-identity', 'live-handle')
+        for ($depth = 0; $depth -lt 8 -and $null -ne $exception; $depth++) {
+            $label = $exception.Data['NativeExecutableLeaseStage']
+            if ($label -is [string] -and $lease -ceq 'unknown') {
+                $index = [Array]::IndexOf($known, $label)
+                if ($index -ge 0) { $lease = $known[$index] }
+            }
+            if ($null -eq $exception.InnerException) { break }
+            $exception = $exception.InnerException
+        }
+        if ($depth -eq 8) { return "source=$source; cause=unknown; lease=unknown" }
+        $type = $exception.GetType()
+        if ($type -eq [InvalidOperationException]) { $cause = 'invalid-operation' }
+        elseif ($type -eq [IO.IOException]) { $cause = 'io' }
+        elseif ($type -eq [ComponentModel.Win32Exception]) { $cause = 'win32' }
+        elseif ($type -eq [TimeoutException]) { $cause = 'timeout' }
+        elseif ($type -eq [Management.Automation.RuntimeException]) { $cause = 'powershell' }
+        elseif ($type -eq [OperationCanceledException]) { $cause = 'canceled' }
+    }
+    return "source=$source; cause=$cause; lease=$lease"
+}
+
+function Get-PairLabel($Value, [string[]]$Allowed) {
+    if ($Value -is [string]) {
+        $index = [Array]::IndexOf($Allowed, $Value)
+        if ($index -ge 0) { return $Allowed[$index] }
+    }
+    return 'unknown'
+}
+
+function Format-NativePairFailure([Management.Automation.ErrorRecord]$Record, $Stage, $LastExit, $LastClass) {
+    $label = Get-PairLabel $Stage @(
+        'publish', 'build', 'stores', 'seed', 'capture', 'restore', 'field-refusals',
+        'audit-refusal', 'native-host', 'restart', 'v2-bootstrap', 'v2-seed', 'v2-capture',
+        'v2-restore', 'v2-native-data-refusals', 'v2-coordinator-refusals', 'v2-coordinator-signer',
+        'v2-coordinator-acl', 'v2-coordinator-role', 'v2-audit-refusal', 'v2-runtime', 'v2-host',
+        'v2-restart', 'retained-pg-source-snapshot', 'retained-pg-owned-target', 'retained-service-open',
+        'retained-pg-complete', 'retained-pg-after-acquire', 'retained-pg-lease-expired',
+        'retained-pg-after-work', 'retained-pg-lease-after-work', 'retained-pg-inspection-exit',
+        'retained-pg-inflight-sql-exit', 'retained-pg-inflight-restore-exit'
+    )
+    $class = Get-PairLabel $LastClass @(
+        'none', 'unclassified', 'syntax-error', 'does-not-exist', 'permission-denied',
+        'no-such-file', 'authentication-failed', 'connection-refused'
+    )
+    if ($LastClass -is [string] -and $LastClass -cmatch '^sqlstate-[A-Z0-9]{5}\z') { $class = 'sqlstate' }
+    $line = if ($null -ne $Record -and $null -ne $Record.InvocationInfo) { $Record.InvocationInfo.ScriptLineNumber } else { 0 }
+    $exitCode = if ($LastExit -is [int]) { $LastExit } else { 0 }
+    $code = Get-NativePairFailureCode $Record
+    return "Native pair failed at $label; line=$line; $code; exit=$exitCode; class=$class. No rows, packet, SQL or credential logged."
+}

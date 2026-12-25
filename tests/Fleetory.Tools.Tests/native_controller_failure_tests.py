@@ -14,6 +14,22 @@ import native_controller_loss as fixture
 
 
 class ControllerFailureTests(unittest.TestCase):
+    def test_controller_sources_are_complete_and_unique(self):
+        expected = {
+            'eng/pilot/PilotNativeProcess.ps1',
+            'eng/pilot/PilotNativeExecutableLease.ps1',
+            'eng/pilot/NativePairFailure.ps1',
+            'eng/pilot/historical/RetainedControllerPipe.ps1',
+            'eng/pilot/historical/RetainedInFlightSql.ps1',
+            'eng/pilot/historical/RetainedPostgresTarget.ps1',
+            'eng/pilot/historical/RetainedDataStageHost.ps1',
+            'eng/pilot/historical/RetainedNativeClient.ps1',
+            'tests/Fleetory.Tools.Tests/NativeRetainedServiceUseWorkflow.ps1',
+            'tests/Fleetory.Tools.Tests/NativeServerPair.Tests.ps1',
+        }
+        self.assertEqual(set(fixture.SOURCES), expected)
+        self.assertEqual(len(fixture.SOURCES), len(expected))
+
     def test_invalid_request_waits_for_real_child_eof_cleanup_instead_of_killing_it(self):
         original = subprocess.Popen
         children = []

@@ -103,6 +103,9 @@ jobs:
       - name: Verify bounded native process observations on Windows
         shell: pwsh
         run: ./tests/Fleetory.Tools.Tests/NativeProcessObservation.Tests.ps1 -Python (Get-Command python).Source
+      - name: Verify native pair failure diagnostics on Windows
+        shell: pwsh
+        run: ./tests/Fleetory.Tools.Tests/NativePairFailure.Tests.ps1
 
       - name: Verify historical application input snapshots on Windows
         shell: pwsh
@@ -320,6 +323,9 @@ jobs:
       - name: Verify generated package review deadlines on Windows
         shell: pwsh
         run: python -B ./tests/Fleetory.Tools.Tests/package_deadline_tests.py
+      - name: Verify generated CRL extension metadata on Windows
+        shell: pwsh
+        run: python -B ./tests/Fleetory.Tools.Tests/package_crl_tests.py
       - name: Verify bounded public build source transport on Windows
         shell: pwsh
         run: ./tests/Fleetory.Tools.Tests/PublicBuildSourceTransport.Tests.ps1
@@ -764,6 +770,9 @@ jobs:
       - name: Verify bounded native process observations
         shell: pwsh
         run: ./tests/Fleetory.Tools.Tests/NativeProcessObservation.Tests.ps1 -Python (Get-Command python3).Source
+      - name: Verify native pair failure diagnostics
+        shell: pwsh
+        run: ./tests/Fleetory.Tools.Tests/NativePairFailure.Tests.ps1
 
       - name: Verify historical application input snapshots
         shell: pwsh
@@ -993,6 +1002,9 @@ jobs:
       - name: Verify generated package review deadlines
         shell: pwsh
         run: python3 -B ./tests/Fleetory.Tools.Tests/package_deadline_tests.py
+      - name: Verify generated CRL extension metadata
+        shell: pwsh
+        run: python3 -B ./tests/Fleetory.Tools.Tests/package_crl_tests.py
       - name: Verify bounded public build source transport
         shell: pwsh
         run: ./tests/Fleetory.Tools.Tests/PublicBuildSourceTransport.Tests.ps1

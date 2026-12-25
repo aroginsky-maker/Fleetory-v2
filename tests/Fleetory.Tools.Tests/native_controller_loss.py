@@ -25,7 +25,8 @@ SOURCES = ('eng/pilot/PilotNativeProcess.ps1', 'eng/pilot/PilotNativeExecutableL
            'eng/pilot/historical/RetainedDataStageHost.ps1',
            'eng/pilot/historical/RetainedNativeClient.ps1',
            'tests/Fleetory.Tools.Tests/NativeRetainedServiceUseWorkflow.ps1',
-           'tests/Fleetory.Tools.Tests/NativeServerPair.Tests.ps1')
+           'tests/Fleetory.Tools.Tests/NativeServerPair.Tests.ps1',
+           'eng/pilot/NativePairFailure.ps1')
 
 
 def require_executable_binding(value, active_sql):

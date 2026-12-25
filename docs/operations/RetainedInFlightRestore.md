@@ -41,6 +41,21 @@ with its original 15-minute job limit. Native/work/supervisor/transport limits a
 the 256-status bound are unchanged. Per-OS actual execution evidence is retained
 separately; a successful Windows-parent run does not establish Linux execution.
 
+The controller pins `NativePairFailure.ps1` with the other nine sources.
+The pair catch reports an allowlisted phase, numeric line and exit code,
+a source label, a cause, a lease stage and a coarse client error class.
+It walks at most eight exceptions. Unknown labels remain `unknown`. A
+SQLSTATE becomes the fixed label `sqlstate`. The report omits messages,
+paths, command arguments, SQL and row data. These labels describe where
+the fault surfaced. They cannot establish a root cause or permit a retry.
+
+Run `pwsh -NoProfile -File ./tests/Fleetory.Tools.Tests/NativePairFailure.Tests.ps1`
+on Windows or Linux. The 49 checks include identical line numbers in
+different synthetic scripts, nested method failures and refusal to echo
+unrecognized input. The existing injected failure after store creation
+also requires the pair source and stores phase before accepting cleanup.
+All live process checks, budgets and cleanup obligations still apply.
+
 This proves the tested COPY-stage cancellation and own-resource cleanup. It does
 not prove rollback solely from client disconnect, arbitrary restore stages,
 immudb restore interruption, complete recovery, native creator/daemon/host loss,

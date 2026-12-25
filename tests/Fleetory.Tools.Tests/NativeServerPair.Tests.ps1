@@ -17,6 +17,7 @@ foreach($helper in @('PilotNativeProcess.ps1','../../eng/pilot/ProviderRecoveryT
     '../../eng/pilot/PgDataRoundtripPolicy.ps1','../../eng/pilot/ImmuDataRoundtripPolicy.ps1','PilotDisposableTls.ps1',
     'NativeSignerFixture.ps1','NativeJournalFixture.ps1','NativeAuditFixture.ps1','NativeWorkerRuntime.ps1','NativePairFixture.ps1','NativePgV2Fixture.ps1','NativeV2PairWorkflow.ps1','NativeRetainedPostgresWorkflow.ps1')){. (Join-Path $PSScriptRoot $helper)}
 $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+. (Join-Path $repo 'eng/pilot/NativePairFailure.ps1')
 if(-not $Python){$Python=(Get-Command $(if($IsLinux){'python3'}else{'python'})).Source}
 $fixture=[Guid]::NewGuid().ToString('D');$root=Join-Path $repo ('artifacts/native-pair-'+$fixture)
 $state=@{Fixture=$fixture;Root=$root;Image=('fleetory-native-pair-'+$fixture.Replace('-','')+':fixture');ImageId=$null;PgImageId=$null;ProbeHash=$null;
@@ -181,8 +182,9 @@ try{
         originalInputsRead=$false;sourceVpsAccessed=$false;originalPkiOrProviderUsed=$false;humanLoginVerified=$false;issuerActivated=$false;productionTokenIssued=$false;sessionTokenRevocationVerified=$false;untrustedArchiveSandboxVerified=$false;fullSystemRecoveryVerified=$false;phase7Complete=$false}
     }
 }catch{
-    if($_.Exception.Message -cmatch '^(?:Native pair|Native signer|PostgreSQL data|Audit data) (?:fixture )?refused: ([a-z0-9-]{1,64})\z'){[Console]::Error.WriteLine('Native pair category='+$Matches[1]+'; exit='+$lastExit+'; class='+$lastClass)}
-    [Console]::Error.WriteLine('Native pair failed at '+$stage+'; type='+$_.Exception.GetType().Name+'; line='+$_.InvocationInfo.ScriptLineNumber+'. No rows, packet, SQL or credential logged.')
+    $record=$_
+    try { [Console]::Error.WriteLine((Format-NativePairFailure $record $stage $lastExit $lastClass)) }
+    catch { [Console]::Error.WriteLine('Native pair failed at unknown; source=unknown; cause=unknown; lease=unknown.') }
     throw 'Native Server pair recovery failed.'
 }finally{
     $cleaning=$true;$failures=@()
@@ -207,6 +209,7 @@ try{
 if($FailurePoint -ceq 'none' -and -not $ControllerLossRehearsal){
     $fault=Invoke-NativeBytes ([Environment]::ProcessPath) @('-NoLogo','-NoProfile','-NonInteractive','-File',$PSCommandPath,'-Python',$Python,'-FailurePoint','after-stores','-Profile',$Profile) -TimeoutSeconds 120
     Assert-Pair ($fault.ExitCode -ne 0 -and $fault.Stdout.Contains('PAIR INJECTED FAILURE AFTER STORES') -and $fault.Stderr.Contains('Native Server pair recovery failed.')) 'injected-failure-exit'
+    Assert-Pair ($fault.Stderr.Contains('Native pair failed at stores; line=') -and $fault.Stderr.Contains('; source=pair;')) 'injected-failure-diagnostic'
     $records=@($fault.Stdout -split '\r?\n'|Where-Object {$_.StartsWith('{')}|ForEach-Object {$_|ConvertFrom-Json -AsHashtable}|Where-Object {$_.schema -ceq 'fleetory.native-pair-cleanup.v1'})
     Assert-Pair ($records.Count -eq 1 -and $records[0].cleanupVerified -eq $true -and $records[0].originalInputsRead -eq $false -and @($records[0].ids).Count -eq 4 -and @($records[0].aliases).Count -eq 2) 'fault-cleanup-record'
     Assert-Pair ($records[0].fixture -cmatch '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\z' -and $records[0].image -ceq ('fleetory-native-pair-'+$records[0].fixture.Replace('-','')+':fixture')) 'fault-image-identity'

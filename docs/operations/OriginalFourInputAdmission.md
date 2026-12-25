@@ -241,8 +241,9 @@ The mandatory process-observation entry runs real lease/shared-launcher tests
 on both OSes, covering path/hash, copied/foreign/exited process, closed lease and
 pathname replacement refusal. Actual child environment tests cover the new
 mode, conflicting-mode refusal and the existing modes. Generated controller
-evidence now pins nine source files, including the shared launcher and lease;
-the held public catalog has434 files under the unchanged448-file/8-MiB limits.
+evidence now pins ten source files, including the shared launcher, lease and
+failure diagnostic. The held public catalog has 446 files under the unchanged
+448-file and 8 MiB limits.
 
 This binds the tested Docker client to bytes selected by the trusted host. The
 initial local hash is not independent release/build provenance. The native result

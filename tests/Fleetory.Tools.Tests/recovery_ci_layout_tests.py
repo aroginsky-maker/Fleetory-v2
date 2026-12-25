@@ -302,6 +302,7 @@ def validate(text):
                 ('generated package signature inventory', 'package_inventory_tests.py'),
                 ('generated package file ownership', 'package_hold_tests.py'),
                 ('generated package review deadlines', 'package_deadline_tests.py'),
+                ('generated CRL extension metadata', 'package_crl_tests.py'),
                 ('private public build source peer', 'public_build_source_peer_tests.py'),
                 ('closed public SDK context', 'public_build_context_tests.py'),
                 ('closed public SDK output archive', 'public_build_output_tests.py'),
@@ -455,14 +456,17 @@ def validate(text):
     assert '    timeout-minutes: 35\n' in blocks['quality']
     assert '    timeout-minutes: 20\n' in blocks['windows-tls-chain']
     for key, platform, executable in (('windows-tls-chain', ' on Windows', 'python'), ('quality', '', 'python3')):
-        command='./tests/Fleetory.Tools.Tests/NativeProcessObservation.Tests.ps1 -Python (Get-Command '+executable+').Source'
-        step=('      - name: Verify bounded native process observations'+platform+'\n'
-              '        shell: pwsh\n        run: '+command+'\n')
-        block=blocks[key]
-        assert text.count(command)==1 and block.count(step)==1
-        start=block.index(step)
-        end=block.find('      - name:',start+len(step))
-        assert block[start:end if end>=0 else len(block)].strip()==step.strip()
+        observation = './tests/Fleetory.Tools.Tests/NativeProcessObservation.Tests.ps1 -Python (Get-Command ' + executable + ').Source'
+        diagnostic = './tests/Fleetory.Tools.Tests/NativePairFailure.Tests.ps1'
+        block = blocks[key]
+        for title, command, total in (('bounded native process observations', observation, 1),
+                                      ('native pair failure diagnostics', diagnostic, 2)):
+            step = ('      - name: Verify ' + title + platform + '\n'
+                    '        shell: pwsh\n        run: ' + command + '\n')
+            assert text.count(command) == total and block.count(command) == block.count(step) == 1
+            start = block.index(step)
+            end = block.find('      - name:', start + len(step))
+            assert block[start:end if end >= 0 else len(block)].strip() == step.strip()
     aggregate = blocks['quality-gate']
     assert '    name: Strict build, tests, coverage and Sonar\n' in aggregate
     assert aggregate.count('    needs: [' + ', '.join(REQUIRED_JOBS) + ']\n') == 1
@@ -933,7 +937,16 @@ class RecoveryCiLayoutTests(unittest.TestCase):
             for option in ('if: false','continue-on-error: true'):
                 self.refused(self.text.replace('        run: '+command,'        '+option+'\n        run: '+command,1))
 
-
+    def test_native_pair_diagnostics_are_mandatory_in_each_platform_job(self):
+        command = '        run: ./tests/Fleetory.Tools.Tests/NativePairFailure.Tests.ps1'
+        for key in ('windows-tls-chain', 'quality'):
+            block = jobs(self.text)[key]
+            for replacement in ('', command + '\n' + command, command + ' -Skip',
+                                '        if: false\n' + command, command + '\n        continue-on-error: true'):
+                self.refused(self.text.replace(block, block.replace(command, replacement, 1)))
+            other = jobs(self.text)['quality-gate']
+            moved = self.text.replace(block, block.replace(command, '', 1))
+            self.refused(moved.replace(other, other + '\n' + command))
 
     def test_public_sdk_lifecycle_gates_are_required_once_without_soft_failure(self):
         for key in ('windows-tls-chain', 'quality'):
@@ -951,7 +964,7 @@ class RecoveryCiLayoutTests(unittest.TestCase):
 
     def test_public_build_policy_gates_cannot_be_omitted_duplicated_or_softened(self):
         for executable in ('python', 'python3'):
-            for filename in ('public_build_context_tests.py','public_build_intake_tests.py','package_inventory_tests.py','package_hold_tests.py','package_deadline_tests.py','public_build_source_peer_tests.py','public_build_output_tests.py','sdk_publication_tests.py','sdk_publication_peer_tests.py','sdk_publication_code_tests.py'):
+            for filename in ('public_build_context_tests.py','public_build_intake_tests.py','package_inventory_tests.py','package_hold_tests.py','package_deadline_tests.py','package_crl_tests.py','public_build_source_peer_tests.py','public_build_output_tests.py','sdk_publication_tests.py','sdk_publication_peer_tests.py','sdk_publication_code_tests.py'):
                 command = executable + ' -B ./tests/Fleetory.Tools.Tests/' + filename
                 self.refused(self.text.replace(command, 'omitted', 1))
                 self.refused(self.text.replace(command, command + '\n          ' + command, 1))
