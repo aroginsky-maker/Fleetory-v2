@@ -349,13 +349,15 @@ def validate(text):
                 ('actual native publication faults', 'native_publication_faults.py'),
                 ('native create fault contracts', 'native_create_faults_tests.py'),
                 ('public probe owner fault contracts', 'public_probe_faults_tests.py'),
-                ('actual native probe receipt acknowledgement', 'native_probe_receipt_ack.py')):
+                ('actual native probe receipt acknowledgement', 'native_probe_receipt_ack.py'),
+                ('synthetic lost receipt contracts', 'lost_receipt_tests.py')):
             suffix = (' --continuation-image --owned-cleanup' if key=='quality' else ' --continuation') if filename=='native_publication_faults.py' else ''
             step = ('      - name: Verify ' + title + platform + '\n'
                 '        shell: pwsh\n'
                 '        run: ' + executable + ' -B ./tests/Fleetory.Tools.Tests/' + filename + suffix + '\n')
             destination = TEST_LOCATIONS[key].get(filename, key)
-            if filename in ('package_channel_tests.py', 'package_frame_tests.py', 'package_tree_tests.py'):
+            if filename in ('package_channel_tests.py', 'package_frame_tests.py', 'package_tree_tests.py',
+                             'lost_receipt_tests.py'):
                 assert text.count(executable + ' -B ./tests/Fleetory.Tools.Tests/' + filename) == 1
             block = blocks[destination]
             assert block.count(step) == 1
@@ -462,9 +464,11 @@ def validate(text):
     assert '    timeout-minutes: 20\n' in blocks['windows-tls-chain']
     for key, platform, executable in (('windows-tls-chain', ' on Windows', 'python'), ('quality', '', 'python3')):
         observation = './tests/Fleetory.Tools.Tests/NativeProcessObservation.Tests.ps1 -Python (Get-Command ' + executable + ').Source'
+        lost = './tests/Fleetory.Tools.Tests/LostReceipt.Tests.ps1 -Python (Get-Command ' + executable + ').Source'
         diagnostic = './tests/Fleetory.Tools.Tests/NativePairFailure.Tests.ps1'
         block = blocks[key]
         for title, command, total in (('bounded native process observations', observation, 1),
+                                      ('synthetic lost receipt handling', lost, 1),
                                       ('native pair failure diagnostics', diagnostic, 2)):
             step = ('      - name: Verify ' + title + platform + '\n'
                     '        shell: pwsh\n        run: ' + command + '\n')
@@ -967,10 +971,12 @@ class RecoveryCiLayoutTests(unittest.TestCase):
 
 
 
-    def test_package_subprocess_checks_require_one_full_step_per_os(self):
+    def test_subprocess_checks_require_one_full_step_per_os(self):
         for exe in ('python', 'python3'):
-            for filename in ('package_channel_tests.py', 'package_frame_tests.py', 'package_tree_tests.py'):
-                command = exe + ' -B ./tests/Fleetory.Tools.Tests/' + filename
+            names = ('package_channel_tests.py', 'package_frame_tests.py', 'package_tree_tests.py', 'lost_receipt_tests.py')
+            commands = [exe + ' -B ./tests/Fleetory.Tools.Tests/' + name for name in names]
+            commands.append('./tests/Fleetory.Tools.Tests/LostReceipt.Tests.ps1 -Python (Get-Command ' + exe + ').Source')
+            for command in commands:
                 for change in ('omitted', command + ' -k subset', command + '\n        continue-on-error: true',
                                command + '\n      - name: Copy\n        run: ' + command):
                     self.refused(self.text.replace(command, change, 1))

@@ -231,6 +231,14 @@ jobs:
         shell: pwsh
         run: python -B ./tests/Fleetory.Tools.Tests/native_probe_receipt_ack.py
 
+      - name: Verify synthetic lost receipt contracts on Windows
+        shell: pwsh
+        run: python -B ./tests/Fleetory.Tools.Tests/lost_receipt_tests.py
+
+      - name: Verify synthetic lost receipt handling on Windows
+        shell: pwsh
+        run: ./tests/Fleetory.Tools.Tests/LostReceipt.Tests.ps1 -Python (Get-Command python).Source
+
       - name: Verify close-only native preparation contracts on Windows
         shell: pwsh
         run: python -B ./tests/Fleetory.Tools.Tests/audit_native_preparation_tests.py
@@ -918,6 +926,14 @@ jobs:
       - name: Verify actual native probe receipt acknowledgement
         shell: pwsh
         run: python3 -B ./tests/Fleetory.Tools.Tests/native_probe_receipt_ack.py
+
+      - name: Verify synthetic lost receipt contracts
+        shell: pwsh
+        run: python3 -B ./tests/Fleetory.Tools.Tests/lost_receipt_tests.py
+
+      - name: Verify synthetic lost receipt handling
+        shell: pwsh
+        run: ./tests/Fleetory.Tools.Tests/LostReceipt.Tests.ps1 -Python (Get-Command python3).Source
 
       - name: Verify close-only native preparation contracts
         shell: pwsh

@@ -222,12 +222,21 @@ Checks compare the held and selected file bytes under the existing 64-MiB file
 ceiling. An unchanged pathname or digest alone cannot replace the held identity.
 
 The shared native launcher validates the requested path against the live lease,
-starts its process and checks its actual executable before sending stdin. Initial
-module availability may be retried for at most one second inside the existing
-native-operation stopwatch. Only the original `Process` object is registered in
-a weak-table binding. Copied objects and unrelated processes are refused even
-when a PID matches. Active-SQL and controller-fault arming use this binding rather
-than the process name; native-client birth and cancellation checks remain.
+starts its process and checks its actual executable before sending stdin.
+Linux reads the live `/proc/<child-pid>/exe` link directly and rejects a
+query that takes a second or longer. This avoids enumerating a short-lived
+process's modules. The absolute executable path must match, and a separate
+`statx` of that same link must match the descriptor held by the owner.
+The original process must still have a live handle before registration.
+Missing, stale or unverifiable observations fail the operation. No command
+is retried. A command that exits before verification can still be refused.
+
+Only the original `Process` object is registered in a weak-table binding.
+Copied objects and unrelated processes are refused even when a PID matches.
+Active SQL and controller fault checks use this binding. Native client birth
+and cancellation checks remain in force. The Linux fixture compares the live
+`cat` file identity with both `cat` and `dash`, then checks that the query
+rejects the same child after exit.
 
 Both observed clients use a newly created private empty Docker configuration
 and a fixed local Engine endpoint: the existing desktop Linux named pipe on
@@ -255,6 +264,30 @@ inventory and origin requirements. Neither this lease nor a passing generated
 test sets full runtime inventory, original execution, creator-death/unknown-create
 recovery or Phase7 flags to true. Original backups, retained secrets/PKI, provider,
 issuer, production tokens and source VPS remain outside these tests.
+
+## Lost create response on the generated path
+
+The portable `lost_receipt_tests.py` test drives the historical create gate on
+loopback with a fixed local subprocess in place of the daemon. The peer records
+a digest only after reading the expected request headers and body. A denied
+request must leave no delivery marker. One complete response must produce both
+the private held frame and the matching HTTP reply.
+
+Eight additional requests reach the peer. The peer returns no bytes, a short
+body, an unfinished chunk, a nonzero exit, stderr, a trailing byte, a warning
+or an invalid ID. Each case must fail at its expected check with no held frame,
+no release read and no public reply. The mutation permit stays consumed.
+
+`LostReceipt.Tests.ps1` runs each of these eight cases in a separate Python
+process. It accepts only the case-specific ASCII line, empty stderr and exit
+code 41 within the fixed deadline. The callback then signals an unknown result
+to the real in-memory custody class. The original client cannot retry, inspect,
+remove, assert absence or confirm cleanup. Supplying an ID cannot turn this
+state into a live claim. The claim remains unresolved.
+
+These tests use generated data only. They neither contact Docker nor establish
+whether a daemon created a resource. Recovery of a missing creation receipt and
+independent cleanup after creator loss remain open.
 
 ## Held executable for the public SDK client
 
@@ -308,11 +341,16 @@ change; no Phase7 closure or production readiness is inferred.
 Windows leased launches query the executable through the original started process
 SafeHandle with QueryFullProcessImageNameW, using Win32 path format. They no longer
 wait for loader module enumeration to become available. The actual path must still
-match the held executable before stdin; the selected bytes/ancestor locks and live
-original Process weak-table binding remain mandatory. Linux descriptor/inode and
-module checks retain their existing one-second startup cap. No operation timeout
-is enlarged. Unexpected startup refusals attach only a fixed stage diagnostic;
-no argv, stdin or child output is added to that diagnostic.
+match the held executable before stdin. The selected bytes, ancestor locks and live
+original Process weak-table binding remain mandatory. Neither platform extends
+the operation timeout. Unexpected startup refusals report a fixed stage without
+arguments, stdin or child output.
+
+In CI 480, Linux refused the image query during the PostgreSQL data restore
+interruption test. The stage alone cannot distinguish early process exit from an
+unavailable module list. The live-image regression checks the path of a held
+process, distinguishes its device and inode from a second executable, and
+requires refusal after exit. It makes no claim that an early exit is recoverable.
 
 CI451 Windows refused an earlier MainModule-based identity check; its old log
 cannot identify the exact failed predicate. Ten local diagnostic repetitions did

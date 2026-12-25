@@ -42,12 +42,27 @@ try{
     $lease.Start($process)
     $started=$true
     [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($process)
+    if($IsLinux){
+        $type=[Fleetory.Pilot.NativeExecutableLease]
+        $flags=[Reflection.BindingFlags]'Static, NonPublic'
+        $query=$type.GetMethod('LinuxImage',$flags).CreateDelegate([Func[Diagnostics.Process,string]])
+        $identity=$type.GetMethod('LinuxIdentity',$flags).CreateDelegate([Func[int,string,int,string]])
+        if($query.Invoke($process) -cne $executable){throw 'Linux image query returned the wrong executable.'}
+        $actual=$identity.Invoke(-100,"/proc/$($process.Id)/exe",0)
+        if($actual -cne $identity.Invoke(-100,$executable,0x100) -or $actual -ceq $identity.Invoke(-100,'/usr/bin/dash',0x100)){
+            throw 'Linux image identity failed to distinguish cat from dash.'
+        }
+    }
     $copy=[Diagnostics.Process]::GetProcessById($process.Id)
     try{Refuse {[Fleetory.Pilot.NativeExecutableLease]::AssertStarted($copy)}}finally{$copy.Dispose()}
     Refuse {[Fleetory.Pilot.NativeExecutableLease]::AssertStarted([Diagnostics.Process]::GetCurrentProcess())}
     $process.StandardInput.Write('generated-native-lease');$process.StandardInput.Close()
     if(-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0 -or $process.StandardOutput.ReadToEnd() -cne 'generated-native-lease' -or $process.StandardError.ReadToEnd() -cne ''){throw 'Actual leased child failed.'}
     Refuse {[Fleetory.Pilot.NativeExecutableLease]::AssertStarted($process)}
+    if($IsLinux){
+        Refuse {$null=$query.Invoke($process)}
+        Write-Output 'LINUX LIVE IMAGE PASS path, file identity, different executable and exited child'
+    }
 }finally{
     if($started -and -not $process.HasExited){$process.Kill($true);$null=$process.WaitForExit(2000)}
     $process.Dispose();$lease.Dispose()

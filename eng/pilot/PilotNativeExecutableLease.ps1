@@ -31,6 +31,16 @@ namespace Fleetory.Pilot {
             return name.ToString();
         }
 
+        private static string LinuxImage(Process process) {
+            // Read the live executable link directly. A module list can disappear while it is enumerated.
+            long started=Stopwatch.GetTimestamp();
+            Require(!process.HasExited);
+            string actual=new FileInfo("/proc/"+process.Id+"/exe").LinkTarget;
+            Require(!String.IsNullOrEmpty(actual) && Path.IsPathFullyQualified(actual) &&
+                Stopwatch.GetElapsedTime(started)<TimeSpan.FromSeconds(1));
+            return actual;
+        }
+
         [StructLayout(LayoutKind.Explicit,Size=256)]
         private struct LinuxStatx {
             [FieldOffset(0)] internal uint Mask;
@@ -98,16 +108,8 @@ namespace Fleetory.Pilot {
             bool launched=false;string stage="start";
             try {
                 Require(process.Start());launched=true;
-                string actual=null;stage="image-query";
-                if(OperatingSystem.IsWindows()) actual=WindowsImage(process);
-                else {
-                    var startup=Stopwatch.StartNew();
-                    while(actual==null) {
-                        Require(!process.HasExited && startup.ElapsedMilliseconds<1000);
-                        actual=process.MainModule?.FileName;
-                        if(actual==null) System.Threading.Thread.Sleep(5);
-                    }
-                }
+                stage="image-query";
+                string actual=OperatingSystem.IsWindows()?WindowsImage(process):LinuxImage(process);
                 stage="image-path-match";
                 Require(String.Equals(Path.GetFullPath(actual),path,Comparison));
                 stage="image-file-identity";
