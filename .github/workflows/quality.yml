@@ -332,6 +332,9 @@ jobs:
       - name: Verify generated package role and block linkage on Windows
         shell: pwsh
         run: python -B ./tests/Fleetory.Tools.Tests/package_frame_tests.py
+      - name: Verify generated package creator loss on Windows
+        shell: pwsh
+        run: python -B ./tests/Fleetory.Tools.Tests/package_tree_tests.py
       - name: Verify bounded public build source transport on Windows
         shell: pwsh
         run: ./tests/Fleetory.Tools.Tests/PublicBuildSourceTransport.Tests.ps1
@@ -1017,6 +1020,9 @@ jobs:
       - name: Verify generated package role and block linkage
         shell: pwsh
         run: python3 -B ./tests/Fleetory.Tools.Tests/package_frame_tests.py
+      - name: Verify generated package creator loss
+        shell: pwsh
+        run: python3 -B ./tests/Fleetory.Tools.Tests/package_tree_tests.py
       - name: Verify bounded public build source transport
         shell: pwsh
         run: ./tests/Fleetory.Tools.Tests/PublicBuildSourceTransport.Tests.ps1

@@ -113,8 +113,11 @@ class ChannelTests(unittest.TestCase):
 
     def test_inherited_environment_is_filtered(self):
         command = child_command("import os;print('present' if 'FLEETORY_SYNTHETIC_CANARY' in os.environ else 'absent',end='')")
-        with patch.dict(os.environ, {"FLEETORY_SYNTHETIC_CANARY": "generated"}):
-            verdict, child = self.observe(command, b"", 5)
+        key = "FLEETORY_SYNTHETIC_CANARY"
+        if key not in os.environ:
+            self.addCleanup(os.environ.pop, key, None)
+            os.environ[key] = "generated"
+        verdict, child = self.observe(command, b"", 5)
         self.assertEqual(verdict, ("done", b"absent"))
         assert_reaped(self, child)
 
@@ -152,7 +155,18 @@ if os.name == "nt":
     path = ctypes.create_unicode_buffer(32768)
     # Startup can reuse the numeric slot for a pipe or another kernel object.
     inherited = False
-    if file_type(number) == 1:  # FILE_TYPE_DISK
+    # A closed slot can report ERROR_INVALID_HANDLE or raise STATUS_INVALID_HANDLE.
+    ctypes.set_last_error(0)
+    try:
+        kind = file_type(number)
+    except OSError as exc:
+        if exc.winerror != -1073741816:  # STATUS_INVALID_HANDLE (0xC0000008)
+            raise
+        kind = 0
+    else:
+        if not kind and ctypes.get_last_error() not in (0, 6):
+            raise ctypes.WinError(ctypes.get_last_error())
+    if kind == 1:  # FILE_TYPE_DISK
         length = lookup(number, path, len(path), 0)
         if not 0 < length < len(path):
             raise RuntimeError("Cannot identify disk handle")

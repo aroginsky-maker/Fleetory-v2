@@ -305,6 +305,7 @@ def validate(text):
                 ('generated CRL extension metadata', 'package_crl_tests.py'),
                 ('bounded package subprocess exchange', 'package_channel_tests.py'),
                 ('generated package role and block linkage', 'package_frame_tests.py'),
+                ('generated package creator loss', 'package_tree_tests.py'),
                 ('private public build source peer', 'public_build_source_peer_tests.py'),
                 ('closed public SDK context', 'public_build_context_tests.py'),
                 ('closed public SDK output archive', 'public_build_output_tests.py'),
@@ -354,7 +355,7 @@ def validate(text):
                 '        shell: pwsh\n'
                 '        run: ' + executable + ' -B ./tests/Fleetory.Tools.Tests/' + filename + suffix + '\n')
             destination = TEST_LOCATIONS[key].get(filename, key)
-            if filename in ('package_channel_tests.py', 'package_frame_tests.py'):
+            if filename in ('package_channel_tests.py', 'package_frame_tests.py', 'package_tree_tests.py'):
                 assert text.count(executable + ' -B ./tests/Fleetory.Tools.Tests/' + filename) == 1
             block = blocks[destination]
             assert block.count(step) == 1
@@ -966,9 +967,9 @@ class RecoveryCiLayoutTests(unittest.TestCase):
 
 
 
-    def test_frame_and_channel_checks_require_one_full_step_per_os(self):
+    def test_package_subprocess_checks_require_one_full_step_per_os(self):
         for exe in ('python', 'python3'):
-            for filename in ('package_channel_tests.py', 'package_frame_tests.py'):
+            for filename in ('package_channel_tests.py', 'package_frame_tests.py', 'package_tree_tests.py'):
                 command = exe + ' -B ./tests/Fleetory.Tools.Tests/' + filename
                 for change in ('omitted', command + ' -k subset', command + '\n        continue-on-error: true',
                                command + '\n      - name: Copy\n        run: ' + command):
@@ -1090,7 +1091,7 @@ class RecoveryCiLayoutTests(unittest.TestCase):
         import sys
         before=list(sys.path)
         try:
-            with patch.dict(os.environ,{'DOCKER_HOST':''}),patch.object(rehearsal,'call',side_effect=metadata):
+            with patch.object(os, 'environ', {'DOCKER_HOST': ''}),patch.object(rehearsal,'call',side_effect=metadata):
                 with self.assertRaisesRegex(RuntimeError,'Missing cached pinned image'):rehearsal.preflight()
                 with patch.object(subprocess,'run',side_effect=pull) as invoked:
                     exec(compile(code,'<actual-workflow-public-image-preparation>','exec'),{})

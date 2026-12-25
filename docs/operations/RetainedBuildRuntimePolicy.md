@@ -212,8 +212,8 @@ the worker use at most 15 seconds. The failure cases shorten one side to
 six seconds and stall the worker while all 35 files are held. The other
 side observes the exit or terminates the child. The parent reaps the
 child, checks the file is movable again and removes its own verified
-temporary tree. The scenarios cover a surviving creator. Loss of that
-creator remains open.
+temporary tree. Those deadline scenarios assume the creator survives. The separate
+process-loss test below keeps a supervisor alive.
 
 The generated worker is a test harness. A real pass requires a separately
 approved entry point, isolation, held cache paths, an independent hard
@@ -299,6 +299,39 @@ This format exercises only the synthetic fixture. The two roles are assigned
 by its creator. No CMS, certificate, trust chain, real cache or CRL is read.
 Signature validation, revocation, authorization to execute, arbitrary process
 trees and loss of the creator remain outside this test.
+
+### Loss of the process that creates the ZIPs
+
+Run `python -B ./tests/Fleetory.Tools.Tests/package_tree_tests.py` on Windows
+or Linux. CI requires all 13 tests on both platforms. The supervisor owns
+a fresh, empty UUID directory and keeps its original file identity. Only its
+direct child creates the 35 generated ZIPs and their subdirectories. Before
+allowing the child to hold them, the supervisor regenerates the expected
+bytes independently and checks the complete directory layout and file contents.
+It matches the child's root and file IDs against its own observations and
+keeps all 106 identities, including those of the 71 directories.
+
+The supervisor waits up to five seconds from the original start for the
+child to confirm that all files are held. Tests cover a normal release,
+termination of that exact child, expiry after six seconds with the pipe
+still open and command EOF without a release request. The parent waits for
+the expected exit and checks pipe closure and process termination before
+cleanup. Each case must finish within 15 seconds of the same start.
+
+Before deleting anything, the supervisor rechecks the closed tree against
+its own inventory. It checks the remaining paths during removal, unlinks
+only known files and removes empty directories in reverse order. It then
+checks that the original root is absent. The nine negative tests cover a
+missing or substituted creator map, missing directory IDs, another root
+with identical bytes, changed content, an extra member, replacement of a
+file or its parent, a hard link and a foreign root. Refusal must preserve
+both the fixture and the neighbouring tree.
+
+This rehearsal requires a trusted temp parent and exclusive access. It
+does not cover loss of the supervisor, a partial tree before the supervisor
+accepts it, unknown Docker create results, concurrent pathname replacement
+or ID reuse. A failure during removal can leave partial state. Preserve it
+for inspection. Never infer cleanup authority from a name or saved report.
 
 ## Live public input capture
 
