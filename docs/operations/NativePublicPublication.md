@@ -50,14 +50,11 @@ CI requires both scripts on Windows and Linux without soft failures. No
 original backups, credentials, private PKI, provider material or VPS access
 are required.
 
-The Linux `native_publication.py` step runs in `native-retained-recovery`
-immediately after the Server backend probe restore and before the first
-retained Server lifecycle test. This lets it reuse the restored project
-assets and run independently of the Sonar scanner. CI #472 reached the
-strict job's 35-minute limit during scanner post-processing. The publisher
-took 220 seconds there. The retained job keeps its 15-minute limit. The
-Windows publisher and both platform contract suites remain in their
-original jobs. The aggregate requires all eight execution jobs to pass.
+Linux and Windows both run the native publisher in their original jobs. Moving the Linux
+publisher into retained Server recovery in CI #473 left too little time for
+the final two lifecycle checks. Dedicated jobs now run the source
+peer suite on Linux and Windows. See the
+[build runtime policy](RetainedBuildRuntimePolicy.md) for its scope.
 
 Native image build/create composition, pre-receipt and controller-death
 cleanup, compiler provenance, an operational lease and full-system recovery

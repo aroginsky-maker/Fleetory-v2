@@ -393,6 +393,15 @@ delivery even when a caller catches the exception. The worker removes the
 target image and verifies its absence before releasing the publication.
 It never retries creation or reconstructs a claim from metadata.
 
+The mandatory Linux `public-source-peer` job runs the complete suite with
+`python3 -B` and PowerShell directly from a pinned checkout. The fixture
+reads `eng/global.ci.json` and generates its source and package inputs in
+an isolated temporary directory. It does not need a build, a Docker daemon,
+Sonar credentials or artifacts from another job. The PowerShell driver
+retains its 45-second test limit. The Windows suite runs in
+`windows-portable-peer` alongside the retained runtime, guardian preparation,
+cleanup and SDK publication code checks. Both jobs are mandatory.
+
 The eight command cases in `public_build_source_peer_tests.py` run the
 source and publication peers with an inert executable and generated
 process replies. They compare the command vectors with the Python guardian

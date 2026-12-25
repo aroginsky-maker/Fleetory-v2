@@ -143,10 +143,10 @@ The actual Linux publication-fault check consumed 549 seconds in that run.
 It now runs unchanged, with `--continuation-image --owned-cleanup`, in the
 required `native-publication-faults` job. The job has its own pinned cold-runner
 SDK/strict dependency-audit build, standard `ubuntu-24.04`, read-only repository
-permission and a 15-minute limit. The existing 35-minute strict job, six other
-specialized jobs and all their checks/deadlines remain. The aggregate requires
-all eight execution jobs; omission, soft failure, a larger runner or a changed
-publication deadline/bootstrap are rejected by layout regressions.
+permission and a 15-minute limit. The 35-minute strict job and all existing
+checks and deadlines remain. The [current CI graph](Phase7Closure.md) also
+requires the independent Linux and Windows peer jobs. Layout tests reject omission,
+soft failure, a larger runner or a changed publication deadline or bootstrap.
 
 The repository remains public. Standard GitHub-hosted runners are free for
 public repositories under the [GitHub Actions billing rules](https://docs.github.com/en/actions/concepts/billing-and-usage).

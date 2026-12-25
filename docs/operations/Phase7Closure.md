@@ -51,22 +51,21 @@ checks retain their original commands and shells. No verification is omitted,
 softened or made conditional. Linux retains its 35-minute limit, and native
 data/provider jobs retain their 20-minute and 15-minute limits. The legacy and
 v2 Server pair checks run with provider/identity. A separate required retained
-Server job keeps a 15-minute limit. After restoring the probe dependencies it
-checks native public publication, then runs strict and explicit historical
+Server job keeps a 15-minute limit and runs strict and explicit historical
 Server recovery, active-SQL cancellation and actual data-only COPY interruption.
 Each native job restores its own pinned prerequisites; none depends on Sonar
 credentials or an upstream execution result. Admission, restore, lifecycle and
 cleanup checks remain required.
 
-The final aggregate requires all eight execution jobs, including both Windows
-jobs. A missing, failed, cancelled, skipped or extra job result is rejected.
+The final aggregate requires all ten execution jobs, including both source
+peer jobs. A missing, failed, cancelled, skipped or extra job result is rejected.
 Layout tests also reject removed/duplicated/softened moved checks, altered
 bootstrap and changed deadlines. The split addresses observed exhaustion of
 the former single Windows job's 20-minute budget; it does not relax a control,
 change the repository visibility or Actions budget, or accept any deployment.
 
 
-A separate required `native-original-recovery` job runs the generated original-purpose normal, admission-peer-loss and original-expiry profiles on the standard `ubuntu-24.04` runner with its own 15-minute limit. All previous jobs and limits remain. The aggregate requires all eight execution jobs; omission, duplication, skipping, cancellation or failure remains a refusal. Independent prerequisites retain strict restore/audit/build checks. The repository is public; standard GitHub-hosted runner execution is free under [GitHub's public-repository rules](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). No larger runner, artifact upload, budget or visibility change is introduced.
+A separate required `native-original-recovery` job runs the generated original-purpose normal, admission-peer-loss and original-expiry profiles on the standard `ubuntu-24.04` runner with its own 15-minute limit. All previous jobs and limits remain. Independent prerequisites retain strict restore/audit/build checks. The repository is public; standard GitHub-hosted runner execution is free under [GitHub's public-repository rules](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). No larger runner, artifact upload, budget or visibility change is introduced.
 
 The three local generated native cases used identical working source hashes and passed 27 independent own-resource absence observations. Normal restored two PostgreSQL archives and immudb, then started/stopped Server twice with runtime login and backend refusal checks. Admission loss and original expiry blocked subsequent audit/Server execution; expiry measured 108789ms without renewal. These facts do not establish complete runtime/command/resource inventory, original release continuity or full-system recovery. Original backups and original private PKI were not opened by these cases.
 
@@ -74,19 +73,32 @@ The required `native-publication-faults` job runs the actual public publication
 fault and retained owned-cleanup checks on a standard `ubuntu-24.04` runner
 with a 15-minute limit. It prepares its own pinned Python image and SDK/build
 prerequisites and does not rely on another job's cache. The aggregate requires
-this eighth execution job; the existing verification commands and deadlines
-remain required. Generated publication fault evidence does not establish
+this job with its existing verification commands and deadlines. Generated publication fault evidence does not establish
 original-service recovery, independent custody or Phase 7 completion.
 
 
 CI #448 completed the six preceding retained Server scenarios, then exhausted
-that job's unchanged15-minute budget during the retained-entry original-clock
+that job's unchanged 15-minute budget during the retained-entry original-clock
 expiry scenario. The cancelled scenario is not accepted as passing. Its exact
 command, including the absence of `-OriginalPurpose`, now runs once in the
 existing original-purpose job. That job also retains its three separate
 `-OriginalPurpose` profiles and all three external controller fault cases.
-Both native jobs keep15 minutes and the same independent pinned prerequisites;
-all eight execution jobs remain mandatory. The move preserves the distinct
-entry/policy coverage and108-second expiry test. Layout tests reject omission,
-duplication, the wrong job or a softened step; no runtime, timeout, coverage,
-budget or visibility gate is relaxed.
+Both native jobs keep 15 minutes and the same independent pinned prerequisites.
+The move preserves the distinct entry policy and 108-second expiry test.
+
+CI #472 exceeded the 35-minute Linux quality limit during Sonar processing.
+In CI #473 the Linux publisher passed in the retained Server job, but that
+job exceeded 15 minutes during captured service use. Its following
+controller-loss check was skipped. Neither run qualifies as a complete gate.
+
+CI #473 also reached the 20-minute Windows TLS limit while checking the
+generated archive pair. That check and its successors need a complete run.
+
+The Linux publisher is back in the quality job. Two independent jobs
+now share the work. `public-source-peer` runs the Linux source peer
+suite. `windows-portable-peer` runs its Windows counterpart plus four
+checks for retained runtime, guardian preparation, cleanup and SDK code.
+Each uses a standard hosted runner, a 12-minute limit and a pinned read-only
+checkout with credential persistence disabled. The other nine jobs keep
+their time limits. The aggregate counts all ten execution jobs. Layout
+tests reject omission, duplication, reassignment or soft failure.

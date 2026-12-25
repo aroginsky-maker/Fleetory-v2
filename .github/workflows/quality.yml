@@ -196,21 +196,9 @@ jobs:
         shell: pwsh
         run: python -B ./tests/Fleetory.Tools.Tests/public_cleanup_guard_tests.py
 
-      - name: Verify retained publication runtime contracts on Windows
-        shell: pwsh
-        run: python -B ./tests/Fleetory.Tools.Tests/retained_runtime_tests.py
-
-      - name: Verify retained guardian preparation contracts on Windows
-        shell: pwsh
-        run: python -B ./tests/Fleetory.Tools.Tests/retained_guard_preparation_tests.py
-
       - name: Verify retained public context transport contracts on Windows
         shell: pwsh
         run: python -B ./tests/Fleetory.Tools.Tests/retained_context_transport_tests.py
-
-      - name: Verify retained own cleanup contracts on Windows
-        shell: pwsh
-        run: python -B ./tests/Fleetory.Tools.Tests/retained_cleanup_guard_tests.py
 
       - name: Verify held publication continuation contracts on Windows
         shell: pwsh
@@ -323,9 +311,6 @@ jobs:
       - name: Verify live public build input capture on Windows
         shell: pwsh
         run: python -B ./tests/Fleetory.Tools.Tests/public_build_intake_tests.py
-      - name: Verify private public build source peer on Windows
-        shell: pwsh
-        run: python -B ./tests/Fleetory.Tools.Tests/public_build_source_peer_tests.py
       - name: Verify bounded public build source transport on Windows
         shell: pwsh
         run: ./tests/Fleetory.Tools.Tests/PublicBuildSourceTransport.Tests.ps1
@@ -352,10 +337,6 @@ jobs:
       - name: Verify original SDK readback peer on Windows
         shell: pwsh
         run: python -B ./tests/Fleetory.Tools.Tests/sdk_readback_peer_tests.py
-
-      - name: Verify immutable SDK publication code on Windows
-        shell: pwsh
-        run: python -B ./tests/Fleetory.Tools.Tests/sdk_publication_code_tests.py
 
       - name: Verify pinned SDK publication child on Windows
         shell: pwsh
@@ -843,6 +824,10 @@ jobs:
         shell: pwsh
         run: python3 -B ./tests/Fleetory.Tools.Tests/native_publication_tests.py
 
+      - name: Verify actual native public publisher
+        shell: pwsh
+        run: python3 -B ./tests/Fleetory.Tools.Tests/native_publication.py
+
       - name: Verify public cleanup protocol contracts
         shell: pwsh
         run: python3 -B ./tests/Fleetory.Tools.Tests/cleanup_protocol_tests.py
@@ -990,9 +975,6 @@ jobs:
       - name: Verify live public build input capture
         shell: pwsh
         run: python3 -B ./tests/Fleetory.Tools.Tests/public_build_intake_tests.py
-      - name: Verify private public build source peer
-        shell: pwsh
-        run: python3 -B ./tests/Fleetory.Tools.Tests/public_build_source_peer_tests.py
       - name: Verify bounded public build source transport
         shell: pwsh
         run: ./tests/Fleetory.Tools.Tests/PublicBuildSourceTransport.Tests.ps1
@@ -1378,10 +1360,6 @@ jobs:
           dotnet restore ./eng/ServerBackendProbe/ServerBackendProbe.csproj --disable-parallel
           if ($LASTEXITCODE -ne 0) { throw 'Retained Server backend probe restore failed.' }
 
-      - name: Verify actual native public publisher
-        shell: pwsh
-        run: python3 -B ./tests/Fleetory.Tools.Tests/native_publication.py
-
       - name: Verify frozen retained PostgreSQL audit and strict Server lifecycle
         shell: pwsh
         run: ./tests/Fleetory.Tools.Tests/NativeServerPair.Tests.ps1 -Profile v2-retained-server -Python (Get-Command python3).Source
@@ -1516,11 +1494,61 @@ jobs:
         shell: pwsh
         run: python3 -B ./tests/Fleetory.Tools.Tests/native_publication_faults.py --continuation-image --owned-cleanup
 
+  public-source-peer:
+    name: Linux public build source peer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node.js 24
+        with:
+          persist-credentials: false
+
+      - name: Verify private public build source peer
+        shell: pwsh
+        run: python3 -B ./tests/Fleetory.Tools.Tests/public_build_source_peer_tests.py
+
+  windows-portable-peer:
+    name: Windows public build and recovery peers
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node.js 24
+        with:
+          persist-credentials: false
+
+      - name: Verify retained publication runtime contracts on Windows
+        shell: pwsh
+        run: python -B ./tests/Fleetory.Tools.Tests/retained_runtime_tests.py
+
+      - name: Verify retained guardian preparation contracts on Windows
+        shell: pwsh
+        run: python -B ./tests/Fleetory.Tools.Tests/retained_guard_preparation_tests.py
+
+      - name: Verify retained own cleanup contracts on Windows
+        shell: pwsh
+        run: python -B ./tests/Fleetory.Tools.Tests/retained_cleanup_guard_tests.py
+
+      - name: Verify private public build source peer on Windows
+        shell: pwsh
+        run: python -B ./tests/Fleetory.Tools.Tests/public_build_source_peer_tests.py
+
+      - name: Verify immutable SDK publication code on Windows
+        shell: pwsh
+        run: python -B ./tests/Fleetory.Tools.Tests/sdk_publication_code_tests.py
+
   quality-gate:
     name: Strict build, tests, coverage and Sonar
     runs-on: ubuntu-24.04
     timeout-minutes: 2
-    needs: [quality, windows-tls-chain, windows-policy, native-data-recovery, native-provider-recovery, native-retained-recovery, native-original-recovery, native-publication-faults]
+    needs: [quality, windows-tls-chain, windows-policy, native-data-recovery, native-provider-recovery, native-retained-recovery, native-original-recovery, native-publication-faults, public-source-peer, windows-portable-peer]
     if: always()
     permissions:
       contents: read
@@ -1534,9 +1562,9 @@ jobs:
           Set-StrictMode -Version Latest
           if ([string]::IsNullOrWhiteSpace($env:FLEETORY_GATE_RESULTS) -or $env:FLEETORY_GATE_RESULTS.Length -gt 16384) { throw 'Missing or oversized job results.' }
           $results=$env:FLEETORY_GATE_RESULTS | ConvertFrom-Json -AsHashtable -Depth 4
-          $required=@('quality','windows-tls-chain','windows-policy','native-data-recovery','native-provider-recovery','native-retained-recovery','native-original-recovery','native-publication-faults')
+          $required=@('quality','windows-tls-chain','windows-policy','native-data-recovery','native-provider-recovery','native-retained-recovery','native-original-recovery','native-publication-faults','public-source-peer','windows-portable-peer')
           if ($results -isnot [hashtable] -or $results.Count -ne $required.Count) { throw 'Unexpected job result set.' }
           foreach ($name in $required) {
             if (-not $results.ContainsKey($name) -or $results[$name].result -cne 'success') { throw 'A required execution job did not succeed.' }
           }
-          Write-Output 'ALL JOBS GATE PASS:8/8 required execution jobs succeeded.'
+          Write-Output 'ALL JOBS GATE PASS:10/10 required execution jobs succeeded.'

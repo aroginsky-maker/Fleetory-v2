@@ -58,24 +58,6 @@ def controller_fault_step(case):
             f"          if ($LASTEXITCODE -ne 0) {{ throw 'Generated external controller {label} cleanup failed.' }}\n")
 
 
-RETAINED_PROBE = ('      - name: Prepare retained Server backend probe\n'
-                  '        shell: pwsh\n'
-                  '        run: |\n'
-                  '          dotnet restore ./eng/ServerBackendProbe/ServerBackendProbe.csproj --disable-parallel\n'
-                  "          if ($LASTEXITCODE -ne 0) { throw 'Retained Server backend probe restore failed.' }\n")
-LINUX_PUBLICATION_JOBS = {
-    'native_publication.py': 'native-retained-recovery',
-    'native_publication_faults.py': 'native-publication-faults',
-}
-LINUX_PUBLISHER = ('      - name: Verify actual native public publisher\n'
-                   '        shell: pwsh\n'
-                   '        run: python3 -B ./tests/Fleetory.Tools.Tests/native_publication.py\n')
-RETAINED_LIFECYCLE = ('      - name: Verify frozen retained PostgreSQL audit and strict Server lifecycle\n'
-                      '        shell: pwsh\n'
-                      '        run: ./tests/Fleetory.Tools.Tests/NativeServerPair.Tests.ps1 '
-                      '-Profile v2-retained-server -Python (Get-Command python3).Source\n')
-
-
 PAIR_ADMISSION = (
     '      - name: Verify coherent native Server pair restore and lifecycle\n'
     '        shell: pwsh\n'
@@ -111,15 +93,75 @@ def windows_step(item):
 
 
 
+RETAINED_PROBE = ('      - name: Prepare retained Server backend probe\n'
+                  '        shell: pwsh\n'
+                  '        run: |\n'
+                  '          dotnet restore ./eng/ServerBackendProbe/ServerBackendProbe.csproj --disable-parallel\n'
+                  "          if ($LASTEXITCODE -ne 0) { throw 'Retained Server backend probe restore failed.' }\n")
+RETAINED_LIFECYCLE = ('      - name: Verify frozen retained PostgreSQL audit and strict Server lifecycle\n'
+                      '        shell: pwsh\n'
+                      '        run: ./tests/Fleetory.Tools.Tests/NativeServerPair.Tests.ps1 '
+                      '-Profile v2-retained-server -Python (Get-Command python3).Source\n')
+
+SOURCE_PEER = ('private public build source peer', 'public_build_source_peer_tests.py')
+WINDOWS_PEERS = (
+    ('retained publication runtime contracts', 'retained_runtime_tests.py'),
+    ('retained guardian preparation contracts', 'retained_guard_preparation_tests.py'),
+    ('retained own cleanup contracts', 'retained_cleanup_guard_tests.py'),
+    SOURCE_PEER,
+    ('immutable SDK publication code', 'sdk_publication_code_tests.py'),
+)
+PEER_JOBS = {
+    'public-source-peer': ('Linux public build source peer', 'ubuntu-24.04', (SOURCE_PEER,)),
+    'windows-portable-peer': ('Windows public build and recovery peers', 'windows-latest', WINDOWS_PEERS),
+}
+
+
+def peer_job(name):
+    title, runner, tests = PEER_JOBS[name]
+    platform, executable = (' on Windows', 'python') if runner == 'windows-latest' else ('', 'python3')
+    header = (f'  {name}:\n'
+              f'    name: {title}\n'
+              f'    runs-on: {runner}\n'
+              '    timeout-minutes: 12\n'
+              '    permissions:\n'
+              '      contents: read\n\n'
+              '    steps:\n'
+              '      - name: Checkout repository\n'
+              '        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node.js 24\n'
+              '        with:\n'
+              '          persist-credentials: false\n\n')
+    return header + ''.join(
+        f'      - name: Verify {label}{platform}\n'
+        '        shell: pwsh\n'
+        f'        run: {executable} -B ./tests/Fleetory.Tools.Tests/{filename}\n\n'
+        for label, filename in tests)
+
+
+REQUIRED_JOBS = (
+    'quality', 'windows-tls-chain', 'windows-policy', 'native-data-recovery', 'native-provider-recovery',
+    'native-retained-recovery', 'native-original-recovery', 'native-publication-faults',
+    'public-source-peer', 'windows-portable-peer')
+TEST_LOCATIONS = {
+    'quality': {'native_publication_faults.py': 'native-publication-faults', SOURCE_PEER[1]: 'public-source-peer'},
+    'windows-tls-chain': {filename: 'windows-portable-peer' for _, filename in WINDOWS_PEERS},
+}
+
+
 def jobs(text):
     text = text.split('jobs:\n', 1)[1]
     matches = list(re.finditer(r'^  ([a-z][a-z-]+):\s*$', text, re.MULTILINE))
+    assert len(matches) == len({m[1] for m in matches})
     return {m[1]: text[m.start():matches[i + 1].start() if i + 1 < len(matches) else len(text)] for i, m in enumerate(matches)}
 
 
 def validate(text):
     blocks = jobs(text)
-    assert set(blocks) == {'windows-tls-chain', 'windows-policy', 'quality', 'native-data-recovery', 'native-provider-recovery', 'native-retained-recovery', 'native-original-recovery', 'native-publication-faults', 'quality-gate'}
+    assert set(blocks) == set(REQUIRED_JOBS) | {'quality-gate'}
+    for name in PEER_JOBS:
+        assert blocks[name] == peer_job(name)
+    for filename in ('native_publication.py', *(item[1] for item in WINDOWS_PEERS)):
+        assert text.count('./tests/Fleetory.Tools.Tests/' + filename) == 2
     policy = blocks['windows-policy']
     assert '    runs-on: windows-latest\n' in policy and '    timeout-minutes: 10\n' in policy
     assert '    permissions:\n      contents: read\n' in policy
@@ -183,9 +225,8 @@ def validate(text):
     assert publication.count(PUBLICATION_IMAGE_PREP)==1
     assert publication.index(PUBLICATION_IMAGE_PREP)<publication.index('      - name: Verify actual native publication faults\n')
     retained = blocks['native-retained-recovery']
-    assert text.count('./tests/Fleetory.Tools.Tests/native_publication.py') == 2
     assert retained.count(RETAINED_PROBE) == 1
-    assert retained.count(RETAINED_PROBE + '\n' + LINUX_PUBLISHER + '\n' + RETAINED_LIFECYCLE) == 1
+    assert retained.count(RETAINED_PROBE + '\n' + RETAINED_LIFECYCLE) == 1
     assert retained.index('dotnet build Fleetory.sln ') < retained.index(RETAINED_PROBE)
     provider = blocks['native-provider-recovery']
     assert provider.count(PAIR_ADMISSION) == 1
@@ -306,7 +347,7 @@ def validate(text):
             step = ('      - name: Verify ' + title + platform + '\n'
                 '        shell: pwsh\n'
                 '        run: ' + executable + ' -B ./tests/Fleetory.Tools.Tests/' + filename + suffix + '\n')
-            destination = LINUX_PUBLICATION_JOBS.get(filename, key) if key == 'quality' else key
+            destination = TEST_LOCATIONS[key].get(filename, key)
             block = blocks[destination]
             assert block.count(step) == 1
             start = block.index(step)
@@ -421,7 +462,9 @@ def validate(text):
         assert block[start:end if end>=0 else len(block)].strip()==step.strip()
     aggregate = blocks['quality-gate']
     assert '    name: Strict build, tests, coverage and Sonar\n' in aggregate
-    assert '    needs: [quality, windows-tls-chain, windows-policy, native-data-recovery, native-provider-recovery, native-retained-recovery, native-original-recovery, native-publication-faults]\n' in aggregate
+    assert aggregate.count('    needs: [' + ', '.join(REQUIRED_JOBS) + ']\n') == 1
+    assert aggregate.count("          $required=@('" + "','".join(REQUIRED_JOBS) + "')\n") == 1
+    assert aggregate.count("          Write-Output 'ALL JOBS GATE PASS:10/10 required execution jobs succeeded.'") == 1
     assert '    if: always()\n' in aggregate and 'continue-on-error:' not in aggregate
     assert '    name: Strict build, tests, coverage and Sonar execution\n' in blocks['quality']
     return True
@@ -706,17 +749,6 @@ class RecoveryCiLayoutTests(unittest.TestCase):
                 self.refused(self.text.replace(command, command + '\n          ' + command, 1))
                 self.refused(self.text.replace('run: ' + command, 'continue-on-error: true\n        run: ' + command, 1))
 
-    def test_linux_publisher_must_run_once_between_retained_probe_and_lifecycle(self):
-        publisher = LINUX_PUBLISHER + '\n'
-        self.refused(self.text.replace(publisher, publisher + publisher))
-        for first, second in ((RETAINED_PROBE, LINUX_PUBLISHER), (LINUX_PUBLISHER, RETAINED_LIFECYCLE)):
-            with self.subTest(first=first.splitlines()[0]):
-                self.refused(self.text.replace(first + '\n' + second, second + '\n' + first))
-        quality_step = '      - name: Verify public cleanup protocol contracts\n'
-        self.refused(self.text.replace(publisher, '').replace(quality_step, publisher + quality_step))
-        self.refused(self.text.replace(quality_step, publisher + quality_step))
-        self.refused(self.text.replace(quality_step, publisher.replace('python3 ', 'python ') + quality_step))
-
     def test_native_create_fault_gates_cannot_be_omitted_duplicated_or_softened(self):
         for command in ('python -B ./tests/Fleetory.Tools.Tests/native_create_faults_tests.py',
                 'python3 -B ./tests/Fleetory.Tools.Tests/native_create_faults_tests.py',
@@ -740,13 +772,56 @@ class RecoveryCiLayoutTests(unittest.TestCase):
         self.refused(self.text.replace(PAIR_ADMISSION, '').replace(
             '  native-provider-recovery:\n', PAIR_ADMISSION + '\n  native-provider-recovery:\n', 1))
 
+    def test_retained_probe_must_follow_build_and_immediately_precede_lifecycle(self):
+        probe = RETAINED_PROBE + '\n'
+        lifecycle = RETAINED_LIFECYCLE + '\n'
+        pair = probe + lifecycle
+        self.refused(self.text.replace(pair, lifecycle + probe))
+        self.refused(self.text.replace(pair, probe + pair))
+        job = '  native-retained-recovery:\n'
+        start, rest = self.text.split(job, 1)
+        marker = '      - name: Checkout repository\n'
+        moved = rest.replace(pair, '').replace(marker, pair + marker, 1)
+        self.refused(start + job + moved)
+
+    def test_portable_peer_jobs_are_isolated_and_mandatory(self):
+        for name in PEER_JOBS:
+            block = peer_job(name)
+            with self.subTest(job=name):
+                self.refused(self.text.replace(block, ''))
+                self.refused(self.text.replace(block, block * 2))
+                for before, after in (('persist-credentials: false', 'persist-credentials: true'),
+                                      ('timeout-minutes: 12', 'timeout-minutes: 13'),
+                                      ('contents: read', 'contents: write'),
+                                      (PEER_JOBS[name][1], 'self-hosted'),
+                                      ('actions/checkout@d23441a4', 'actions/checkout@00000000')):
+                    self.refused(self.text.replace(block, block.replace(before, after)))
+                for option in ('if: false', 'continue-on-error: true', 'needs: quality'):
+                    self.refused(self.text.replace(block, block.replace('    name:', '    ' + option + '\n    name:', 1)))
+                self.refused(self.text.replace(', ' + name, '', 1))
+                self.refused(self.text.replace(",'" + name + "'", '', 1))
+        self.refused(self.text.replace('10/10', '9/9'))
+
+    def test_portable_peers_cannot_be_relocated_or_duplicated(self):
+        for name in PEER_JOBS:
+            block = peer_job(name)
+            previous = 'windows-tls-chain' if name == 'windows-portable-peer' else 'quality'
+            marker = '  ' + previous + ':\n'
+            for step in block.split('      - name: Verify ')[1:]:
+                step = '      - name: Verify ' + step
+                with self.subTest(job=name, test=step.splitlines()[0]):
+                    self.refused(self.text.replace(marker, marker + step))
+                    self.refused(self.text.replace(step, '').replace(marker, marker + step))
+                    for option in ('if: false', 'continue-on-error: true'):
+                        self.refused(self.text.replace(step, step.replace('        run:', '        ' + option + '\n        run:')))
+
     def test_actual_aggregate_rejects_failed_cancelled_skipped_or_missing_jobs(self):
         block = jobs(self.text)['quality-gate']
         self.refused(self.text.replace('    if: always()\n', ''))
         script = '\n'.join(line[10:] for line in block.split('        run: |\n', 1)[1].splitlines())
         executable = shutil.which('pwsh')
         self.assertIsNotNone(executable)
-        names = ('quality', 'windows-tls-chain', 'windows-policy', 'native-data-recovery', 'native-provider-recovery', 'native-retained-recovery', 'native-original-recovery', 'native-publication-faults')
+        names = REQUIRED_JOBS
         success = {name: {'result': 'success', 'outputs': {}} for name in names}
         cases = [(success, True), ({}, False), ({**success, 'extra': {'result': 'success'}}, False)]
         for name in names:
