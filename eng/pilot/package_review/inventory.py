@@ -131,18 +131,14 @@ def _block_hash(data, budget):
 
 
 def _within_budget(started):
-    return 0 <= time.monotonic_ns() - started < _LIFETIME_NS
+    return type(started) is int and started >= 0 and 0 <= time.monotonic_ns() - started < _LIFETIME_NS
 
 
-def review(expected, readiness, window, archives, observations):
-    """Join synthetic observations by exact block hash. Never grant trust or emit partial results."""
+def _evaluate(expected, packages, archives, observations, started):
+    """Continue under the original timestamp after record and optional file checks."""
     output = {}
     stage = 'deadline'
     try:
-        started = time.monotonic_ns()
-        stage = 'records'
-        packages = _records(expected, readiness, window)
-        stage = 'deadline'
         _require(_within_budget(started))
         stage = 'archives'
         captured = _capture(packages, archives)
@@ -171,3 +167,15 @@ def review(expected, readiness, window, archives, observations):
                     revocationChecked=False, executionAuthorized=False)
     except Exception:
         return dict(error=stage, processed=len(output))
+
+
+def review(expected, readiness, window, archives, observations):
+    """Join synthetic observations by exact block hash. Never grant trust or emit partial results."""
+    stage = 'deadline'
+    try:
+        started = time.monotonic_ns()
+        stage = 'records'
+        packages = _records(expected, readiness, window)
+    except Exception:
+        return dict(error=stage, processed=0)
+    return _evaluate(expected, packages, archives, observations, started)

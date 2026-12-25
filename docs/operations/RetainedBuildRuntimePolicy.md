@@ -171,12 +171,56 @@ No address is fetched. The result contains only package names, archive and
 block hashes, public certificate fields and explicit scope flags. A refusal
 returns only its stage and the count already processed.
 
-The 300-second monotonic checks are cooperative. A real pass would still need
-a separately approved entry point with a hard deadline, isolated execution,
-held cache paths and a reviewed offline CMS decoder. Matching hashes bind the
-supplied observations to the model inputs but do not authenticate their content.
-The result grants no execution, publication or network authority. It provides
-no verification of signatures, timestamp provenance, trust chains or revocation.
+### Generated file ownership and process deadlines
+
+The portable file and process checks run from the repository root with
+`python -B ./tests/Fleetory.Tools.Tests/package_hold_tests.py` and
+`python -B ./tests/Fleetory.Tools.Tests/package_deadline_tests.py`. Both
+commands are mandatory on Linux and Windows.
+
+The fixture creator starts the monotonic clock before constructing the
+model. It exclusively creates a direct child of the process temp directory
+named `fleetory-package-model-` followed by a fresh UUID in lowercase hex.
+At creation it retains the root identity and the device and file IDs of
+the 35 open outputs. The consumer has no cleanup authority. It checks the
+readiness and window digests before taking any lease, then checks the
+exact names and case of every member of this closed fixture tree. Only
+the fixture tree is enumerated. Unknown entries, hard links, link or
+reparse redirection, changed identities and mismatched sizes are refused.
+
+`generated_hold.review_generated` keeps 71 directories and 35 read-only
+files open through review. A bounded read of the pinned size plus one is
+issued once per archive. Short or extra data fails. It compares path and
+descriptor identities and checks the content digests. The same monotonic
+origin applies to acquisition, inventory and release. A positive result
+is returned only after the final checks and closure. Windows can deny a
+replacement while the file is held. On POSIX a successful replacement by
+identical bytes with the original modification time must still fail review.
+These checks cannot rule out every transient change between observations.
+
+The test starts an isolated Python worker with `-I -B -S`. It regenerates
+the fixed archives and observations in memory. Only the creator identity
+map is passed over stdin, bounded to 64 KiB with its digest supplied
+separately. The path is derived from the generated nonce. The worker
+returns the digest of the complete result after release. The parent
+compares that digest with an independently assembled expectation.
+A stale clock, changed frame or changed window cannot yield this digest.
+
+The library enforces a cooperative 300-second ceiling. The process tests
+use shorter limits measured from the same start. Both the parent and
+the worker use at most 15 seconds. The failure cases shorten one side to
+six seconds and stall the worker while all 35 files are held. The other
+side observes the exit or terminates the child. The parent reaps the
+child, checks the file is movable again and removes its own verified
+temporary tree. The scenarios cover a surviving creator. Loss of that
+creator remains open.
+
+The generated worker is a test harness. A real pass requires a separately
+approved entry point, isolation, held cache paths, an independent hard
+deadline and a reviewed offline CMS decoder. Matching hashes do not
+authenticate the supplied certificate descriptions. This model grants no
+execution, publication or network authority and provides no verification
+of signatures, timestamp provenance, trust chains or revocation.
 
 ## Live public input capture
 

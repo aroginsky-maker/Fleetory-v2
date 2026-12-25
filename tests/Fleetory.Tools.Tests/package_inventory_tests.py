@@ -207,8 +207,10 @@ class PackageEnvelopeTests(unittest.TestCase):
         self.assertRefused(bytes(damaged))
 
 
-class InventoryTests(unittest.TestCase):
-    def setUp(self):
+class InventoryFixture:
+    """Reproducible across the parent and isolated review worker."""
+
+    def __init__(self):
         self.revision = "a" * 40
         self.tree = "b" * 40
         self.archives = {}
@@ -220,7 +222,7 @@ class InventoryTests(unittest.TestCase):
             name = f"{identity}.{version}.nupkg"
             path = f"{identity}/{version}/{name}"
             block = name.encode()
-            archive = _package((_NAME, block))
+            archive = _package((zipfile.ZipInfo(_NAME), block))
             self.archives[path] = archive
             packages[name] = {
                 "path": path, "bytes": len(archive), "sha256": self.sha(archive),
@@ -281,113 +283,118 @@ class InventoryTests(unittest.TestCase):
     def run_review(self):
         return inventory.review(*self.seal(), self.archives, json.dumps(self.observations).encode())
 
+
+class InventoryTests(unittest.TestCase):
+    def setUp(self):
+        self.model = InventoryFixture()
+
     def test_complete_inventory(self):
-        result = self.run_review()
-        self.assertEqual(set(result["packages"]), set(self.observations))
+        result = self.model.run_review()
+        self.assertEqual(set(result["packages"]), set(self.model.observations))
         self.assertIs(result["verifiedPackageSignatures"], False)
 
     def test_record_digest_drift(self):
-        pins, ready, window = self.seal()
-        observations = json.dumps(self.observations).encode()
+        pins, ready, window = self.model.seal()
+        observations = json.dumps(self.model.observations).encode()
         for records in ((ready + b" ", window), (ready, window + b" ")):
-            result = inventory.review(pins, *records, self.archives, observations)
+            result = inventory.review(pins, *records, self.model.archives, observations)
             self.assertEqual(result, {"error": "records", "processed": 0})
 
     def test_wrong_window_binding(self):
-        _, ready, _ = self.seal()
+        _, ready, _ = self.model.seal()
         self.assert_bad_record(ready, "0" * 64)
 
     def test_record_identity_and_authority(self):
         for record, field, value in (
-            (self.ready, "revision", "c" * 40),
-            (self.ready, "tree", "c" * 40),
-            (self.ready, "schema", "unexpected"),
-            (self.ready, "subsetOnly", False),
-            (self.ready, "executionAuthorized", True),
-            (self.ready, "verifiedPackageSignatures", True),
-            (self.ready, "phase7Complete", True),
-            (self.window, "revision", "c" * 40),
-            (self.window, "oldContextEligible", True),
-            (self.window, "crlFilesOpened", 1),
-            (self.window, "crlFilesOpened", False),
-            (self.ready, "sdk", "10.0.402"),
-            (self.window, "phase7Complete", True),
+            (self.model.ready, "revision", "c" * 40),
+            (self.model.ready, "tree", "c" * 40),
+            (self.model.ready, "schema", "unexpected"),
+            (self.model.ready, "subsetOnly", False),
+            (self.model.ready, "executionAuthorized", True),
+            (self.model.ready, "verifiedPackageSignatures", True),
+            (self.model.ready, "phase7Complete", True),
+            (self.model.window, "revision", "c" * 40),
+            (self.model.window, "oldContextEligible", True),
+            (self.model.window, "crlFilesOpened", 1),
+            (self.model.window, "crlFilesOpened", False),
+            (self.model.ready, "sdk", "10.0.402"),
+            (self.model.window, "phase7Complete", True),
         ):
             with self.subTest(field=field):
                 original = record[field]
                 record[field] = value
-                self.assertEqual(self.run_review(), {"error": "records", "processed": 0})
+                self.assertEqual(self.model.run_review(), {"error": "records", "processed": 0})
                 record[field] = original
 
     def test_duplicate_json_key(self):
-        _, ready, _ = self.seal()
+        _, ready, _ = self.model.seal()
         ready = b'{"subsetOnly": true,' + ready[1:]
-        self.assert_bad_record(ready, self.sha(ready))
+        self.assert_bad_record(ready, self.model.sha(ready))
 
     def assert_bad_record(self, ready, reference):
-        self.window["sourceReview"]["sha256"] = reference
-        window = json.dumps(self.window).encode()
-        pins = inventory.Pins(self.revision, self.tree, self.sha(ready), self.sha(window),
+        self.model.window["sourceReview"]["sha256"] = reference
+        window = json.dumps(self.model.window).encode()
+        pins = inventory.Pins(self.model.revision, self.model.tree, self.model.sha(ready), self.model.sha(window),
                               ("crl.example.org",))
-        result = inventory.review(pins, ready, window, self.archives, json.dumps(self.observations).encode())
+        result = inventory.review(pins, ready, window, self.model.archives, json.dumps(self.model.observations).encode())
         self.assertEqual(result, {"error": "records", "processed": 0})
 
     def test_wrong_package_count(self):
-        item = self.ready["packages"].pop(self.last)
-        del self.archives[item["path"]]
-        del self.observations[self.last]
-        self.refresh_inventory()
-        self.assertEqual(self.run_review(), {"error": "records", "processed": 0})
+        item = self.model.ready["packages"].pop(self.model.last)
+        del self.model.archives[item["path"]]
+        del self.model.observations[self.model.last]
+        self.model.refresh_inventory()
+        self.assertEqual(self.model.run_review(), {"error": "records", "processed": 0})
 
     def test_traversal_in_inventory(self):
-        item = self.ready["packages"][self.first]
+        item = self.model.ready["packages"][self.model.first]
         original = item["path"]
         item["path"] = "../" + original
-        self.archives[item["path"]] = self.archives.pop(original)
-        self.refresh_inventory()
-        self.assertEqual(self.run_review(), {"error": "records", "processed": 0})
+        self.model.archives[item["path"]] = self.model.archives.pop(original)
+        self.model.refresh_inventory()
+        self.assertEqual(self.model.run_review(), {"error": "records", "processed": 0})
 
     def test_archive_mismatch_before_processing(self):
-        path = self.ready["packages"][self.last]["path"]
-        original = self.archives[path]
+        path = self.model.ready["packages"][self.model.last]["path"]
+        original = self.model.archives[path]
         for data in (original + b"x", original[:-1] + b"x"):
-            self.archives[path] = data
-            self.assertEqual(self.run_review(), {"error": "archives", "processed": 0})
-        del self.archives[path]
-        self.assertEqual(self.run_review(), {"error": "archives", "processed": 0})
+            self.model.archives[path] = data
+            self.assertEqual(self.model.run_review(), {"error": "archives", "processed": 0})
+        del self.model.archives[path]
+        self.assertEqual(self.model.run_review(), {"error": "archives", "processed": 0})
 
     def test_invalid_last_envelope(self):
-        item = self.ready["packages"][self.last]
+        item = self.model.ready["packages"][self.model.last]
         archive = _package(("payload", b"x"))
-        self.archives[item["path"]] = archive
-        item.update(bytes=len(archive), sha256=self.sha(archive))
-        self.refresh_inventory()
-        self.assertEqual(self.run_review(), {"error": "envelope", "processed": 34})
+        self.model.archives[item["path"]] = archive
+        item.update(bytes=len(archive), sha256=self.model.sha(archive))
+        self.model.refresh_inventory()
+        self.assertEqual(self.model.run_review(), {"error": "envelope", "processed": 34})
 
     def test_wrong_block_binding(self):
-        self.observations[self.last]["blockSha256"] = self.observations[self.first]["blockSha256"]
-        self.assertEqual(self.run_review(), {"error": "metadata", "processed": 34})
+        self.model.observations[self.model.last]["blockSha256"] = self.model.observations[self.model.first]["blockSha256"]
+        self.assertEqual(self.model.run_review(), {"error": "metadata", "processed": 34})
 
     def test_output_is_limited_and_sorted_with_no_grant(self):
-        result = self.run_review()
-        self.assertEqual(list(result["packages"]), sorted(self.observations))
+        result = self.model.run_review()
+        self.assertEqual(list(result["packages"]), sorted(self.model.observations))
         for flag in ("verifiedPackageSignatures", "revocationChecked", "executionAuthorized"):
             self.assertIs(result[flag], False)
         self.assertIs(result["generatedOnly"], True)
-        row = result["packages"][self.first]
+        row = result["packages"][self.model.first]
         self.assertEqual(set(row), {"sha256", "blockSha256", "certificates"})
-        self.assertEqual(row["sha256"], self.ready["packages"][self.first]["sha256"])
-        self.assertEqual(row["blockSha256"], self.observations[self.first]["blockSha256"])
+        self.assertEqual(row["sha256"], self.model.ready["packages"][self.model.first]["sha256"])
+        self.assertEqual(row["blockSha256"], self.model.observations[self.model.first]["blockSha256"])
         repository, timestamp = row["certificates"]
-        self.assertEqual(repository, dict(self.certificate, repositoryCandidate=True))
+        self.assertEqual(repository, dict(self.model.certificate, repositoryCandidate=True))
         self.assertIs(timestamp["repositoryCandidate"], False)
 
     def test_fingerprint_match_is_limited_to_repository_candidates(self):
-        for item in self.observations.values():
+        for item in self.model.observations.values():
             repository, timestamp = item["certificates"]
             repository["sha256"] = "D" * 64
             timestamp["sha256"] = trust.FINGERPRINTS[1]
-        result = self.run_review()
+        result = self.model.run_review()
         for row in result["packages"].values():
             self.assertFalse(any(c["repositoryCandidate"] for c in row["certificates"]))
 
@@ -397,11 +404,11 @@ class InventoryTests(unittest.TestCase):
             ("role", "timestamp"), ("role", "trusted"), ("role", "issuer"),
             ("notBefore", "2025-02-29T00:00:00Z"), ("notAfter", "2025-01-01T00:00:00Z"),
             ("notAfter", "2024-01-01T00:00:00Z"), ("notAfter", "2026-01-01T00:00:00+00:00"),
-            ("crl", "https://crl.example.org/l.crl"), ("crl", self.certificate["crl"] * 2),
+            ("crl", "https://crl.example.org/l.crl"), ("crl", self.model.certificate["crl"] * 2),
             ("privateData", "never logged"),
         ):
-            with self.subTest(field=field), patch.dict(self.certificate, {field: value}):
-                self.assertEqual(self.run_review(), {"error": "metadata", "processed": 0})
+            with self.subTest(field=field), patch.dict(self.model.certificate, {field: value}):
+                self.assertEqual(self.model.run_review(), {"error": "metadata", "processed": 0})
 
     def test_crl_text_refusals(self):
         for url in (
@@ -413,39 +420,39 @@ class InventoryTests(unittest.TestCase):
             "https://crl.example.org/%2e%2e/x.crl", "https://crl.example.org/../x.crl",
             "https://crl.example.org/a\nb.crl", "https://crl.example.org/a\\b.crl",
         ):
-            with self.subTest(url=url), patch.dict(self.certificate, crl=[url]):
-                self.assertEqual(self.run_review(), {"error": "metadata", "processed": 0})
+            with self.subTest(url=url), patch.dict(self.model.certificate, crl=[url]):
+                self.assertEqual(self.model.run_review(), {"error": "metadata", "processed": 0})
 
     def test_missing_extra_and_duplicate_observations(self):
-        for key in (self.last, "unexpected"):
-            with patch.dict(self.observations):
-                if key == self.last:
-                    self.observations.pop(key)
+        for key in (self.model.last, "unexpected"):
+            with patch.dict(self.model.observations):
+                if key == self.model.last:
+                    self.model.observations.pop(key)
                 else:
-                    self.observations[key] = {}
-                self.assertEqual(self.run_review(), {"error": "metadata", "processed": 0})
-        duplicate = b'{"' + self.first.encode() + b'": {},' + json.dumps(self.observations).encode()[1:]
-        self.assertEqual(inventory.review(*self.seal(), self.archives, duplicate),
+                    self.model.observations[key] = {}
+                self.assertEqual(self.model.run_review(), {"error": "metadata", "processed": 0})
+        duplicate = b'{"' + self.model.first.encode() + b'": {},' + json.dumps(self.model.observations).encode()[1:]
+        self.assertEqual(inventory.review(*self.model.seal(), self.model.archives, duplicate),
                          {"error": "metadata", "processed": 0})
 
     def test_inconsistent_description_of_same_fingerprint(self):
-        self.observations[self.last]["certificates"][0]["crl"] = []
-        self.assertEqual(self.run_review(), {"error": "metadata", "processed": 34})
+        self.model.observations[self.model.last]["certificates"][0]["crl"] = []
+        self.assertEqual(self.model.run_review(), {"error": "metadata", "processed": 34})
 
     def test_replayed_block_in_distinct_archive(self):
-        item = self.ready["packages"][self.last]
-        archive = _package(("payload", b"other"), (_NAME, self.first.encode()))
-        self.archives[item["path"]] = archive
-        item.update(bytes=len(archive), sha256=self.sha(archive))
-        self.refresh_inventory()
-        self.observations[self.last] = self.observations[self.first]
-        self.assertEqual(self.run_review(), {"error": "metadata", "processed": 34})
+        item = self.model.ready["packages"][self.model.last]
+        archive = _package(("payload", b"other"), (_NAME, self.model.first.encode()))
+        self.model.archives[item["path"]] = archive
+        item.update(bytes=len(archive), sha256=self.model.sha(archive))
+        self.model.refresh_inventory()
+        self.model.observations[self.model.last] = self.model.observations[self.model.first]
+        self.assertEqual(self.model.run_review(), {"error": "metadata", "processed": 34})
 
     def test_deadline_expiry_and_clock_failure_leave_no_partial_results(self):
         for tick in (-1, 300_000_000_000, OSError("clock error")):
             with self.subTest(tick=tick), patch.object(inventory.time, "monotonic_ns",
                                                       side_effect=[0, 0, 0, 0, 0, tick]):
-                self.assertEqual(self.run_review(), {"error": "deadline", "processed": 1})
+                self.assertEqual(self.model.run_review(), {"error": "deadline", "processed": 1})
 
     def test_block_copy_is_cleared_even_on_failure(self):
         block = bytearray(b"generated copy")
