@@ -81,8 +81,11 @@ namespace Fleetory.Pilot {
                 Check();
             } catch {Dispose();throw;}
         }
-        public void Check() {
+        public void RequireOpen() {
             Require(!closed && owner==Environment.ProcessId && thread==Environment.CurrentManagedThreadId && file!=null);
+        }
+        public void Check() {
+            RequireOpen();
             Require((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0);
             if(OperatingSystem.IsLinux()) {
                 Require(linuxIdentity==LinuxIdentity(file.SafeFileHandle.DangerousGetHandle().ToInt32(),"",0x1000));

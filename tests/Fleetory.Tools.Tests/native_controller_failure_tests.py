@@ -1,4 +1,5 @@
 """An invalid controller request must close its pipe and await the actual child."""
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import native_controller_loss as fixture
+import private_runtime_fixture as runtime
 
 
 class ControllerFailureTests(unittest.TestCase):
@@ -26,6 +28,7 @@ class ControllerFailureTests(unittest.TestCase):
             'eng/pilot/historical/RetainedNativeClient.ps1',
             'tests/Fleetory.Tools.Tests/NativeRetainedServiceUseWorkflow.ps1',
             'tests/Fleetory.Tools.Tests/NativeServerPair.Tests.ps1',
+            'tests/Fleetory.Tools.Tests/private_runtime_fixture.py',
         }
         self.assertEqual(set(fixture.SOURCES), expected)
         self.assertEqual(len(fixture.SOURCES), len(expected))
@@ -107,18 +110,59 @@ class ControllerFailureTests(unittest.TestCase):
         valid=dict(schema='fleetory.native-docker-executable-binding.v1',
             path=str(Path.cwd()/'generated-public-client'),sha256='a'*64,bytes=4096,
             originAuthenticated=False,cleanupAuthorized=False,fullRuntimeInventoryVerified=False)
+        record = {key: valid[key] for key in ('path', 'bytes', 'sha256')}
         with patch.object(Path,'open') as opened, patch.object(fixture.subprocess,'run') as native:
-            fixture.require_executable_binding(valid,True)
-            fixture.require_executable_binding(None,False)
+            fixture.require_executable_binding(valid, True, record)
+            fixture.require_executable_binding(None, False, record)
             for key,value in [('schema','other'),('path','relative'),('sha256','a'*63),('bytes',True),
                     ('bytes',0),('bytes',67108865),('originAuthenticated',True),('cleanupAuthorized',0),
                     ('fullRuntimeInventoryVerified',True),('unlisted',False)]:
                 changed=copy.deepcopy(valid);changed[key]=value
                 with self.subTest(key=key,value=value),self.assertRaises(ValueError):
-                    fixture.require_executable_binding(changed,True)
-            with self.assertRaises(ValueError):fixture.require_executable_binding(valid,False)
-            with self.assertRaises(ValueError):fixture.require_executable_binding(None,True)
+                    fixture.require_executable_binding(changed, True, record)
+            with self.assertRaises(ValueError):fixture.require_executable_binding(valid, False, record)
+            with self.assertRaises(ValueError):fixture.require_executable_binding(None, True, record)
+            for change in (dict(path=str(Path.cwd()/'other')), dict(sha256='b'*64), dict(bytes=1)):
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'differs'):
+                    fixture.require_executable_binding(valid, True, record | change)
+            for bad in (None, {}, record | dict(bytes=True), record | dict(extra=False)):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    fixture.require_executable_binding(None, False, bad)
             opened.assert_not_called();native.assert_not_called()
+
+    def test_candidate_is_measured_once_without_launch_and_rejects_unsafe_sizes(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(subprocess, 'Popen') as launch:
+            candidate = Path(directory) / 'inert.exe'
+            data = b'generated-only'
+            candidate.write_bytes(data)
+            self.assertEqual(runtime.measure_docker_candidate(candidate), dict(path=str(candidate.resolve()),
+                sha256=hashlib.sha256(data).hexdigest(), bytes=len(data)))
+            with self.assertRaises(ValueError):
+                runtime.measure_docker_candidate(directory)
+            for size in (0, 67108865):
+                with candidate.open('wb') as stream:
+                    stream.truncate(size)
+                with self.subTest(size=size), self.assertRaises(ValueError):
+                    runtime.measure_docker_candidate(candidate)
+            launch.assert_not_called()
+
+    def test_candidate_drift_at_open_and_during_read_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            candidate = Path(directory) / 'inert'
+            candidate.write_bytes(b'first')
+            other = Path(directory) / 'other'
+            other.write_bytes(b'other')
+            with candidate.open('rb') as stream:
+                held = runtime.os.fstat(stream.fileno())
+            for sequence in ([other.stat()], [held, other.stat()]):
+                with self.subTest(length=len(sequence)), patch.object(runtime.os, 'fstat', side_effect=sequence):
+                    with self.assertRaisesRegex(ValueError, 'changed'):
+                        runtime.measure_docker_candidate(candidate)
+
+    def test_measurement_cli_rejects_caller_selected_executable(self):
+        result = subprocess.run([sys.executable, '-I', '-S', '-B', runtime.__file__,
+            '--docker-commitment', sys.executable], capture_output=True, timeout=10, check=False)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', b''))
 
     def test_sql_fault_cannot_enter_non_generated_or_unbound_profiles(self):
         powershell=shutil.which('pwsh')

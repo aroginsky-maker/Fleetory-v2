@@ -115,5 +115,6 @@ try{
     if(-not $resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::Ordinal) -or (Split-Path $resolved -Leaf) -cnotmatch '^fleetory-native-lease-[a-f0-9]{32}$'){throw 'Temporary lease namespace changed.'}
     [IO.Directory]::Delete($resolved,$true)
 }
+& (Join-Path $PSScriptRoot 'RetainedClientCommitment.Tests.ps1')
 Write-Output 'NATIVE EXECUTABLE LEASE PASS: actual held-file launch, original-process identity, copied process/relative/hash/exited/closed refusals and pathname replacement checks; no release provenance or resource authority.'
 $global:LASTEXITCODE=0

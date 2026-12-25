@@ -67,6 +67,12 @@ try{
     $schema=$offline.Stdout|ConvertFrom-Json -AsHashtable
     Assert-Pair ($schema.category -ceq 'restore-schema' -and $schema.databaseOpened -eq $false -and $schema.sql.Length -gt 0 -and $schema.sql.Length -le 131072) 'offline-schema-profile'
     $cliImage='codenotary/immuadmin:1.11.2@sha256:fd52f498485dcaf792677bf7d4b5b12c3bc77af80ab0718981aea9fd085ee8bd'
+    if($Profile.StartsWith('v2-retained',[StringComparison]::Ordinal)){
+        $stage='observed-client-commitment'
+        $record=Invoke-NativeBytes $Python @('-I','-S','-B',(Join-Path $PSScriptRoot 'private_runtime_fixture.py'),'--docker-commitment') -TimeoutSeconds 10 -OutputLimit 65536
+        Assert-Pair ($record.ExitCode -eq 0 -and [string]::IsNullOrEmpty($record.Stderr)) 'observed-client-commitment'
+        Initialize-RetainedDockerClient $state ($record.Stdout|ConvertFrom-Json -AsHashtable -NoEnumerate)
+    }
     $stage='build'
     foreach($image in @($cliImage,$script:nativeAuditSourceImage,$script:nativeSignerImage,$script:nativeJournalImage)){
         $r=Invoke-Docker @('image','inspect',$image) -AllowFailure
@@ -201,7 +207,7 @@ try{
     }catch{$failures+='image'}}
     if(-not $failures.Count){try{Remove-NativePublicPayload $repo $root}catch{$failures+='payload'}}
     if($null -ne $retainedExternalController){Close-RetainedControllerPipe $retainedExternalController}
-    if($state.ContainsKey('DockerExecutableLease')){$state.DockerExecutableLease.Dispose()}
+    Close-RetainedDockerClient $state
     $env:DOCKER_BUILDKIT=$oldBuildKit;if($state.ContainsKey('SigningPems')){$state.SigningPems.Clear()};$state.SigningPem=$state.Tls=$null;$state.GatewayTls.Clear();$state.Canaries.Clear();foreach($s in $state.Sides){$s.Secrets.Clear()};$pg=$audit=$pgCaptured=$auditCaptured=$capture=$captured=$packet=$null;$watch.Stop()
     if($failures.Count){throw 'Native pair owned cleanup unverified; resource ledger retained.'}
     @{schema='fleetory.native-pair-cleanup.v1';fixture=$fixture;cleanupVerified=$true;ids=@($state.Sides|ForEach-Object {$_.Id})+@($state.Audits|ForEach-Object {$_.Id});image=$state.Image;aliases=@($state.Audits|ForEach-Object {$_.Image});originalInputsRead=$false}|ConvertTo-Json -Compress

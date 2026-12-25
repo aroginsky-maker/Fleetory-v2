@@ -1,8 +1,11 @@
 """Prepare public test runtime copies without changing shared host permissions."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
+import stat
+import sys
 
 
 def windows_git_core(executable):
@@ -80,3 +83,36 @@ def private_dotnet(executable, root):
     if os.name!='posix':
         return Path(executable).resolve(strict=True)
     return _copy_dotnet(executable,root)
+
+
+def _file_identity(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def measure_docker_candidate(candidate):
+    """Measure a bounded local file without invoking it or consulting a Docker config."""
+    path = Path(candidate).resolve(strict=True)
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= 67108864:
+        raise ValueError('Docker fixture file outside bound.')
+    identity = _file_identity(before)
+    with path.open('rb') as stream:
+        held = os.fstat(stream.fileno())
+        # Windows supplies different mode and change-time metadata via path and handle.
+        if (not os.path.samestat(held, before) or not stat.S_ISREG(held.st_mode)
+                or held.st_size != before.st_size or held.st_mtime_ns != before.st_mtime_ns):
+            raise ValueError('Docker fixture changed on open.')
+        data = stream.read(before.st_size + 1)
+        if (len(data) != before.st_size or _file_identity(os.fstat(stream.fileno())) != _file_identity(held)
+                or _file_identity(path.stat()) != identity):
+            raise ValueError('Docker fixture changed during measurement.')
+    return dict(path=str(path), sha256=hashlib.sha256(data).hexdigest(), bytes=len(data))
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] != ['--docker-commitment']:
+        raise SystemExit(2)
+    selected = shutil.which('docker.exe') if os.name == 'nt' else '/usr/bin/docker'
+    if not selected or not Path(selected).is_absolute():
+        raise SystemExit(3)
+    print(json.dumps(measure_docker_candidate(selected), allow_nan=False))

@@ -19,7 +19,8 @@ from private_runtime_fixture import private_powershell
 
 REPO = Path(__file__).resolve().parents[2]
 SOURCES = ('eng/pilot/PilotNativeProcess.ps1', 'eng/pilot/PilotNativeExecutableLease.ps1',
-    'eng/pilot/historical/RetainedControllerPipe.ps1',
+           'eng/pilot/historical/RetainedControllerPipe.ps1',
+           'tests/Fleetory.Tools.Tests/private_runtime_fixture.py',
            'eng/pilot/historical/RetainedInFlightSql.ps1',
            'eng/pilot/historical/RetainedPostgresTarget.ps1',
            'eng/pilot/historical/RetainedDataStageHost.ps1',
@@ -29,22 +30,32 @@ SOURCES = ('eng/pilot/PilotNativeProcess.ps1', 'eng/pilot/PilotNativeExecutableL
            'eng/pilot/NativePairFailure.ps1')
 
 
-def require_executable_binding(value, active_sql):
-    """Validate a held-byte description only; never open its path or recover authority."""
+def require_client_record(value):
+    if (type(value) is not dict or set(value) != {'path', 'sha256', 'bytes'}
+            or type(value['path']) is not str or not 0 < len(value['path']) <= 32768
+            or not Path(value['path']).is_absolute() or '..' in Path(value['path']).parts
+            or any(c in value['path'] for c in ('\0', '\r', '\n'))
+            or type(value['sha256']) is not str or re.fullmatch('[a-f0-9]{64}', value['sha256']) is None
+            or type(value['bytes']) is not int or not 0 < value['bytes'] <= 67108864):
+        raise ValueError('Invalid generated Docker client record')
+
+
+def require_executable_binding(value, active_sql, expected):
+    """Compare descriptions only. A pre-work measurement never proves execution."""
+    require_client_record(expected)
     if not active_sql:
         if value is not None:
             raise ValueError('Pre-work fault unexpectedly described an executed client')
         return
-    keys={'schema','path','sha256','bytes','originAuthenticated','cleanupAuthorized','fullRuntimeInventoryVerified'}
-    if (type(value) is not dict or set(value)!=keys
-            or value['schema']!='fleetory.native-docker-executable-binding.v1'
-            or type(value['path']) is not str or not 0<len(value['path'])<=32768
-            or not Path(value['path']).is_absolute() or '..' in Path(value['path']).parts
-            or any(c in value['path'] for c in ('\0','\r','\n'))
-            or type(value['sha256']) is not str or re.fullmatch('[a-f0-9]{64}',value['sha256']) is None
-            or type(value['bytes']) is not int or not 0<value['bytes']<=67108864
-            or any(value[k] is not False for k in ('originAuthenticated','cleanupAuthorized','fullRuntimeInventoryVerified'))):
+    flags = ('originAuthenticated', 'cleanupAuthorized', 'fullRuntimeInventoryVerified')
+    if (type(value) is not dict or set(value) != {'schema', *expected, *flags}
+            or value['schema'] != 'fleetory.native-docker-executable-binding.v1'
+            or any(value[k] is not False for k in flags)):
         raise ValueError('Held executable byte description exceeded its scope')
+    observed = {key: value[key] for key in expected}
+    require_client_record(observed)
+    if observed != expected:
+        raise ValueError('Observed client differs from generated commitment')
 
 
 def remaining(deadline, cap):
@@ -268,7 +279,7 @@ def rehearse(runtime, case, record, deadline):
         if terminal.get(proof_schema) != proof:
             raise ValueError('Native owner proof changed at exit')
         cleanup = terminal['fleetory.native-pair-cleanup.v1']
-        require_executable_binding(proof['nativeDockerExecutable'], active_sql)
+        require_executable_binding(proof['nativeDockerExecutable'], active_sql, proof['generatedDockerCommitment'])
         native = proof['case']
         observation = native['externalControllerObservation']
         checks=dict(hostCleanup=proof['cleanupVerified'], externalLoss=proof['externalControllerLossVerified'],

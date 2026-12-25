@@ -227,8 +227,27 @@ remain outside this generated rehearsal.
 
 ### Observed Docker executable and environment binding
 
-The retained observed-client path now resolves one absolute Docker executable
-once in the live fixture owner and holds a `NativeExecutableLease`. Windows
+Before the first Docker command in a generated retained profile, a separate
+isolated Python process measures the locally selected CLI. Its only accepted
+argument is `--docker-commitment`. It returns the canonical path, SHA-256 and
+byte length of a regular file within the 64 MiB limit. It checks identity and
+size around the bounded read without executing the file.
+
+The owner resolves the client independently and compares its held bytes to
+that record. The record cannot select a command. A private registration binds
+the lease to the live state object and fixture UUID. A clone, drift, second
+registration, substituted lease or closed attempt cannot authorize dispatch.
+The slot stays unavailable during a call and a refusal cannot regenerate it.
+Cleanup disposes only the registered lease. The original deadlines still apply.
+
+The generated original-purpose inventory digest includes the client record
+and fixture UUID. Controller loss before observed work must have a commitment
+and a null execution description. Loss during SQL requires an exact match of
+the held description and the commitment. The validator never opens the path
+from a report. The portable commitment test uses inert files and a simulated
+launcher to check refusals and successful reuse without starting Docker.
+
+The owner holds a `NativeExecutableLease` across observed calls. Windows
 requires one `docker.exe` application, avoiding the separate Unix `docker` file
 shipped beside Docker Desktop. The lease holds the executable without write or
 delete sharing and holds its ancestor directories without delete sharing. Linux
@@ -271,7 +290,7 @@ failure diagnostic. The held public catalog has 446 files under the unchanged
 448-file and 8 MiB limits.
 
 This binds the tested Docker client to bytes selected by the trusted host. The
-initial local hash is not independent release/build provenance. The native result
+two local measurements do not establish independent release or build provenance. The native result
 retains a description from the held lease (canonical path, SHA-256 and length),
 with origin, cleanup authority and full inventory explicitly false. Unobserved
 preparation/cleanup launch paths, interpreters, SDK/managed/native dependencies,
