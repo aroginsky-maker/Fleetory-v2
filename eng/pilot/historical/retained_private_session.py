@@ -21,6 +21,8 @@ def serve(reader,send,source_check,factory,parent,nonce,plan_sha,header_sha,code
         check()
         send(C(dict(kind='payload',nonce=nonce,planSha256=plan_sha,payloadSha256=H(payload),
                     payloadBytes=len(payload),consumer=parent.snapshot()['identity'])))
+        # The envelope write can block. Recheck the live admission before releasing the body.
+        check()
         send(payload)
         if mode=='exit-after-release':os._exit(37)
         while True:
@@ -33,6 +35,7 @@ def serve(reader,send,source_check,factory,parent,nonce,plan_sha,header_sha,code
                 packet.keys(message,'kind nonce sequence payloadSha256');count+=1
                 packet.require(count<=256 and type(message['sequence']) is int and message['sequence']==count
                                and message['payloadSha256']==H(payload))
+                check()
                 send(C(dict(kind='live',nonce=nonce,sequence=count,payloadSha256=H(payload))))
             else:
                 packet.keys(message,'kind nonce resultSha256')
@@ -47,7 +50,11 @@ def serve(reader,send,source_check,factory,parent,nonce,plan_sha,header_sha,code
                     codePlanSha256=code_sha,codeFiles=code_files)))
         start=packet.strict_json(reader.next(check),512);packet.keys(start,'kind nonce')
         packet.require(start==dict(kind='capture',nonce=nonce))
-        current.capture();result=current.dispatch()
+        # A queued command may arrive after the last poll of the held sources.
+        check()
+        current.capture()
+        result=current.dispatch()
+        check()
         send(C(dict(kind='receipt',nonce=nonce,resultSha256=H(result),planSha256=plan_sha,statusChecks=count,
                     actualParentIdentityBound=True,nativeResultAuthenticated=False,executionAuthorized=False,
                     phase7Complete=False,codePlanSha256=code_sha,codeFiles=code_files)))

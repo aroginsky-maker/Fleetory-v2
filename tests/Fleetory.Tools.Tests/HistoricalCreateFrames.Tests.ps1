@@ -162,11 +162,12 @@ function Test-SyntheticTerminal([string]$Mode) {
     $terminal=@{stage='closed';id=$id;nonce=$request.nonce;pid=1234L;nativeReply=[Convert]::ToBase64String($bytes)}
     $cancel=[Threading.CancellationTokenSource]::new(3000)
     $stderr=[IO.MemoryStream]::new()
-    $process=[pscustomobject]@{Id=1234;ExitCode=0;StandardError=@{BaseStream=$stderr};Waits=0}
+    $process=[pscustomobject]@{Id=1234;ExitCode=0;StandardError=@{BaseStream=$stderr};Waits=0;Deadline=$cancel;Expire=($Mode -ceq 'expired')}
     $process | Add-Member -MemberType ScriptMethod -Name WaitForExitAsync -Value {
         param($cancelToken)
         $cancelToken.ThrowIfCancellationRequested()
         $this.Waits++
+        if($this.Expire){$this.Deadline.Cancel()}
         return [Threading.Tasks.Task]::CompletedTask
     }
     $peer=@{process=$process;output=[IO.MemoryStream]::new();input=[IO.MemoryStream]::new();cancel=$cancel;ack=$ack;closed=$false}
@@ -191,7 +192,10 @@ function Test-SyntheticTerminal([string]$Mode) {
             $result=Complete-HistoricalCreateWitness $peer $request
             if($Mode -cnotin @('lf','crlf','lost')){throw 'invalid success'}
         } catch {
-            if($Mode -cin @('lf','crlf','lost') -or $_.Exception.GetBaseException().Message -cne ('Audit data fixture refused: '+$reason)){throw}
+            $cause=$_.Exception.GetBaseException()
+            if($Mode -ceq 'expired'){
+                if(-not $cancel.IsCancellationRequested -or $cause -isnot [OperationCanceledException]){throw}
+            }elseif($Mode -cin @('lf','crlf','lost') -or $cause.Message -cne ('Audit data fixture refused: '+$reason)){throw}
         }
         if($null -eq $result){
             if($peer.closed){throw 'false closure'}
@@ -200,16 +204,22 @@ function Test-SyntheticTerminal([string]$Mode) {
         if($process.Waits -ne $waits){throw 'unexpected wait'}
         $stream=[IO.MemoryStream]::new($peer.input.ToArray(),$false)
         try{
-            $msg=Read-IndependentFrame $stream $cancel.Token 96
+            $msg=Read-IndependentFrame $stream ([Threading.CancellationToken]::None) 96
             if($msg -cne ('dispose:'+$request.nonce) -or $stream.Position -ne $stream.Length){throw 'wrong disposal request'}
         }finally{$stream.Dispose()}
         $before=$peer.input.ToArray().Length
+        $read=$peer.output.Position
+        $closed=$peer.closed
         $failed=$false
         try{$null=Complete-HistoricalCreateWitness $peer $request}catch{
-            if($_.Exception.GetBaseException() -isnot [ObjectDisposedException]){throw}
+            $cause=$_.Exception.GetBaseException()
+            if($Mode -ceq 'expired'){
+                if($cause -isnot [OperationCanceledException]){throw}
+            }elseif($cause -isnot [ObjectDisposedException]){throw}
             $failed=$true
         }
-        if(-not $failed -or $peer.input.ToArray().Length -ne $before -or $process.Waits -ne $waits){throw 'replay'}
+        if(-not $failed -or $peer.input.ToArray().Length -ne $before -or $process.Waits -ne $waits -or
+            $peer.output.Position -ne $read -or $peer.closed -ne $closed){throw 'replay'}
     }finally{
         $peer.input.Dispose()
         $peer.output.Dispose()
@@ -217,7 +227,7 @@ function Test-SyntheticTerminal([string]$Mode) {
         $cancel.Dispose()
     }
 }
-foreach($case in 'lf','crlf','lost','pid','nonce','stage','id','digest','prefix','stderr','exit','tail'){
+foreach($case in 'lf','crlf','lost','pid','nonce','stage','id','digest','prefix','stderr','exit','tail','expired'){
     Test-SyntheticTerminal $case
 }
-'WITNESS CLOSE PASS 3 exact replies, 9 refusals, 12 blocked replays'
+'WITNESS CLOSE PASS 3 exact replies, 10 refusals, 13 blocked replays'

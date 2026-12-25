@@ -74,11 +74,14 @@ release and disposal order. A truncated prefix encodes exactly 12 lower-case
 hexadecimal bytes. A closed reply must encode its exact 64-character ID and
 one LF or CRLF. The reader separately checks the original reply digest,
 the earlier prefix when present, successful exit, empty stderr and EOF.
+Both end-of-stream reads use the original witness deadline. Cancellation
+at process exit prevents a successful close even if the wait completed.
+The deadline is checked again before the caller accepts the result.
 
 The portable suite round-trips seven valid frames through the witness writer
 and bounded reader. It rejects 146 malformed or inconsistent frames with one
 fixed error category. A separate in-memory transport checks three successful
-closures, nine refusals, and rejection of all twelve repeated completions.
+closures, ten refusals, and rejection of all thirteen repeated completions.
 These fixtures simulate process exit and grant no permission to
 adopt a resource, retry a create or infer removal from a missing reply.
 

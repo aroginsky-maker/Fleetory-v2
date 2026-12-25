@@ -16,8 +16,9 @@ class SessionTests(unittest.TestCase):
     def setUp(self):
         self.model=models.OriginalFourTests('runTest');self.model.setUp();self.addCleanup(self.model.doCleanups)
         self.sent=[];self.result=b'generated native result';self.nonce=self.model.plan['nonce']
+        self.source_live=True
 
-    def run_session(self,steps,legacy=False):
+    def run_session(self,steps,legacy=False,after_envelope=None):
         owner=self
         class Reader:
             def next(self,check):
@@ -28,9 +29,16 @@ class SessionTests(unittest.TestCase):
         def factory(consumer):
             f=owner.model.fixture
             if legacy:return models.policy.legacy.use(f.operator,f.root,f.repo,f.raw,f.digest,f.metadata,consumer)
-            return models.policy.use(f.operator,f.repo,owner.model.expected,owner.model.parent,lambda:True,
+            return models.policy.use(f.operator,f.repo,owner.model.expected,owner.model.parent,lambda:owner.model.inventory['live'],
                 owner.model.raw,owner.model.pin,f.raw,f.digest,f.metadata,consumer)
-        return session.serve(Reader(),self.sent.append,lambda:None,factory,self.model.parent,self.nonce,
+        def send(raw):
+            self.sent.append(raw)
+            if len(self.sent)==2 and after_envelope is not None:
+                self.assertEqual('payload',session.packet.strict_json(raw,4096)['kind'])
+                after_envelope()
+        def source_check():
+            session.packet.require(self.source_live)
+        return session.serve(Reader(),send,source_check,factory,self.model.parent,self.nonce,
                              '1'*64,'2'*64,'3'*64,430,'normal')
 
     def steps(self):
@@ -58,6 +66,51 @@ class SessionTests(unittest.TestCase):
 
     def test_legacy_purpose_keeps_identical_exchange(self):
         self.run_session(self.steps(),legacy=True);self.assert_exchange()
+
+    def refuse_replay(self,expected,legacy):
+        self.assertEqual(expected,len(self.sent))
+        self.source_live=True
+        self.model.inventory['live']=True
+        with self.assertRaises((ValueError,OSError)):
+            self.run_session(self.steps(),legacy)
+        self.assertEqual(expected,len(self.sent))
+
+    def test_inventory_loss_after_envelope_withholds_body(self):
+        def revoke():
+            self.model.inventory['live']=False
+        with self.assertRaises(ValueError):
+            self.run_session(self.steps(),after_envelope=revoke)
+        self.refuse_replay(2,False)
+
+    def test_legacy_source_loss_after_envelope_withholds_body(self):
+        with self.assertRaises(ValueError):
+            self.run_session(self.steps(),legacy=True,after_envelope=self.lose_source)
+        self.refuse_replay(2,True)
+
+    def lose_source(self):
+        self.source_live=False
+
+    def lose_during_read(self,index,expected,legacy=False):
+        steps=self.steps()
+        original=steps[index]
+        def revoked():
+            self.lose_source()
+            return original() if callable(original) else original
+        steps[index]=revoked
+        with self.assertRaises(ValueError):
+            self.run_session(steps,legacy)
+        self.refuse_replay(expected,legacy)
+
+    def test_source_loss_while_waiting_for_capture_prevents_open(self):
+        with patch.object(models.policy.legacy.inputs,'capture',side_effect=AssertionError('Raw input reached')) as raw:
+            self.lose_during_read(0,1,legacy=True)
+            raw.assert_not_called()
+
+    def test_source_loss_while_waiting_for_status_withholds_live(self):
+        self.lose_during_read(1,3)
+
+    def test_source_loss_while_waiting_for_result_withholds_receipt(self):
+        self.lose_during_read(3,4,legacy=True)
 
     def test_foreign_nonce_refused_before_any_raw_capture(self):
         steps=self.steps();steps[0]=C(dict(kind='capture',nonce='00000000-0000-4000-8000-000000000099'))

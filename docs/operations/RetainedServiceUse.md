@@ -47,6 +47,16 @@ Work checks include the admission peer; cleanup continues to use the original
 custody objects even when admission is lost. Removal is not gated on a live
 work channel. Four generated source paths are replaced after private transfer.
 
+Both private-session admission paths recheck the held sources, parent and
+use record after a capture request and before each live reply and result
+receipt. The four packets share one serialized body. The peer checks again
+after writing its envelope and before sending that body. A refusal at this
+boundary can leave the receiver with an envelope only or a diagnostic
+frame. The receiver verifies the body length and SHA-256 before parsing.
+A failure consumes the attempt even if the source becomes available again.
+A late refusal cannot retract data already sent or undo completed work.
+These checks do not make a pipe write atomic with process liveness.
+
 This route uses explicitly generated CI/local-Sonar parser fixtures. Their PASS
 fields are not real run attestations or authenticated consent. It therefore
 keeps `gateOriginAuthenticated`, `nativeResultAuthenticated` and

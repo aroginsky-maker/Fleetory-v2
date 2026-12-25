@@ -22,6 +22,14 @@ function Write-HistoricalWitnessFrame($Output,$Token,$Value){
     Send-IndependentFrame $Output $bytes $Token
 }
 
+function Assert-HistoricalWitnessEnd([IO.Stream]$Stream,[Threading.CancellationToken]$Token,[string]$Reason){
+    $Token.ThrowIfCancellationRequested()
+    $last=[byte[]]::new(1)
+    $count=$Stream.ReadAsync($last,0,1,$Token).WaitAsync($Token).GetAwaiter().GetResult()
+    $Token.ThrowIfCancellationRequested()
+    Assert-ImmuData ($count -eq 0) $Reason
+}
+
 function Invoke-HistoricalCreateWitness([string]$RequestSha256){
     $deadline=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(42))
     $inputStream=[Console]::OpenStandardInput();$outputStream=[Console]::OpenStandardOutput()
@@ -60,9 +68,7 @@ function Invoke-HistoricalCreateWitness([string]$RequestSha256){
         Write-HistoricalWitnessFrame $outputStream $token @{stage='created';nonce=$request.nonce;pid=$PID;replySha256=$replyPin;prefix=$prefix}
         $dispose=Read-IndependentFrame $inputStream $token 96
         Assert-ImmuData ($dispose -ceq ('dispose:'+$request.nonce)) 'create-witness-dispose'
-        $last=[byte[]]::new(1)
-        $count=$inputStream.ReadAsync($last,0,1,$token).WaitAsync($token).GetAwaiter().GetResult()
-        Assert-ImmuData ($count -eq 0) 'create-witness-trailing'
+        Assert-HistoricalWitnessEnd $inputStream $token 'create-witness-trailing'
     }finally{
         try{
             if($null -ne $owned -and $null -ne $owned.Id){
@@ -139,13 +145,15 @@ function Complete-HistoricalCreateWitness($Peer,$Request){
     $Peer.input.Dispose()
     $closed=ConvertFrom-HistoricalCreateFrame (Read-IndependentFrame $Peer.output $token 512) 'closed' $Peer.process.Id
     $null=$Peer.process.WaitForExitAsync($token).GetAwaiter().GetResult()
-    Assert-ImmuData ($Peer.process.ExitCode -eq 0 -and $Peer.output.ReadByte() -eq -1 -and
-        $Peer.process.StandardError.BaseStream.ReadByte() -eq -1 -and $closed.nonce -ceq $Request.nonce) 'create-witness-close'
+    Assert-ImmuData ($Peer.process.ExitCode -eq 0 -and $closed.nonce -ceq $Request.nonce) 'create-witness-close'
+    Assert-HistoricalWitnessEnd $Peer.output $token 'create-witness-close'
+    Assert-HistoricalWitnessEnd $Peer.process.StandardError.BaseStream $token 'create-witness-close'
     $native=[Convert]::FromBase64String($closed.nativeReply)
     Assert-ImmuData ((Get-ImmuDataHash $native) -ceq $Peer.ack.replySha256) 'create-witness-complete-reply'
     if($Request.fault -ceq 'truncated'){
         Assert-ImmuData ($Peer.ack.prefix -ceq [Convert]::ToBase64String([byte[]]$native[0..11])) 'create-witness-truncated-reply'
     }
+    $token.ThrowIfCancellationRequested()
     $Peer.closed=$true
     return @{id=$closed.id;native=$native}
 }
