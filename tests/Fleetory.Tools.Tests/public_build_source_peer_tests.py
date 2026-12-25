@@ -134,7 +134,7 @@ class PeerTests(unittest.TestCase):
 
     def drive_delivery(self, payload, expected, cases, label):
         payload['nonces'] = {case: uuid.uuid4().hex for case in cases}
-        if label in ('target commands', 'target schema', 'target schema-cleanup'):
+        if label in ('target commands', 'target schema', 'target schema-cleanup', 'target postgres'):
             self.command_fixture(payload)
         roots = {}
         for case, nonce in payload['nonces'].items():
@@ -143,7 +143,11 @@ class PeerTests(unittest.TestCase):
             (root/'controls').mkdir()
             (root/'repository/artifacts').mkdir(parents=True)
             roots[case] = root, root.stat()
-        if 'target' in payload:
+        if label == 'target postgres':
+            self.assertEqual(('postgres-sql-mismatch',), cases)
+            self.powershell(b'PASS 1 pinned SDK target postgres transactions',
+                            pinned=True, driver='PinnedSourceSdk.Tests.ps1', delivery=payload)
+        elif 'target' in payload:
             # Keep the 45-second subprocess limit. Both children receive a
             # separately pinned plan for the same eight distinct namespaces.
             self.assertEqual((8, 8), (len(cases), len(roots)))
@@ -195,7 +199,7 @@ class PeerTests(unittest.TestCase):
         payload['creates'] = {case: guardian._copy_arguments(dict(nonce=str(uuid.UUID(hex=nonce)), imageId=image))
                               for case, nonce in payload['nonces'].items()}
 
-        if payload['target']['group'] in ('schema', 'schema-cleanup'):
+        if payload['target']['group'] in ('schema', 'schema-cleanup', 'postgres'):
             self.schema_fixture(payload, image)
 
     def schema_fixture(self, payload, image):
@@ -285,6 +289,9 @@ class PeerTests(unittest.TestCase):
     def test_target_schema_cleanup(self):
         self.target_group('schema-cleanup', ('schema-skip', 'schema-throw', 'schema-two', 'schema-disposed',
                                             'schema-reused-copy', 'schema-diagnostic', 'schema-start-loss', 'schema-absence'))
+
+    def test_target_generated_postgres(self):
+        self.target_group('postgres', ('postgres-sql-mismatch',))
 
     def test_target_command_binding(self):
         self.target_group('commands', ('commands-ok', 'base-error', 'base-duplicate', 'base-reused',

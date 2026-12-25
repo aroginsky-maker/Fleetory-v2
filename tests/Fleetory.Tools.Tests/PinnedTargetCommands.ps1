@@ -12,6 +12,9 @@ function Get-CommandCases($Prefix){
         $state=$create+',schema-state'
         $start=$state+',schema-start'
         $cleanup=',schema-rm,schema-gone'
+        if($script:trialPayload.target.group -ceq 'postgres'){
+            return [ordered]@{'postgres-sql-mismatch'=($start+$cleanup+$end)}
+        }
         $consumed=$start+$cleanup+',consumer'+$end
         if($script:trialPayload.target.group -ceq 'schema-cleanup'){
             return [ordered]@{
@@ -54,6 +57,7 @@ function Initialize-CommandClient($Model,$Dispatch){
     $Model.Expected=$data.commands.Clone()
     $Model.Expected['copy-create']=$data.creates[$Model.Fault]
     $Model.CommandLease=$null
+    $Model.UnexpectedCommands=0
     if($data.Contains('schema')){
         $Model.Expected['schema-create']=$data.commands['schema-create'].Clone()
     }
@@ -128,6 +132,17 @@ function Invoke-NativeBytes($Executable,[string[]]$Arguments,[byte[]]$InputBytes
     Assert-Model ($ClassicDockerEnvironment -and [object]::ReferenceEquals($m.CommandLease,$ExecutableLease) -and
         ($Arguments[0..3] -join "`0") -ceq (@('--config',$m.Config,'--host',$endpoint) -join "`0")) 'client identity'
     $argv=$Arguments[4..($Arguments.Length-1)]
+    if($m.Fault -ceq 'postgres-sql-mismatch' -and $m.Trace.Contains('schema-gone')){
+        # A failed pin may issue only the two target image cleanup commands.
+        $allowed=if($m.Trace[-1] -ceq 'schema-gone'){$m.Expected['probe-rm']}
+            elseif($m.Trace[-1] -ceq 'probe-rm'){$m.Expected['probe-gone']}
+            elseif($m.Trace[-1] -ceq 'closed'){@('image','rm','--no-prune',$m.Image)}
+            elseif($m.Trace[-1] -ceq 'image-rm'){@('image','inspect',$m.Image)}
+        if($null -eq $allowed -or ($argv -join "`0") -cne ($allowed -join "`0")){
+            $m.UnexpectedCommands++
+            throw 'Unexpected command after schema removal.'
+        }
+    }
     if($TimeoutSeconds -eq 120){
         if($argv[0] -ceq 'create'){
             $m.Trace.Add('bind')
@@ -143,6 +158,7 @@ function Invoke-NativeBytes($Executable,[string[]]$Arguments,[byte[]]$InputBytes
         $matched=@(foreach($key in $m.Expected.Keys){
             if([string]::Equals(($argv -join "`0"),($m.Expected[$key] -join "`0"),[StringComparison]::Ordinal)){$key}
         })
+        if($matched.Count -ne 1){$m.UnexpectedCommands++}
         Assert-Model ($matched.Count -eq 1 -and $TimeoutSeconds -eq 15) 'unexpected target command or deadline'
         $step=$matched[0]
         $m.Expected.Remove($step)
@@ -196,6 +212,17 @@ function Invoke-TargetCommands($Publication){
         if($m.Fault -cin @('commands-ack','schema-ack')){return 1}
         return $true
     }
+    if($m.Fault -ceq 'postgres-sql-mismatch'){
+        try{
+            & $m.Native.UseGeneratedPostgres $Publication $profile
+        }finally{
+            Assert-PinnedRefusal {& $m.Native.UseGeneratedPostgres $Publication $profile} 'Target worker unavailable.'
+            foreach($other in @($m.Native.UseTarget,$m.Native.UseSchema)){
+                Assert-PinnedRefusal {& $other $Publication $profile $consume} 'Target worker unavailable.'
+            }
+        }
+        throw 'Generated PostgreSQL accepted unpinned SQL.'
+    }
     try{
         $result=& $worker $Publication $profile $consume
         Assert-Model ($result -is [bool] -and $result) 'target transaction result'
@@ -220,6 +247,10 @@ function Assert-CommandOutcome($Model,$Reason){
         Assert-Model ($Model.Sql.Length -eq 9 -and -not ($Model.Sql -ne 0)) 'schema SQL retained'
     }
     $expected=switch -CaseSensitive ($Model.Fault){
+        'postgres-sql-mismatch' {
+            Assert-Model ($Model.Expected.Count -eq 0 -and $Model.UnexpectedCommands -eq 0) 'unexpected PostgreSQL dispatch or incomplete cleanup'
+            'Generated PostgreSQL SQL pin refused.'
+        }
         'schema-ok' {
             Assert-Model ($Model.Expected.Count -eq 0) 'skipped schema command'
             ''

@@ -427,3 +427,40 @@ with modeled native replies. They cover loss at create, short and reused
 IDs, diagnostics, profile drift, duplicate SQL, refusal or failure of the
 consumer, loss during start and a mismatched absence reply. Live Docker observations, independent cleanup after
 creator loss and unknown creation outcomes remain open.
+
+### Generated PostgreSQL initialization
+
+`UseGeneratedPostgres(publication, profile)` is a third, mutually exclusive
+entry on the held client. The same target attempt covers publication,
+stopped-copy readback, schema extraction, and a disposable database.
+`UseSchema` still grants only a single borrow of the SQL buffer. It cannot
+select this path by returning a different receipt. The database path takes
+no user SQL, executable, callback, connection parameters or credentials.
+
+The transaction checks the original schema claim, source, client, running
+clock and the exact Linux `restore-schema` bytes before any database call.
+This revision pins the SHA-256 digest
+`07731dd6edf9caa00e5621ea372a37dfca3148aefd0f1e31a3c055f7bfcab79d`.
+Do not normalize line endings. A migration change requires a fresh review
+of the generated Linux output and table inventory.
+
+The worker resolves a cached PostgreSQL 18.6 image by digest. It creates a
+fresh, read-only, network-free container with three private tmpfs mounts.
+The returned ID must be distinct from the SDK, copy and schema IDs. The
+worker checks the stopped profile, the exact start acknowledgement and
+the running profile before initialization and each database operation.
+Host authentication is rejected. Local bootstrap uses peer authentication.
+A single `psql` session switches to the non-login database owner
+`fleetory_migrator` and reads the original bytes from stdin. The worker
+checks the digest again before and after the call and clears that buffer
+even on failure. A separate query checks the exact set of 18 application
+tables, rejecting duplicate, incomplete or unexpected rows.
+
+Only confirmed container removal, image closure and successful return to
+the live publisher acknowledge delivery. The original 75-second target
+deadline includes initialization. Each operation retains the 15-second
+limit. A lost create reply grants no cleanup authority. The isolated tests
+exercise generated replies, including a real peer exchange that refuses
+unexpected SQL before reaching the database. They do not establish
+live SDK publication, original-data recovery, controller-independent
+cleanup after creator death, service integration, or production readiness.

@@ -1,13 +1,15 @@
 #requires -Version 7.3
 . (Join-Path $PSScriptRoot 'PublicBuildTargetPolicy.ps1')
 
-# Internal worker of the held client. Both entry points share a single attempt.
+# Internal worker of the held client. All three entry points share a single attempt.
 function Invoke-PublicBuildTargetTransaction($Owner,[Fleetory.Pilot.PublicSdkPublicationPipe]$Publication,
-    [byte[]]$Profile,[scriptblock]$UseImage,[scriptblock]$Policy,[string[]]$Bases,$BaseCommands,[scriptblock]$SchemaCore){
+    [byte[]]$Profile,[scriptblock]$UseImage,[scriptblock]$Policy,[string[]]$Bases,$BaseCommands,[scriptblock]$SchemaCore,
+    [scriptblock]$PostgresCore=$null){
     $client=$Owner.Dispatch
     $source=$Owner.Image
     $window=@{Age=[Diagnostics.Stopwatch]::StartNew();Lost=$false}
-    if($null -eq $UseImage -or $Bases.Count -ne 3 -or $BaseCommands.Count -ne 3){throw 'Target worker inputs refused.'}
+    if(($null -eq $UseImage) -eq ($null -eq $PostgresCore) -or ($null -ne $PostgresCore -and $null -eq $SchemaCore) -or
+        $Bases.Count -ne 3 -or $BaseCommands.Count -ne 3){throw 'Target worker inputs refused.'}
     # Do not interrupt an outstanding create on controller loss. Keep its complete
     # reply for cleanup and remember even a transient failure for the next gate.
     $observe={
@@ -106,7 +108,23 @@ function Invoke-PublicBuildTargetTransaction($Owner,[Fleetory.Pilot.PublicSdkPub
                 if($lease -isnot [Fleetory.Pilot.PublicOwnedSchemaLease]){throw 'Target schema lease refused.'}
                 Assert-TargetOwner
                 $Publication.RequireVerifiedTarget($target,$client)
-                $ack=@(& $UseImage $target $client $receipt $lease)
+                if($null -eq $PostgresCore){
+                    $ack=@(& $UseImage $target $client $receipt $lease)
+                }else{
+                    # Generated only. The caller cannot provide SQL, a database,
+                    # a command or a replacement client through this entry.
+                    if($target.Stores.Count -ne 1){throw 'Generated schema identity unavailable.'}
+                    $reserved=@($Owner.Sdk.Id,$copy,$target.Stores[0].Id)
+                    $runPostgres={param([string[]]$Arguments,[byte[]]$InputBytes,[bool]$Cleanup)
+                        $reply=Send-Target $Arguments $InputBytes -Limit 262144 -Cleanup:$Cleanup
+                        if($Arguments[0] -ceq 'image' -and $baseIds.Contains($utf8.GetString($reply.Item2).TrimEnd("`r","`n"))){
+                            throw 'Generated PostgreSQL base identity reused.'
+                        }
+                        return $reply
+                    }
+                    $pin='07731dd6edf9caa00e5621ea372a37dfca3148aefd0f1e31a3c055f7bfcab79d'
+                    $ack=@(& $PostgresCore $target $client $alive $window.Age $runPostgres $lease $reserved $pin)
+                }
                 $lease.RequireTransferred($target,$client)
             }
             Assert-TargetOwner

@@ -42,6 +42,8 @@ def owned_schema_steps(platform, executable):
             ('owned schema early refusals', 'OwnedSchemaRefusals.Tests.ps1', ''),
             ('original one-use SQL lease', 'OwnedSchemaSqlLease.Tests.ps1', ''),
             ('generated archive pair', 'OwnedGeneratedPair.Tests.ps1', ''),
+            ('generated PostgreSQL inspection', 'GeneratedPostgresInspection.Tests.ps1', ''),
+            ('one-use generated PostgreSQL initialization', 'OwnedGeneratedPostgres.Tests.ps1', ''),
             ('owned schema native reply contracts', 'OwnedSchemaNativeReplies.Tests.ps1', python_arg)):
         command = './tests/Fleetory.Tools.Tests/' + filename + argument
         yield command, f'      - name: Verify {title}{platform}\n        shell: pwsh\n        run: {command}\n'

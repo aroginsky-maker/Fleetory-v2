@@ -44,19 +44,18 @@ namespace Fleetory.Pilot {
                 fields.Current.Value.ValueKind==kind && !fields.MoveNext();
         }
 
-        private static bool Matches(JsonElement container, string id, string image) {
+        private static bool MatchesCommon(JsonElement container, string id, string image, bool running, long memory, long pids) {
             var config=container.GetProperty("Config");
             var state=container.GetProperty("State");
             var host=container.GetProperty("HostConfig");
             var network=container.GetProperty("NetworkSettings");
             var networks=network.GetProperty("Networks");
-            var tmpfs=host.GetProperty("Tmpfs");
+            long pid=state.GetProperty("Pid").GetInt64();
             return container.GetProperty("Id").GetString()==id && container.GetProperty("Image").GetString()==image &&
-                config.GetProperty("Image").GetString()==image && config.GetProperty("User").GetString()=="3322:3322" &&
-                ExactArray(config.GetProperty("Entrypoint"),"dotnet") &&
-                ExactArray(config.GetProperty("Cmd"),"/tool/ServerBackendProbe.dll","restore-schema") &&
-                state.GetProperty("Status").GetString()=="created" && !state.GetProperty("Running").GetBoolean() &&
-                state.GetProperty("Pid").GetInt64()==0 && container.GetProperty("Mounts").GetArrayLength()==0 &&
+                config.GetProperty("Image").GetString()==image &&
+                state.GetProperty("Status").GetString()==(running?"running":"created") &&
+                state.GetProperty("Running").GetBoolean()==running && (running?pid>0:pid==0) &&
+                container.GetProperty("Mounts").GetArrayLength()==0 &&
                 host.GetProperty("NetworkMode").GetString()=="none" && host.GetProperty("ReadonlyRootfs").GetBoolean() &&
                 !host.GetProperty("Privileged").GetBoolean() && !host.GetProperty("AutoRemove").GetBoolean() &&
                 !host.GetProperty("PublishAllPorts").GetBoolean() &&
@@ -64,40 +63,79 @@ namespace Fleetory.Pilot {
                 Empty(network.GetProperty("Ports"),JsonValueKind.Object) &&
                 networks.ValueKind==JsonValueKind.Object &&
                 (Empty(networks,JsonValueKind.Object) || Only(networks,"none",JsonValueKind.Object)) &&
-                host.GetProperty("Memory").GetInt64()==268435456 && host.GetProperty("NanoCpus").GetInt64()==1000000000 &&
-                host.GetProperty("PidsLimit").GetInt64()==64 && ExactArray(host.GetProperty("CapDrop"),"ALL") &&
+                host.GetProperty("Memory").GetInt64()==memory && host.GetProperty("NanoCpus").GetInt64()==1000000000 &&
+                host.GetProperty("PidsLimit").GetInt64()==pids && ExactArray(host.GetProperty("CapDrop"),"ALL") &&
                 Empty(host.GetProperty("CapAdd"),JsonValueKind.Array) &&
                 host.GetProperty("PidMode").GetString()=="" && host.GetProperty("IpcMode").GetString()=="private" &&
                 host.GetProperty("UTSMode").GetString()=="" && Empty(host.GetProperty("Binds"),JsonValueKind.Array) &&
                 Empty(host.GetProperty("Devices"),JsonValueKind.Array) && Empty(host.GetProperty("DeviceRequests"),JsonValueKind.Array) &&
                 Empty(host.GetProperty("Links"),JsonValueKind.Array) && Empty(host.GetProperty("VolumesFrom"),JsonValueKind.Array) &&
                 ExactArray(host.GetProperty("SecurityOpt"),"no-new-privileges:true") &&
-                host.GetProperty("RestartPolicy").GetProperty("Name").GetString()=="no" &&
+                host.GetProperty("RestartPolicy").GetProperty("Name").GetString()=="no";
+        }
+
+        private static bool MatchesSchema(JsonElement container, string id, string image) {
+            var config=container.GetProperty("Config");
+            var tmpfs=container.GetProperty("HostConfig").GetProperty("Tmpfs");
+            return MatchesCommon(container,id,image,false,268435456,64) &&
+                config.GetProperty("User").GetString()=="3322:3322" &&
+                ExactArray(config.GetProperty("Entrypoint"),"dotnet") &&
+                ExactArray(config.GetProperty("Cmd"),"/tool/ServerBackendProbe.dll","restore-schema") &&
                 Only(tmpfs,"/tmp",JsonValueKind.String) &&
                 tmpfs.GetProperty("/tmp").GetString()=="rw,noexec,nosuid,nodev,size=67108864,uid=3322,gid=3322,mode=0700";
         }
 
-        public static void Validate(byte[] raw, string id, string image) {
-            if(raw==null || raw.Length==0 || raw.Length>262144) throw new InvalidOperationException(Invalid);
+        private static bool MatchesPostgres(JsonElement container, string id, string image, bool running) {
+            var config=container.GetProperty("Config");
+            return MatchesCommon(container,id,image,running,402653184,128) &&
+                config.GetProperty("User").GetString()=="999:999" &&
+                ExactArray(config.GetProperty("Entrypoint"),"/bin/sh") &&
+                ExactArray(config.GetProperty("Cmd"),"-c","exec /bin/sleep 3300");
+        }
+
+        private static bool MatchesPostgresTmpfs(JsonElement container) {
+            var tmpfs=container.GetProperty("HostConfig").GetProperty("Tmpfs");
+            return tmpfs.ValueKind==JsonValueKind.Object &&
+                tmpfs.GetProperty("/var/lib/postgresql").GetString()=="rw,noexec,nosuid,nodev,size=256m,uid=999,gid=999,mode=0700" &&
+                tmpfs.GetProperty("/var/run/postgresql").GetString()=="rw,noexec,nosuid,nodev,size=16m,uid=999,gid=999,mode=0700" &&
+                tmpfs.GetProperty("/tmp").GetString()=="rw,noexec,nosuid,nodev,size=32m,uid=999,gid=999,mode=0700" &&
+                System.Linq.Enumerable.Count(tmpfs.EnumerateObject())==3;
+        }
+
+        public static void Validate(byte[] raw, string id, string image) =>
+            Inspect(raw,id,image,false,false);
+
+        public static void ValidatePostgres(byte[] raw, string id, string image, bool running) =>
+            Inspect(raw,id,image,true,running);
+
+        private static void Inspect(byte[] raw, string id, string image, bool postgres, bool running) {
+            string invalid=postgres?"Generated PostgreSQL inspection refused.":Invalid;
+            string drift=postgres?"Generated PostgreSQL isolation drift.":Drift;
+            if(raw==null || raw.Length==0 || raw.Length>262144) throw new InvalidOperationException(invalid);
             JsonDocument document;
             try {
                 document=JsonDocument.Parse(new System.Text.UTF8Encoding(false,true).GetString(raw),
                     new JsonDocumentOptions { MaxDepth=64 });
             } catch(Exception error) when(error is JsonException || error is System.Text.DecoderFallbackException) {
-                throw new InvalidOperationException(Invalid);
+                throw new InvalidOperationException(invalid);
             }
             using(document) {
                 var root=document.RootElement;
-                if(root.ValueKind!=JsonValueKind.Array) throw new InvalidOperationException(Invalid);
-                if(root.GetArrayLength()!=1) throw new InvalidOperationException("Original schema container count refused.");
-                if(root[0].ValueKind!=JsonValueKind.Object) throw new InvalidOperationException(Invalid);
+                if(root.ValueKind!=JsonValueKind.Array) throw new InvalidOperationException(invalid);
+                if(root.GetArrayLength()!=1) throw new InvalidOperationException(postgres?"Generated PostgreSQL inspection count refused.":"Original schema container count refused.");
+                if(root[0].ValueKind!=JsonValueKind.Object) throw new InvalidOperationException(invalid);
                 try { ValidateJson(root[0]); }
-                catch(InvalidOperationException) { throw new InvalidOperationException(Invalid); }
+                catch(InvalidOperationException) { throw new InvalidOperationException(invalid); }
                 try {
-                    if(Matches(root[0],id,image)) return;
+                    if(!postgres) {
+                        if(MatchesSchema(root[0],id,image)) return;
+                    } else if(MatchesPostgres(root[0],id,image,running)) {
+                        drift="Generated PostgreSQL tmpfs drift.";
+                        if(MatchesPostgresTmpfs(root[0])) return;
+                    }
                 } catch(Exception error) when(error is InvalidOperationException || error is FormatException ||
                     error is System.Collections.Generic.KeyNotFoundException) {}
-                throw new InvalidOperationException(Drift);
+                throw new InvalidOperationException(drift);
             }
         }
     }
@@ -272,7 +310,7 @@ namespace Fleetory.Pilot {
         private byte[] sql;
         private readonly long capturedAt=System.Diagnostics.Stopwatch.GetTimestamp();
         private readonly double priorSeconds;
-        private bool complete,consumed,disposed;
+        private bool complete,consumed,disposed,postgresAttempted;
         private static void Require(bool value) {if(!value)throw new InvalidOperationException("Original native SQL lease refused.");}
         private void Check() {
             Require(!disposed && process==Environment.ProcessId && thread==Environment.CurrentManagedThreadId &&
@@ -322,6 +360,22 @@ namespace Fleetory.Pilot {
                 Require(!complete && !consumed);Check();
                 Require(AuditContainerCustody.Closed(context,store,client));complete=true;
             }catch{Dispose();throw;}
+        }
+        // The generated consumer can reserve this lease only on its original
+        // clock and after the exact schema container was confirmed absent.
+        public void BeginGeneratedPostgres(System.Collections.IDictionary originalContext,object originalClient,
+                System.Diagnostics.Stopwatch originalClock,string schemaContainer) {
+            try {
+                Require(!postgresAttempted);postgresAttempted=true;
+                Check();
+                Require(complete && !consumed && sql!=null && ReferenceEquals(context,originalContext) &&
+                    ReferenceEquals(client,originalClient) && ReferenceEquals(clock,originalClock) &&
+                    schemaContainer==container && AuditContainerCustody.Closed(context,store,client));
+            } catch { Dispose();throw; }
+        }
+        public void RequireGeneratedPostgres() {
+            Check(); // Always consult the original controller, including after SQL dispatch.
+            Require(postgresAttempted && complete && sql!=null && AuditContainerCustody.Closed(context,store,client));
         }
         public string SqlSha256() {
             Check();Require(complete && !consumed && sql!=null);
