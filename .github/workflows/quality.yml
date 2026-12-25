@@ -843,10 +843,6 @@ jobs:
         shell: pwsh
         run: python3 -B ./tests/Fleetory.Tools.Tests/native_publication_tests.py
 
-      - name: Verify actual native public publisher
-        shell: pwsh
-        run: python3 -B ./tests/Fleetory.Tools.Tests/native_publication.py
-
       - name: Verify public cleanup protocol contracts
         shell: pwsh
         run: python3 -B ./tests/Fleetory.Tools.Tests/cleanup_protocol_tests.py
@@ -1381,6 +1377,10 @@ jobs:
         run: |
           dotnet restore ./eng/ServerBackendProbe/ServerBackendProbe.csproj --disable-parallel
           if ($LASTEXITCODE -ne 0) { throw 'Retained Server backend probe restore failed.' }
+
+      - name: Verify actual native public publisher
+        shell: pwsh
+        run: python3 -B ./tests/Fleetory.Tools.Tests/native_publication.py
 
       - name: Verify frozen retained PostgreSQL audit and strict Server lifecycle
         shell: pwsh

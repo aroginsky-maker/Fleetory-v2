@@ -51,7 +51,8 @@ checks retain their original commands and shells. No verification is omitted,
 softened or made conditional. Linux retains its 35-minute limit, and native
 data/provider jobs retain their 20-minute and 15-minute limits. The legacy and
 v2 Server pair checks run with provider/identity. A separate required retained
-Server job keeps a 15-minute limit and runs strict and explicit historical
+Server job keeps a 15-minute limit. After restoring the probe dependencies it
+checks native public publication, then runs strict and explicit historical
 Server recovery, active-SQL cancellation and actual data-only COPY interruption.
 Each native job restores its own pinned prerequisites; none depends on Sonar
 credentials or an upstream execution result. Admission, restore, lifecycle and

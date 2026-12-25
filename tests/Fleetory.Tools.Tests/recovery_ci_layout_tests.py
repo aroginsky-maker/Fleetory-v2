@@ -58,6 +58,24 @@ def controller_fault_step(case):
             f"          if ($LASTEXITCODE -ne 0) {{ throw 'Generated external controller {label} cleanup failed.' }}\n")
 
 
+RETAINED_PROBE = ('      - name: Prepare retained Server backend probe\n'
+                  '        shell: pwsh\n'
+                  '        run: |\n'
+                  '          dotnet restore ./eng/ServerBackendProbe/ServerBackendProbe.csproj --disable-parallel\n'
+                  "          if ($LASTEXITCODE -ne 0) { throw 'Retained Server backend probe restore failed.' }\n")
+LINUX_PUBLICATION_JOBS = {
+    'native_publication.py': 'native-retained-recovery',
+    'native_publication_faults.py': 'native-publication-faults',
+}
+LINUX_PUBLISHER = ('      - name: Verify actual native public publisher\n'
+                   '        shell: pwsh\n'
+                   '        run: python3 -B ./tests/Fleetory.Tools.Tests/native_publication.py\n')
+RETAINED_LIFECYCLE = ('      - name: Verify frozen retained PostgreSQL audit and strict Server lifecycle\n'
+                      '        shell: pwsh\n'
+                      '        run: ./tests/Fleetory.Tools.Tests/NativeServerPair.Tests.ps1 '
+                      '-Profile v2-retained-server -Python (Get-Command python3).Source\n')
+
+
 PAIR_ADMISSION = (
     '      - name: Verify coherent native Server pair restore and lifecycle\n'
     '        shell: pwsh\n'
@@ -165,15 +183,10 @@ def validate(text):
     assert publication.count(PUBLICATION_IMAGE_PREP)==1
     assert publication.index(PUBLICATION_IMAGE_PREP)<publication.index('      - name: Verify actual native publication faults\n')
     retained = blocks['native-retained-recovery']
-    probe_step = ('      - name: Prepare retained Server backend probe\n'
-        '        shell: pwsh\n'
-        '        run: |\n'
-        '          dotnet restore ./eng/ServerBackendProbe/ServerBackendProbe.csproj --disable-parallel\n'
-        "          if ($LASTEXITCODE -ne 0) { throw 'Retained Server backend probe restore failed.' }\n")
-    assert retained.count(probe_step) == 1
-    start = retained.index(probe_step)
-    end = retained.find('      - name:', start + len(probe_step))
-    assert retained[start:end if end >= 0 else len(retained)].strip() == probe_step.strip()
+    assert text.count('./tests/Fleetory.Tools.Tests/native_publication.py') == 2
+    assert retained.count(RETAINED_PROBE) == 1
+    assert retained.count(RETAINED_PROBE + '\n' + LINUX_PUBLISHER + '\n' + RETAINED_LIFECYCLE) == 1
+    assert retained.index('dotnet build Fleetory.sln ') < retained.index(RETAINED_PROBE)
     provider = blocks['native-provider-recovery']
     assert provider.count(PAIR_ADMISSION) == 1
     start = provider.index(PAIR_ADMISSION)
@@ -293,7 +306,8 @@ def validate(text):
             step = ('      - name: Verify ' + title + platform + '\n'
                 '        shell: pwsh\n'
                 '        run: ' + executable + ' -B ./tests/Fleetory.Tools.Tests/' + filename + suffix + '\n')
-            block = blocks['native-publication-faults'] if key=='quality' and filename=='native_publication_faults.py' else blocks[key]
+            destination = LINUX_PUBLICATION_JOBS.get(filename, key) if key == 'quality' else key
+            block = blocks[destination]
             assert block.count(step) == 1
             start = block.index(step)
             end = block.find('      - name:', start + len(step))
@@ -691,6 +705,17 @@ class RecoveryCiLayoutTests(unittest.TestCase):
                 self.refused(self.text.replace(command, 'omitted', 1))
                 self.refused(self.text.replace(command, command + '\n          ' + command, 1))
                 self.refused(self.text.replace('run: ' + command, 'continue-on-error: true\n        run: ' + command, 1))
+
+    def test_linux_publisher_must_run_once_between_retained_probe_and_lifecycle(self):
+        publisher = LINUX_PUBLISHER + '\n'
+        self.refused(self.text.replace(publisher, publisher + publisher))
+        for first, second in ((RETAINED_PROBE, LINUX_PUBLISHER), (LINUX_PUBLISHER, RETAINED_LIFECYCLE)):
+            with self.subTest(first=first.splitlines()[0]):
+                self.refused(self.text.replace(first + '\n' + second, second + '\n' + first))
+        quality_step = '      - name: Verify public cleanup protocol contracts\n'
+        self.refused(self.text.replace(publisher, '').replace(quality_step, publisher + quality_step))
+        self.refused(self.text.replace(quality_step, publisher + quality_step))
+        self.refused(self.text.replace(quality_step, publisher.replace('python3 ', 'python ') + quality_step))
 
     def test_native_create_fault_gates_cannot_be_omitted_duplicated_or_softened(self):
         for command in ('python -B ./tests/Fleetory.Tools.Tests/native_create_faults_tests.py',
