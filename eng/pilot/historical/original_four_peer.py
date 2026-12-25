@@ -60,11 +60,8 @@ def run(header_pin,binding_pin):
     raw=peer._receive();packet.require(H(raw)==packet.hex_value(header_pin))
     def bind(parent,service,service_pin,metadata,source_check,code_pin,operator):
         packet.require(code_pin==packet.hex_value(binding['sourceCodePlanSha256']))
-        def inventory_check():
-            source_check()
-            return True
         def factory(consume):
-            return policy.use(operator,peer.REPO,wanted,parent,inventory_check,
+            return policy.use(operator,peer.REPO,wanted,parent,source_check,
                 original,binding['planSha256'],service,service_pin,metadata,consume)
         return factory,binding['planSha256']
     peer._serve_header(raw,bind)

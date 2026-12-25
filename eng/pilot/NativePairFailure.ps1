@@ -43,6 +43,25 @@ function Get-PairLabel($Value, [string[]]$Allowed) {
     return 'unknown'
 }
 
+function Get-RetainedServiceRefusal([Management.Automation.ErrorRecord]$Record) {
+    if ($null -eq $Record -or $null -eq $Record.Exception) { return 'unknown' }
+    $message = $Record.Exception.Message
+    foreach ($category in @(
+        'retained-work-window', 'retained-work-window-after-status',
+        'service-peer-actual-owner', 'service-peer-live-stage',
+        'service-peer-live-reply', 'retained-pg-work-admission',
+        'coordinator-lease-live', 'retained-after-work-lease',
+        'service-peer-exit-before-original-expiry', 'service-peer-original-expiry-exit',
+        'retained-pg-ready', 'retained-pg-inventory',
+        'retained-host-native-result', 'retained-host-backend-retry-restart'
+    )) {
+        if ([StringComparer]::Ordinal.Equals($message, ('Audit data fixture refused: ' + $category))) {
+            return $category
+        }
+    }
+    return 'unknown'
+}
+
 function Format-NativePairFailure([Management.Automation.ErrorRecord]$Record, $Stage, $LastExit, $LastClass) {
     $label = Get-PairLabel $Stage @(
         'publish', 'build', 'stores', 'seed', 'capture', 'restore', 'field-refusals',
@@ -62,5 +81,8 @@ function Format-NativePairFailure([Management.Automation.ErrorRecord]$Record, $S
     $line = if ($null -ne $Record -and $null -ne $Record.InvocationInfo) { $Record.InvocationInfo.ScriptLineNumber } else { 0 }
     $exitCode = if ($LastExit -is [int]) { $LastExit } else { 0 }
     $code = Get-NativePairFailureCode $Record
+    if ($label -ceq 'retained-service-open') {
+        $code += '; refusal=' + (Get-RetainedServiceRefusal $Record)
+    }
     return "Native pair failed at $label; line=$line; $code; exit=$exitCode; class=$class. No rows, packet, SQL or credential logged."
 }

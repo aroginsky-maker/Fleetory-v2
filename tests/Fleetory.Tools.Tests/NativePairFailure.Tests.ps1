@@ -124,5 +124,53 @@ foreach ($value in $canary, 'synthetic-data', "stores`n", 'STORES', "none`0", "s
     if (-not [StringComparer]::Ordinal.Equals($actual, $expected)) { throw 'Unrecognized diagnostic input accepted.' }
     $script:checks++
 }
-if ($script:checks -ne 49) { throw 'Unexpected diagnostic check count.' }
-Write-Output 'PASS NativePairFailure.Tests 49'
+function Assert-RetainedDiagnostic([string]$Message, [string]$Category, [string]$Stage = 'retained-service-open') {
+    $failure = [Management.Automation.RuntimeException]::new($Message)
+    $record = [Management.Automation.ErrorRecord]::new(
+        $failure, $canary, [Management.Automation.ErrorCategory]::NotSpecified, $canary)
+    $actual = Format-NativePairFailure $record $Stage 1 'unclassified'
+    $expected = "Native pair failed at $Stage; line=0; source=unknown; cause=powershell; lease=unknown"
+    if ($Stage -ceq 'retained-service-open') { $expected += "; refusal=$Category" }
+    $expected += '; exit=1; class=unclassified. No rows, packet, SQL or credential logged.'
+    if ($actual.Contains($canary) -or -not [StringComparer]::Ordinal.Equals($actual, $expected)) {
+        throw "Retained diagnostic check $($script:checks + 1) failed."
+    }
+    $script:checks++
+}
+
+$prefix = 'Audit data fixture refused: '
+foreach ($category in @(
+        'retained-work-window',
+        'retained-work-window-after-status',
+        'service-peer-actual-owner',
+        'service-peer-live-stage',
+        'service-peer-live-reply',
+        'retained-pg-work-admission',
+        'coordinator-lease-live',
+        'retained-after-work-lease',
+        'service-peer-exit-before-original-expiry',
+        'service-peer-original-expiry-exit',
+        'retained-pg-ready',
+        'retained-pg-inventory',
+        'retained-host-native-result',
+        'retained-host-backend-retry-restart'
+)) {
+    Assert-RetainedDiagnostic ($prefix + $category) $category
+}
+$exact = $prefix + 'retained-work-window'
+foreach ($message in @(
+    $canary, ($canary + $exact), ($exact + $canary), $exact.ToUpperInvariant(),
+    ($exact + ' '), ($exact + "`n"), ($exact + "`0"), ($exact + "`u{AD}")
+)) {
+    Assert-RetainedDiagnostic $message 'unknown'
+}
+Assert-RetainedDiagnostic $exact 'unknown' 'stores'
+
+try {
+    throw $exact
+} catch {
+    if ((Get-RetainedServiceRefusal $_) -cne 'retained-work-window') { throw 'Thrown refusal lost its category.' }
+    $script:checks++
+}
+if ($script:checks -ne 73) { throw 'Unexpected diagnostic check count.' }
+Write-Output 'PASS NativePairFailure.Tests 73'

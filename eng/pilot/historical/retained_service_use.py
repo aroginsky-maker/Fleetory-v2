@@ -101,6 +101,10 @@ class LiveServiceUse:
         s['stage'] = 'returned-unverified'
         return frozen
 
+    def session_report(self, source_check):
+        source_check()
+        return self.report()
+
     def report(self):
         s = self._state()
         return dict(schema='fleetory.retained-service-use.v1', nonce=s['plan']['nonce'],

@@ -46,10 +46,14 @@ class OriginalPeerTests(unittest.TestCase):
         def callback(raw,builder):
             self.assertEqual(self.raw,raw)
             m=self.model;f=m.fixture;checks=[]
+            def source_check():
+                checks.append('source')
+                return True
             factory,pin=builder(m.parent if parent is None else parent,f.raw,f.digest,f.metadata,
-                                lambda:checks.append('source'),code_pin,f.operator)
+                                source_check,code_pin,f.operator)
             if consume:self.assertEqual(self.prepared()['originalPlanSha256'],pin)
             with factory(f.consumer) as context:
+                self.assertIs(entry.policy._LIVE[context]['inventory_check'],source_check)
                 self.assertFalse(context.report()['existingDataConsentAuthenticated'])
                 if consume:context.capture();self.assertEqual(b'generated-result',context.dispatch())
             self.assertTrue(checks)

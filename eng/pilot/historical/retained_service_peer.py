@@ -192,6 +192,7 @@ def _serve_header(raw, trusted_binding=None):
                 _send(C(dict(kind='code-refused',nonce=declared['nonce'],codePlanSha256=header['codePlanSha256'])))
                 raise
             for source in extra:source.check()
+            return True
         def factory(consume):
             return use.use(Path.cwd().resolve().parent/'operator',Path.cwd().resolve(),REPO,
                            plan,header['planSha256'],metadata,consume)

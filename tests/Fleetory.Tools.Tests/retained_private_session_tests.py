@@ -18,8 +18,14 @@ class SessionTests(unittest.TestCase):
         self.sent=[];self.result=b'generated native result';self.nonce=self.model.plan['nonce']
         self.source_live=True
 
-    def run_session(self,steps,legacy=False,after_envelope=None):
+    def run_session(self,steps,legacy=False,after_envelope=None,*,inventory_check=None,source_check=None):
         owner=self
+        if inventory_check is None:
+            inventory_check=lambda:owner.model.inventory['live']
+        if source_check is None:
+            def source_check():
+                session.packet.require(self.source_live)
+                return True
         class Reader:
             def next(self,check):
                 check()
@@ -29,15 +35,13 @@ class SessionTests(unittest.TestCase):
         def factory(consumer):
             f=owner.model.fixture
             if legacy:return models.policy.legacy.use(f.operator,f.root,f.repo,f.raw,f.digest,f.metadata,consumer)
-            return models.policy.use(f.operator,f.repo,owner.model.expected,owner.model.parent,lambda:owner.model.inventory['live'],
+            return models.policy.use(f.operator,f.repo,owner.model.expected,owner.model.parent,inventory_check,
                 owner.model.raw,owner.model.pin,f.raw,f.digest,f.metadata,consumer)
         def send(raw):
             self.sent.append(raw)
             if len(self.sent)==2 and after_envelope is not None:
                 self.assertEqual('payload',session.packet.strict_json(raw,4096)['kind'])
                 after_envelope()
-        def source_check():
-            session.packet.require(self.source_live)
         return session.serve(Reader(),send,source_check,factory,self.model.parent,self.nonce,
                              '1'*64,'2'*64,'3'*64,430,'normal')
 
@@ -60,6 +64,80 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(H(self.result),values[3]['resultSha256'])
         captured=session.packet.strict_json(payload,models.policy.legacy.private.MAX_INPUT*2)
         self.assertEqual(models.policy.KINDS,set(captured['packets']))
+
+    def status_checks(self):
+        calls=[]
+        steps=self.steps()
+        status=steps[1]
+        def read_status():
+            calls.append('read')
+            return status()
+        steps[1]=read_status
+
+        def callback(name):
+            def check():
+                if len(self.sent)==3:
+                    calls.append(name)
+                session.packet.require(self.source_live)
+                return True
+            return check
+        return steps,calls,callback
+
+    def test_shared_source_checked_once_on_each_side_of_status_read(self):
+        steps,calls,callback=self.status_checks()
+        shared=callback('shared')
+        self.run_session(steps,inventory_check=shared,source_check=shared)
+        self.assert_exchange()
+        self.assertEqual(['shared','read','shared'],calls)
+
+    def assert_distinct_status_checks(self,steps,calls,inventory,source):
+        self.assertIsNot(inventory,source)
+        self.run_session(steps,inventory_check=inventory,source_check=source)
+        self.assert_exchange()
+        self.assertEqual(5,len(calls))
+        self.assertEqual('read',calls[2])
+        self.assertCountEqual(['inventory','source'],calls[:2])
+        self.assertCountEqual(['inventory','source'],calls[3:])
+
+    def test_distinct_sources_both_checked_on_each_side_of_status_read(self):
+        steps,calls,callback=self.status_checks()
+        self.assert_distinct_status_checks(steps,calls,callback('inventory'),callback('source'))
+
+    def test_equal_but_distinct_sources_both_checked_on_each_side_of_status_read(self):
+        steps,calls,callback=self.status_checks()
+        class EqualCheck:
+            def __init__(self,name):
+                self.check=callback(name)
+
+            def __call__(self):
+                return self.check()
+
+            def __eq__(self,other):
+                return isinstance(other,EqualCheck)
+
+        inventory=EqualCheck('inventory')
+        source=EqualCheck('source')
+        self.assertEqual(inventory,source)
+        self.assert_distinct_status_checks(steps,calls,inventory,source)
+
+    def test_shared_source_loss_after_status_read_withholds_live_and_burns_attempt(self):
+        steps,calls,callback=self.status_checks()
+        shared=callback('shared')
+        read_status=steps[1]
+        def revoke():
+            status=read_status()
+            self.lose_source()
+            return status
+        steps[1]=revoke
+        with self.assertRaises(ValueError):
+            self.run_session(steps,inventory_check=shared,source_check=shared)
+        self.assertEqual(['shared','read','shared'],calls)
+        self.assertEqual(3,len(self.sent))
+        self.assertEqual(H(self.sent[2]),session.packet.strict_json(self.sent[1],4096)['payloadSha256'])
+        self.source_live=True
+        with self.assertRaises((ValueError,OSError)):
+            self.run_session(self.steps(),inventory_check=shared,source_check=shared)
+        self.assertEqual(3,len(self.sent))
 
     def test_distinct_purpose_uses_fixed_private_exchange(self):
         self.run_session(self.steps());self.assert_exchange()

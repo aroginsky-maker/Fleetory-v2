@@ -12,9 +12,10 @@ def serve(reader,send,source_check,factory,parent,nonce,plan_sha,header_sha,code
     current=None;count=0
 
     def check():
-        source_check()
+        packet.require(current is not None)
+        report=current.session_report(source_check)
         packet.require(parent.snapshot()['state']=='live')
-        if current is not None:current.report()
+        return report
 
     def consume(payload):
         nonlocal count
@@ -44,9 +45,9 @@ def serve(reader,send,source_check,factory,parent,nonce,plan_sha,header_sha,code
                 return result
 
     with factory(consume) as current:
-        check()
+        initial=check()
         send(C(dict(kind='bound',nonce=nonce,headerSha256=header_sha,planSha256=plan_sha,
-                    consumer=parent.snapshot()['identity'],owner=current.report()['heldProcessIdentity'],
+                    consumer=parent.snapshot()['identity'],owner=initial['heldProcessIdentity'],
                     codePlanSha256=code_sha,codeFiles=code_files)))
         start=packet.strict_json(reader.next(check),512);packet.keys(start,'kind nonce')
         packet.require(start==dict(kind='capture',nonce=nonce))

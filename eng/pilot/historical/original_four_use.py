@@ -113,6 +113,13 @@ class LiveOriginalFour:
         state['stage']='returned-unverified'
         return result
 
+    def session_report(self, source_check):
+        # report() runs the registered inventory check. Only the identical
+        # callable can cover both purposes within this single synchronous poll.
+        if self._registered()['inventory_check'] is not source_check:
+            source_check()
+        return self.report()
+
     def report(self):
         state = self._registered();inner=self._check(state)
         return dict(schema='fleetory.original-four-use.v1',purpose=PURPOSE,nonce=state['nonce'],stage=state['stage'],
