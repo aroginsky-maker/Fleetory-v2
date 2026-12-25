@@ -1,25 +1,17 @@
 """Exercise inert extension values under one generated package hold. No real PKI."""
 import json
-from pathlib import Path
-import shutil
-import subprocess
+import time
 import unittest
 
+import package_channel as channel
 from package_hold_tests import GeneratedPackageCase, generated_hold, inventory
 
 
-def generated_addresses():
-    worker = Path(__file__).with_name("GeneratedCrl.Tests.ps1")
-    pwsh = shutil.which("pwsh")
-    if not pwsh:
-        raise RuntimeError("PowerShell required")
-    process = subprocess.run(
-        [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(worker)],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False,
-    )
-    if process.returncode or process.stderr:
+def generated_addresses(started):
+    verdict, raw = channel.generated_addresses(started)
+    if verdict != "done":
         raise RuntimeError("Generated DER checks failed")
-    output = inventory.strict_json(process.stdout, 16384)
+    output = inventory.strict_json(raw, 16384)
     if set(output) != {"counts", "sets"} or output["counts"] != [73, 6, 40, 32]:
         raise ValueError("Unexpected DER checks")
     return output["sets"]
@@ -34,7 +26,7 @@ class GeneratedCrlTests(GeneratedPackageCase):
                 packet = json.dumps(self.fixture.observations).encode()
                 return inventory._evaluate(expected, pins, archives, packet, self.started_ns)
 
-            cases = generated_addresses()
+            cases = generated_addresses(self.started_ns)
             self.assertEqual(len(cases), 28)
             self.assertEqual(len({tuple(row) for row in cases}), 28)
             self.assertEqual([len(row) for row in cases[:6]], [1, 2, 1, 1, 1, 8])
@@ -67,6 +59,7 @@ class GeneratedCrlTests(GeneratedPackageCase):
                     certificate["crl"] = addresses
                     self.assertEqual(evaluate(), {"error": "metadata", "processed": count})
                     certificate["crl"] = previous
+        self.assertLess(time.monotonic_ns() - self.started_ns, 15_000_000_000)
 
 
 if __name__ == "__main__":

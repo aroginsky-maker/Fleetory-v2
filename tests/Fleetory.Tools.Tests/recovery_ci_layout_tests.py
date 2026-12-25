@@ -303,6 +303,8 @@ def validate(text):
                 ('generated package file ownership', 'package_hold_tests.py'),
                 ('generated package review deadlines', 'package_deadline_tests.py'),
                 ('generated CRL extension metadata', 'package_crl_tests.py'),
+                ('bounded package subprocess exchange', 'package_channel_tests.py'),
+                ('generated package role and block linkage', 'package_frame_tests.py'),
                 ('private public build source peer', 'public_build_source_peer_tests.py'),
                 ('closed public SDK context', 'public_build_context_tests.py'),
                 ('closed public SDK output archive', 'public_build_output_tests.py'),
@@ -352,6 +354,8 @@ def validate(text):
                 '        shell: pwsh\n'
                 '        run: ' + executable + ' -B ./tests/Fleetory.Tools.Tests/' + filename + suffix + '\n')
             destination = TEST_LOCATIONS[key].get(filename, key)
+            if filename in ('package_channel_tests.py', 'package_frame_tests.py'):
+                assert text.count(executable + ' -B ./tests/Fleetory.Tools.Tests/' + filename) == 1
             block = blocks[destination]
             assert block.count(step) == 1
             start = block.index(step)
@@ -961,6 +965,15 @@ class RecoveryCiLayoutTests(unittest.TestCase):
                 self.refused(self.text.replace(block, block.replace(marker, '        ' + option + '\n' + marker, 1)))
 
 
+
+    def test_frame_and_channel_checks_require_one_full_step_per_os(self):
+        for exe in ('python', 'python3'):
+            for filename in ('package_channel_tests.py', 'package_frame_tests.py'):
+                command = exe + ' -B ./tests/Fleetory.Tools.Tests/' + filename
+                for change in ('omitted', command + ' -k subset', command + '\n        continue-on-error: true',
+                               command + '\n      - name: Copy\n        run: ' + command):
+                    self.refused(self.text.replace(command, change, 1))
+                self.refused(self.text.replace('run: ' + command, 'if: false\n        run: ' + command, 1))
 
     def test_public_build_policy_gates_cannot_be_omitted_duplicated_or_softened(self):
         for executable in ('python', 'python3'):
