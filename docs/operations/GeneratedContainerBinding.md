@@ -56,6 +56,32 @@ the former combined launch and image cleanup failed. The actual outcome of
 that launch and the state of its resources are unknown. These tests do not
 prove cleanup after creator death or an unknown create outcome.
 
+## Generated historical create frames
+
+The historical create witness and its loopback gate report five possible
+stages. The reader bounds each reply to 512 UTF-8 bytes before allocation.
+The decoder requires a single flat JSON object, the exact case-sensitive
+field set for that stage, and the expected sender PID. A repeated key,
+including one repeated with a Unicode escape, fails the whole frame.
+Integer fields stay integers. A string, boolean, exponent, fraction or
+negative zero cannot stand in for a process ID or byte count.
+
+The bound port must be usable and the negotiated API must be at least
+1.48 and no higher than the client version. The gate must report a real JSON
+`true` for stream exit. The witness retains the original PID and process
+birth checks, session nonce, empty stdout requirement, and the original
+release and disposal order. A truncated prefix encodes exactly 12 lower-case
+hexadecimal bytes. A closed reply must encode its exact 64-character ID and
+one LF or CRLF. The reader separately checks the original reply digest,
+the earlier prefix when present, successful exit, empty stderr and EOF.
+
+The portable suite round-trips seven valid frames through the witness writer
+and bounded reader. It rejects 146 malformed or inconsistent frames with one
+fixed error category. A separate in-memory transport checks three successful
+closures, nine refusals, and rejection of all twelve repeated completions.
+These fixtures simulate process exit and grant no permission to
+adopt a resource, retry a create or infer removal from a missing reply.
+
 The supplied Docker observation is validated metadata, not cryptographic
 authentication of the client, daemon, image origin or continuous runtime state.
 The report keeps those claims and legacy native owner integration false.

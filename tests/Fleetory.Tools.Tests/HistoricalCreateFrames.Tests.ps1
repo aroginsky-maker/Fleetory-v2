@@ -1,0 +1,223 @@
+#requires -Version 7.3
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$pilot = Join-Path $PSScriptRoot '../../eng/pilot'
+foreach ($scriptName in 'ImmuDataRoundtripPolicy','HistoricalRecoveryCoordinator','HistoricalRecoveryCreateFault','HistoricalRecoveryInFlight') {
+    . (Join-Path $pilot ($scriptName + '.ps1'))
+}
+
+function Test-HistoricalCreateFrames {
+    $expectedPid = 1234
+    $nonce = '01234567-89ab-cdef-0123-456789abcdef'
+    $id = 'a1' * 32
+    $digest = 'b2' * 32
+    $encode = {
+        param([string]$value)
+        [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($value))
+    }
+    $prefix = & $encode $id.Substring(0,12)
+    $reply = & $encode ($id + "`n")
+    $kind = if ($IsWindows) { 'windows-filetime' } else { 'linux-proc-start-ticks' }
+    $frames = @(
+        @{stage='bound'; pid=1234L; port=65535L; version='1.48'}
+        @{stage='held'; pid=1234L; responseSha256=$digest; nativeDaemonStreamExited=$true}
+        @{stage='inflight'; pid=1234L; nonce=$nonce; nativePid=$(if($PID -eq 5678){5679L}else{5678L}); nativeBirthKind=$kind
+          nativeBirthToken='123456789012345678'; responseSha256=$digest; nativeStdoutBytes=0L}
+        @{stage='created'; pid=1234L; nonce=$nonce; replySha256=$digest; prefix=$null}
+        @{stage='closed'; pid=1234L; nonce=$nonce; id=$id; nativeReply=$reply}
+    )
+    $valid = 0
+    $refused = 0
+    $accept = {
+        param([hashtable]$frame)
+        $pipe = [IO.MemoryStream]::new()
+        try {
+            Write-HistoricalWitnessFrame $pipe ([Threading.CancellationToken]::None) $frame
+            $pipe.Position = 0
+            $json = Read-IndependentFrame $pipe ([Threading.CancellationToken]::None) 512
+            if ($pipe.Position -ne $pipe.Length) { throw 'Extra witness frame bytes' }
+        } finally { $pipe.Dispose() }
+        $actual = ConvertFrom-HistoricalCreateFrame $json $frame.stage $expectedPid
+        if ($actual -isnot [hashtable] -or $actual.Count -ne $frame.Count) {
+            throw "Invalid frame result for $($frame.stage)"
+        }
+        foreach ($key in $frame.Keys) {
+            if ($actual.Keys -cnotcontains $key -or -not [object]::Equals($frame[$key], $actual[$key])) {
+                throw "Invalid frame field $($frame.stage).$key"
+            }
+        }
+    }
+    $reject = {
+        param([string]$json, [string]$stage, [string]$case)
+        try {
+            $null = ConvertFrom-HistoricalCreateFrame -Json $json -Stage $stage -ExpectedPid $expectedPid
+        } catch {
+            if ($_.Exception.GetBaseException().Message -cne 'Audit data fixture refused: create-frame') {
+                throw "Unexpected refusal for $stage $case"
+            }
+            return
+        }
+        throw "Accepted invalid frame for $stage $case"
+    }
+    foreach ($frame in $frames) {
+        $stage = $frame.stage
+        & $accept $frame
+        $valid++
+        $json = ConvertTo-Json -InputObject $frame -Compress
+        $bad = @{
+            duplicate = '{"pid":1234,' + $json.Substring(1)
+            escapedDuplicate = '{"p\u0069d":1234,' + $json.Substring(1)
+            wrongCase = $json.Replace('"pid"', '"Pid"')
+            additional = '{"extra":null,' + $json.Substring(1)
+            trailing = $json + '{}'
+            wrongPid = $json.Replace('"pid":1234', '"pid":1235')
+            wrongStage = $json.Replace('"' + $stage + '"', '"other"')
+            control = $json.Replace('"' + $stage + '"', '"' + $stage + '\u0000"')
+            array = '[' + $json + ']'
+            oversize = (' ' * 513) + $json
+            missingType = $json.Replace('"pid":1234', '"pid":null')
+            exponent = $json.Replace('"pid":1234', '"pid":1234e0')
+            comment = '/* extra */' + $json
+            trailingComma = $json.Substring(0,$json.Length-1) + ',}'
+        }
+        foreach ($key in $frame.Keys) {
+            $copy = $frame.Clone()
+            $copy.Remove($key)
+            $bad["missing-$key"] = ConvertTo-Json -InputObject $copy -Compress
+            if ($frame[$key] -is [long]) {
+                $copy[$key] = [string]$frame[$key]
+                $bad["string-$key"] = ConvertTo-Json -InputObject $copy -Compress
+            }
+        }
+        if ($frame.ContainsKey('nonce')) {
+            foreach ($value in @($nonce.ToUpperInvariant(), [guid]::Empty.ToString('D'), $nonce.Replace('-', ''))) {
+                $bad["nonce-$value"] = $json.Replace($nonce, $value)
+            }
+        }
+        if ($json.Contains($digest)) {
+            $bad.shortDigest = $json.Replace($digest, $digest.Substring(1))
+            $bad.upperDigest = $json.Replace($digest, $digest.ToUpperInvariant())
+        }
+        switch ($stage) {
+            'bound' {
+                $bad.portZero = $json.Replace('65535','0')
+                $bad.portNegative = $json.Replace('65535','-1')
+                $bad.portLarge = $json.Replace('65535','2147483648')
+                $bad.oldApi = $json.Replace('1.48','1.47')
+                $bad.port = $json.Replace('65535', '65536')
+                $bad.version = $json.Replace('1.48', '1.4')
+            }
+            'held' {
+                foreach ($value in @('false', '1', '"true"', '[true]')) {
+                    $bad["boolean-$value"] = $json.Replace('true', $value)
+                }
+            }
+            'inflight' {
+                $bad.nativeZero = $json.Replace('"nativePid":'+$frame.nativePid, '"nativePid":0')
+                $bad.birthKind = $json.Replace($kind, 'invalid-kind')
+                $bad.priorOutput = $json.Replace('"nativeStdoutBytes":0', '"nativeStdoutBytes":1')
+                $bad.negativeZero = $json.Replace('"nativeStdoutBytes":0', '"nativeStdoutBytes":-0')
+                $bad.fraction = $json.Replace('"nativeStdoutBytes":0', '"nativeStdoutBytes":0.0')
+                $bad.birth = $json.Replace($frame.nativeBirthToken, '0123')
+                $bad.nativePid = $json.Replace('"nativePid":'+$frame.nativePid, '"nativePid":1234')
+            }
+            'created' {
+                $frame.prefix = $prefix
+                & $accept $frame
+                $valid++
+                foreach ($value in @('!', ($prefix + ' '), (& $encode 'abcdef12345'), (& $encode 'ABCDEF123456'))) {
+                    $bad["prefix-$value"] = $json.Replace('null', '"' + $value + '"')
+                }
+            }
+            'closed' {
+                $frame.nativeReply = & $encode ($id + "`r`n")
+                & $accept $frame
+                $valid++
+                foreach ($value in @('!', ($reply + ' '), (& $encode $id), (& $encode ($id + "`r")), (& $encode ($digest + "`n")))) {
+                    $bad["reply-$value"] = $json.Replace($reply, $value)
+                }
+                $bad.upperId = $json.Replace($id, $id.ToUpperInvariant())
+            }
+        }
+        foreach ($case in $bad.Keys) {
+            if ($bad[$case] -ceq $json) { throw "Unchanged mutation for $stage $case" }
+            & $reject $bad[$case] $stage $case
+            $refused++
+        }
+    }
+    if ($valid -ne 7 -or $refused -ne 146) { throw "Unexpected create-frame test count $valid / $refused" }
+    "HISTORICAL CREATE FRAME PASS $valid valid, $refused refused"
+}
+
+Test-HistoricalCreateFrames
+
+# Simulated transport and process exit only. No Docker command or resource claim.
+function Test-SyntheticTerminal([string]$Mode) {
+    $request=@{nonce='01234567-89ab-cdef-0123-456789abcdef';fault='truncated'}
+    $id='a1'*32
+    $ending=if($Mode -ceq 'crlf'){"`r`n"}else{"`n"}
+    $bytes=[Text.Encoding]::ASCII.GetBytes($id+$ending)
+    $prefix=[Convert]::ToBase64String([byte[]]$bytes[0..11])
+    $ack=@{replySha256=Get-ImmuDataHash $bytes;prefix=$prefix}
+    $terminal=@{stage='closed';id=$id;nonce=$request.nonce;pid=1234L;nativeReply=[Convert]::ToBase64String($bytes)}
+    $cancel=[Threading.CancellationTokenSource]::new(3000)
+    $stderr=[IO.MemoryStream]::new()
+    $process=[pscustomobject]@{Id=1234;ExitCode=0;StandardError=@{BaseStream=$stderr};Waits=0}
+    $process | Add-Member -MemberType ScriptMethod -Name WaitForExitAsync -Value {
+        param($cancelToken)
+        $cancelToken.ThrowIfCancellationRequested()
+        $this.Waits++
+        return [Threading.Tasks.Task]::CompletedTask
+    }
+    $peer=@{process=$process;output=[IO.MemoryStream]::new();input=[IO.MemoryStream]::new();cancel=$cancel;ack=$ack;closed=$false}
+    try {
+        $reason='create-witness-close'
+        switch($Mode) {
+            'pid' { $terminal.pid++;$reason='create-frame' }
+            'nonce' { $terminal.nonce='12234567-89ab-cdef-0123-456789abcdef' }
+            'stage' { $terminal.stage='created';$reason='create-frame' }
+            'id' { $terminal.id='d'*64;$reason='create-frame' }
+            'digest' { $peer.ack.replySha256='0'*64;$reason='create-witness-complete-reply' }
+            'prefix' { $peer.ack.prefix='a'*16;$reason='create-witness-truncated-reply' }
+            'stderr' { $stderr.WriteByte(33);$stderr.Position=0 }
+            'exit' { $process.ExitCode=44 }
+            'lost' { $request.fault='lost';$peer.ack.prefix=$null }
+        }
+        Write-HistoricalWitnessFrame $peer.output $cancel.Token $terminal
+        if($Mode -ceq 'tail'){ $peer.output.WriteByte(33) }
+        $peer.output.Position=0
+        $result=$null
+        try {
+            $result=Complete-HistoricalCreateWitness $peer $request
+            if($Mode -cnotin @('lf','crlf','lost')){throw 'invalid success'}
+        } catch {
+            if($Mode -cin @('lf','crlf','lost') -or $_.Exception.GetBaseException().Message -cne ('Audit data fixture refused: '+$reason)){throw}
+        }
+        if($null -eq $result){
+            if($peer.closed){throw 'false closure'}
+        }elseif(-not $peer.closed -or $result.id -cne $id -or [Convert]::ToBase64String($result.native) -cne $terminal.nativeReply){throw 'incorrect reply'}
+        $waits=if($reason -ceq 'create-frame'){0}else{1}
+        if($process.Waits -ne $waits){throw 'unexpected wait'}
+        $stream=[IO.MemoryStream]::new($peer.input.ToArray(),$false)
+        try{
+            $msg=Read-IndependentFrame $stream $cancel.Token 96
+            if($msg -cne ('dispose:'+$request.nonce) -or $stream.Position -ne $stream.Length){throw 'wrong disposal request'}
+        }finally{$stream.Dispose()}
+        $before=$peer.input.ToArray().Length
+        $failed=$false
+        try{$null=Complete-HistoricalCreateWitness $peer $request}catch{
+            if($_.Exception.GetBaseException() -isnot [ObjectDisposedException]){throw}
+            $failed=$true
+        }
+        if(-not $failed -or $peer.input.ToArray().Length -ne $before -or $process.Waits -ne $waits){throw 'replay'}
+    }finally{
+        $peer.input.Dispose()
+        $peer.output.Dispose()
+        $stderr.Dispose()
+        $cancel.Dispose()
+    }
+}
+foreach($case in 'lf','crlf','lost','pid','nonce','stage','id','digest','prefix','stderr','exit','tail'){
+    Test-SyntheticTerminal $case
+}
+'WITNESS CLOSE PASS 3 exact replies, 9 refusals, 12 blocked replays'

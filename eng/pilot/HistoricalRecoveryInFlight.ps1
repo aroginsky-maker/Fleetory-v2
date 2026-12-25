@@ -35,6 +35,93 @@ function Get-HistoricalNativeBirth([Diagnostics.Process]$Process){
     return @{kind='linux-proc-start-ticks';token=$fields[19]}
 }
 
+function Get-HistoricalCreateScalar([Text.Json.JsonProperty]$Field){
+    $name=$Field.Name
+    $element=$Field.Value
+    if($name -cin @('pid','port','nativePid','nativeStdoutBytes')){
+        $number=$element.GetInt64()
+        if($number -lt 0 -or $number -gt [int]::MaxValue -or
+            $element.GetRawText() -cne $number.ToString([Globalization.CultureInfo]::InvariantCulture)){throw [FormatException]::new()}
+        return $number
+    }elseif($name -ceq 'nativeDaemonStreamExited'){
+        if(-not $element.GetBoolean()){throw [FormatException]::new()}
+        return $true
+    }else{
+        $text=$element.GetString()
+        if($null -eq $text){
+            if($name -cne 'prefix'){throw [FormatException]::new()}
+        }elseif($text -cnotmatch '^[!-~]+\z'){throw [FormatException]::new()}
+        return $text
+    }
+}
+
+function Assert-HistoricalCreateFields([hashtable]$Frame,[string]$Stage){
+    foreach($key in 'id','responseSha256','replySha256'){
+        if($Frame.ContainsKey($key) -and $Frame[$key] -cnotmatch '^[a-f0-9]{64}\z'){throw [FormatException]::new()}
+    }
+    if($Frame.ContainsKey('nonce')){
+        $nonce=[Guid]::ParseExact($Frame.nonce,'D')
+        if($nonce -eq [Guid]::Empty -or $nonce.ToString('D') -cne $Frame.nonce){throw [FormatException]::new()}
+    }
+    switch -CaseSensitive ($Stage){
+        'bound' {
+            if($Frame.port -lt 1 -or $Frame.port -gt 65535 -or $Frame.version -cnotmatch '^1\.(?:4[89]|[5-9][0-9])\z'){throw [FormatException]::new()}
+        }
+        'inflight' {
+            $kind=if($IsWindows){'windows-filetime'}else{'linux-proc-start-ticks'}
+            if($Frame.nativePid -eq 0 -or $Frame.nativePid -in @($PID,$Frame.pid) -or
+                $Frame.nativeBirthKind -cne $kind -or $Frame.nativeBirthToken -cnotmatch '^[1-9][0-9]{0,19}\z' -or
+                $Frame.nativeStdoutBytes -ne 0){throw [FormatException]::new()}
+        }
+        'created' {
+            if($null -ne $Frame.prefix){
+                $bytes=[Convert]::FromBase64String($Frame.prefix)
+                if([Text.Encoding]::ASCII.GetString($bytes) -cnotmatch '^[a-f0-9]{12}\z' -or
+                    [Convert]::ToBase64String($bytes) -cne $Frame.prefix){throw [FormatException]::new()}
+            }
+        }
+        'closed' {
+            $reply=[Convert]::FromBase64String($Frame.nativeReply)
+            if([Convert]::ToBase64String($reply) -cne $Frame.nativeReply -or
+                [Text.Encoding]::ASCII.GetString($reply) -cnotmatch ('^'+$Frame.id+'\r?\n\z')){throw [FormatException]::new()}
+        }
+    }
+}
+
+# Decode the five generated witness replies without implicit PowerShell conversions.
+# Read-IndependentFrame already bounds the original UTF-8 bytes before allocation.
+function ConvertFrom-HistoricalCreateFrame([string]$Json,[string]$Stage,[int]$ExpectedPid){
+    $document=$null
+    try{
+        if($ExpectedPid -le 0 -or [Text.Encoding]::UTF8.GetByteCount($Json) -gt 512){throw [FormatException]::new()}
+        $fields=switch -CaseSensitive ($Stage){
+            'bound'    {'port version'}
+            'held'     {'responseSha256 nativeDaemonStreamExited'}
+            'inflight' {'nonce nativePid nativeBirthKind nativeBirthToken responseSha256 nativeStdoutBytes'}
+            'created'  {'nonce replySha256 prefix'}
+            'closed'   {'nonce id nativeReply'}
+            default    {throw [FormatException]::new()}
+        }
+        $names=[Collections.Generic.HashSet[string]]::new(('stage pid '+$fields).Split(' '),[StringComparer]::Ordinal)
+        $options=[Text.Json.JsonDocumentOptions]::new()
+        $options.MaxDepth=1
+        $document=[Text.Json.JsonDocument]::Parse($Json,$options)
+        $frame=[hashtable]::new([StringComparer]::Ordinal)
+        foreach($field in $document.RootElement.EnumerateObject()){
+            $name=$field.Name
+            if(-not $names.Remove($name)){throw [FormatException]::new()}
+            $frame.Add($name,(Get-HistoricalCreateScalar $field))
+        }
+        if($names.Count -ne 0 -or $frame.stage -cne $Stage -or $frame.pid -ne $ExpectedPid){throw [FormatException]::new()}
+        Assert-HistoricalCreateFields $frame $Stage
+        return $frame
+    }catch{
+        throw 'Audit data fixture refused: create-frame'
+    }finally{
+        if($null -ne $document){$document.Dispose()}
+    }
+}
+
 function Invoke-HistoricalInFlightDocker([string[]]$Arguments,$Request,$Token,$InputStream,$OutputStream){
     Assert-ImmuData ($Arguments.Count -gt 2 -and $Arguments[0] -ceq 'run' -and $Arguments[1] -ceq '-d') 'inflight-original-arguments'
     $docker=(Get-Command $(if($IsWindows){'docker.exe'}else{'docker'}) -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
@@ -56,10 +143,8 @@ function Invoke-HistoricalInFlightDocker([string[]]$Arguments,$Request,$Token,$I
         $gate=[Diagnostics.Process]::Start($gateStart)
         $gateErrors=$gate.StandardError.BaseStream.CopyToAsync($gateError);$copies+=,$gateErrors
         Send-IndependentFrame $gate.StandardInput.BaseStream $bytes $Token
-        $bound=(Read-IndependentFrame $gate.StandardOutput.BaseStream $Token 512)|ConvertFrom-Json -AsHashtable -Depth 3
-        Assert-ImmuData ($bound.Count -eq 4 -and $bound.stage -ceq 'bound' -and $bound.pid -eq $gate.Id -and
-            $bound.port -is [long] -and $bound.port -gt 0 -and $bound.port -le 65535 -and
-            $bound.version -cmatch '^1\.[0-9]{2}\z') 'inflight-gate-bound'
+        $bound=ConvertFrom-HistoricalCreateFrame (Read-IndependentFrame $gate.StandardOutput.BaseStream $Token 512) 'bound' $gate.Id
+        Assert-ImmuData ([int]$bound.version.Substring(2) -le [int]$clientApi.Substring(2)) 'inflight-gate-bound'
         $phase='configuration'
         $parent=Join-Path $repo ('artifacts/native-audit-controller-'+$Request.fixture)
         Assert-ImmuData ((Test-Path -LiteralPath $parent -PathType Container) -and
@@ -92,9 +177,8 @@ function Invoke-HistoricalInFlightDocker([string[]]$Arguments,$Request,$Token,$I
         $stdout=$native.StandardOutput.BaseStream.CopyToAsync($output);$stderr=$native.StandardError.BaseStream.CopyToAsync($errorOutput)
         $copies+=,$stdout;$copies+=,$stderr;$native.StandardInput.Close()
         $phase='held-response'
-        $held=(Read-IndependentFrame $gate.StandardOutput.BaseStream $Token 512)|ConvertFrom-Json -AsHashtable -Depth 3
-        Assert-ImmuData ($held.Count -eq 4 -and $held.stage -ceq 'held' -and $held.pid -eq $gate.Id -and
-            $held.responseSha256 -cmatch '^[a-f0-9]{64}\z' -and $held.nativeDaemonStreamExited -eq $true -and
+        $held=ConvertFrom-HistoricalCreateFrame (Read-IndependentFrame $gate.StandardOutput.BaseStream $Token 512) 'held' $gate.Id
+        Assert-ImmuData (
             -not $native.HasExited -and (Get-HistoricalNativeBirth $native).token -ceq $birth.token -and
             $output.Length -eq 0 -and -not $stdout.IsCompleted -and -not $stdout.IsFaulted -and -not $stderr.IsFaulted) 'inflight-native-client-held'
         Write-HistoricalWitnessFrame $OutputStream $Token @{stage='inflight';nonce=$Request.nonce;pid=$PID;
@@ -150,9 +234,8 @@ function Assert-HistoricalInFlightClient($Peer){
 function Complete-HistoricalInFlightWitness($Peer,$Request){
     Assert-HistoricalInFlightClient $Peer
     Send-IndependentFrame $Peer.input ([Text.Encoding]::ASCII.GetBytes(('release:'+$Request.nonce))) $Peer.cancel.Token
-    $ack=(Read-IndependentFrame $Peer.output $Peer.cancel.Token 512)|ConvertFrom-Json -AsHashtable -Depth 3
-    Assert-ImmuData ($ack.Count -eq 5 -and $ack.stage -ceq 'created' -and $ack.nonce -ceq $Request.nonce -and
-        $ack.pid -eq $Peer.process.Id -and $ack.replySha256 -cmatch '^[a-f0-9]{64}\z' -and $null -eq $ack.prefix -and
+    $ack=ConvertFrom-HistoricalCreateFrame (Read-IndependentFrame $Peer.output $Peer.cancel.Token 512) 'created' $Peer.process.Id
+    Assert-ImmuData ($ack.nonce -ceq $Request.nonce -and $null -eq $ack.prefix -and
         $Peer.nativeObserver.HasExited) 'inflight-native-reply-after-release'
     $Peer.ack=$ack
     return Complete-HistoricalCreateWitness $Peer $Request

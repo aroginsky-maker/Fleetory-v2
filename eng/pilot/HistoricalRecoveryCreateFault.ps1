@@ -92,27 +92,16 @@ function Open-HistoricalCreateWitness($Request){
         Assert-ImmuData ($null -ne $peer.process -and $peer.process.Id -ne $PID) 'create-witness-process'
         $peer.input=$peer.process.StandardInput.BaseStream;$peer.output=$peer.process.StandardOutput.BaseStream
         Send-IndependentFrame $peer.input $bytes $deadline.Token
-        $ack=(Read-IndependentFrame $peer.output $deadline.Token 512)|ConvertFrom-Json -AsHashtable -Depth 3
-        if($Request.fault -ceq 'coordinator-exit'){
-            Assert-ImmuData ($ack.Count -eq 8 -and $ack.stage -ceq 'inflight' -and $ack.nonce -ceq $Request.nonce -and
-                $ack.pid -eq $peer.process.Id -and $ack.nativePid -is [long] -and $ack.nativePid -gt 0 -and
-                $ack.nativePid -notin @($PID,$peer.process.Id) -and
-                $ack.nativeBirthKind -ceq $(if($IsWindows){'windows-filetime'}else{'linux-proc-start-ticks'}) -and
-                $ack.nativeBirthToken -is [string] -and $ack.nativeBirthToken -cmatch '^[1-9][0-9]{0,19}\z' -and
-                $ack.responseSha256 -cmatch '^[a-f0-9]{64}\z' -and $ack.nativeStdoutBytes -eq 0) 'inflight-witness-ack'
+        $stage=if($Request.fault -ceq 'coordinator-exit'){'inflight'}else{'created'}
+        $ack=ConvertFrom-HistoricalCreateFrame (Read-IndependentFrame $peer.output $deadline.Token 512) $stage $peer.process.Id
+        Assert-ImmuData ($ack.nonce -ceq $Request.nonce) 'create-witness-ack'
+        if($stage -ceq 'inflight'){
             $peer.inFlight=$ack
             $peer.nativeObserver=[Diagnostics.Process]::GetProcessById($ack.nativePid)
             $null=$peer.nativeObserver.Handle
             Assert-HistoricalInFlightClient $peer
         }else{
-            Assert-ImmuData ($ack.Count -eq 5 -and $ack.stage -ceq 'created' -and $ack.nonce -ceq $Request.nonce -and
-                $ack.pid -eq $peer.process.Id -and $ack.replySha256 -cmatch '^[a-f0-9]{64}\z') 'create-witness-ack'
-            if($Request.fault -ceq 'truncated'){
-                $prefix=[Convert]::FromBase64String($ack.prefix)
-                Assert-ImmuData ($prefix.Length -eq 12 -and [Text.Encoding]::ASCII.GetString($prefix) -cmatch '^[a-f0-9]{12}\z') 'create-witness-prefix'
-            }else{
-                Assert-ImmuData ($null -eq $ack.prefix) 'create-witness-withheld'
-            }
+            Assert-ImmuData (($Request.fault -ceq 'truncated') -eq ($null -ne $ack.prefix)) 'create-witness-prefix'
         }
         $peer.ack=$ack
         return $peer
@@ -148,16 +137,12 @@ function Complete-HistoricalCreateWitness($Peer,$Request){
     $token=$Peer.cancel.Token
     Send-IndependentFrame $Peer.input ([Text.Encoding]::ASCII.GetBytes(('dispose:'+$Request.nonce))) $token
     $Peer.input.Dispose()
-    $closed=(Read-IndependentFrame $Peer.output $token 512)|ConvertFrom-Json -AsHashtable -Depth 3
+    $closed=ConvertFrom-HistoricalCreateFrame (Read-IndependentFrame $Peer.output $token 512) 'closed' $Peer.process.Id
     $null=$Peer.process.WaitForExitAsync($token).GetAwaiter().GetResult()
     Assert-ImmuData ($Peer.process.ExitCode -eq 0 -and $Peer.output.ReadByte() -eq -1 -and
-        $Peer.process.StandardError.BaseStream.ReadByte() -eq -1 -and $closed.Count -eq 5 -and
-        $closed.stage -ceq 'closed' -and $closed.nonce -ceq $Request.nonce -and $closed.pid -eq $Peer.process.Id -and
-        $closed.id -cmatch '^[a-f0-9]{64}\z') 'create-witness-close'
+        $Peer.process.StandardError.BaseStream.ReadByte() -eq -1 -and $closed.nonce -ceq $Request.nonce) 'create-witness-close'
     $native=[Convert]::FromBase64String($closed.nativeReply)
-    $decoded=[Text.Encoding]::ASCII.GetString($native)
-    Assert-ImmuData ((Get-ImmuDataHash $native) -ceq $Peer.ack.replySha256 -and
-        ($decoded -ceq ($closed.id+[char]10) -or $decoded -ceq ($closed.id+[char]13+[char]10))) 'create-witness-complete-reply'
+    Assert-ImmuData ((Get-ImmuDataHash $native) -ceq $Peer.ack.replySha256) 'create-witness-complete-reply'
     if($Request.fault -ceq 'truncated'){
         Assert-ImmuData ($Peer.ack.prefix -ceq [Convert]::ToBase64String([byte[]]$native[0..11])) 'create-witness-truncated-reply'
     }

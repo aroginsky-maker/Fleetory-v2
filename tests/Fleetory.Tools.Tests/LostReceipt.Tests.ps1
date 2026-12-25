@@ -75,6 +75,8 @@ function Assert-Refused([scriptblock]$action, $reason) {
     throw 'unexpected success'
 }
 
+& (Join-Path $PSScriptRoot 'HistoricalCreateFrames.Tests.ps1')
+
 $phase = 'load'
 try {
     if (-not [IO.Path]::IsPathFullyQualified($Python) -or -not [IO.File]::Exists($Python)) {
