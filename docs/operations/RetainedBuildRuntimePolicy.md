@@ -135,6 +135,49 @@ The source catalog regression holds the two nested SDK modules and preserves
 the existing file-count, byte, link and reparse restrictions.
 
 
+## Generated package signature inventory
+
+Run `python -B ./tests/Fleetory.Tools.Tests/package_inventory_tests.py` from the
+repository root. The Windows and Linux jobs require this step independently.
+The fixtures build 35 ZIPs in memory. The root signature entries contain inert
+names. The certificate observations are generated JSON. No NuGet cache, real
+signatures, CRLs, trust store, Docker daemon or network are needed.
+
+`package_review.inventory.review` takes independently held revision, tree,
+readiness and window digests, reviewed CRL host names, both raw records, a map
+of relative paths to immutable archive bytes and a bounded observation packet.
+Verify both record digests before parsing. The window must reference the exact
+readiness digest. Ignore its descriptive file path. Use the SDK intake package
+rules, check the 35-entry inventory hash and byte total, then match the complete
+path set, lengths and archive SHA-256 values before parsing any ZIP. The combined
+archive limit is 64 MiB. Each input JSON packet is bounded to 1 MiB.
+
+The reader checks directory and local headers, sizes, names, offsets and CRCs.
+It accepts stored and raw deflate members, optional signed data descriptors and
+a single optional modification-time extra field. It rejects aliases, links,
+overlaps, gaps, ZIP64, ambiguous paths and missing or repeated signatures.
+Each package may have up to 4,096 members and 256 MiB expanded data. The shared
+expansion budget is 512 MiB. Exactly one stored root `.signature.p7s` entry
+of 1 byte through 1 MiB is required. The mutable copy is cleared after hashing,
+including on failure. The caller retains its original immutable input bytes.
+
+For each distinct block hash, validate the generated observation shape, role
+counts, UTC intervals and consistency of repeated certificate fingerprints.
+Only a repository fingerprint in `public_build.trust.FINGERPRINTS` is marked
+as a candidate. CRL strings use reviewed DNS hosts and simple HTTP(S) paths
+ending in `.crl`. The generated profile permits com, org and net suffixes.
+It rejects credentials, ports, query strings, fragments and encoded paths.
+No address is fetched. The result contains only package names, archive and
+block hashes, public certificate fields and explicit scope flags. A refusal
+returns only its stage and the count already processed.
+
+The 300-second monotonic checks are cooperative. A real pass would still need
+a separately approved entry point with a hard deadline, isolated execution,
+held cache paths and a reviewed offline CMS decoder. Matching hashes bind the
+supplied observations to the model inputs but do not authenticate their content.
+The result grants no execution, publication or network authority. It provides
+no verification of signatures, timestamp provenance, trust chains or revocation.
+
 ## Live public input capture
 
 The trusted host must check the live revision and tree and obtain a separate
