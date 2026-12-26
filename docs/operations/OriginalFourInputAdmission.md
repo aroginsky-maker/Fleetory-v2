@@ -81,7 +81,37 @@ Historical comparison owners pin ten ordered project sources. The last entry sel
 
 For retained service use, the PowerShell owner now selects the comparison hashes at the same time as the source snapshot. Before preparing a peer it checks the returned catalog digest, the operator revision and nonce, every listed file against that snapshot, and the ten required names in worker order. The application CI revision is a separate input. The Python preparer checks the length and SHA-256 of all fourteen service sources and three transport files against catalog entries before using those digests. Later disk measurements can refuse the handoff. They cannot replace the approved list.
 
-The owner keeps the ordered hashes with the registered peer. A target with admission must match that live peer, repository, Python path, catalog digest and capture nonce after capture and before the result. A copied peer or incomplete admission pair fails. Standalone generated targets still measure their own comparison set. This covers the expected source list passed to the recovery coordinator. It does not establish what ran before the catalog check, bind every inventory or audit subprocess, or extend any deadline or authority.
+The owner keeps the ordered hashes with the registered peer. A target with admission must match that live peer, repository, Python path, catalog digest and capture nonce after capture and before the result. A copied peer or incomplete admission pair fails. Standalone generated targets still measure their own comparison set. The ten-entry coordinator order remains unchanged.
+
+#### Direct inventory and audit children
+
+For admitted runs the owner's registered peer also retains a separate ordered set
+of ten source hashes from that same catalog. Six overlap the comparison set.
+Standalone generated targets measure the four additional sources locally.
+An admitted call cannot fall back to those local measurements.
+
+The parent selects an explicit subset for each operation. Inventory SQL and
+readback for either database use eight files. Historical build and observation
+use four. Current observation uses three. These counts include the bootstrap.
+The fixed Python entry runs under `-I -S -B -c` and checks the bootstrap before
+executing its bytes. It checks every selected project source before entering
+the target, then compiles from those same buffers. Inputs travel on stdin.
+The argument list carries only the program, path, source manifest and fixed
+operation selectors.
+
+The owner checks its existing work window and the original peer before launch,
+after starting the child and before writing stdin, at process observations and
+before accepting the reply. Each call retains a ten-second timeout. These
+checks do not add status frames or grant Docker authority. A loss between
+observations can precede detection. An unconfirmed child exit or outstanding
+transfer fails cleanup even if the operation was already cancelled.
+
+Run `HistoricalAuditInputPins.Tests.ps1` once to include packet and peer cleanup.
+`retained_source_bootstrap_tests.py` exercises replacement before entry and after
+verification. `retained_python_isolation_tests.py` checks the routing and ambient
+environment. The rehearsals use generated inputs. Initial source provenance,
+the Python installation, native dependencies, code executed before admission,
+and full recovery still require separate evidence.
 
 On startup the owner registers the child and its input stream before checking the handle and birth identity. Closing uses the registered objects and sends EOF even if stream publication failed just after launch. Closing blocks further work. After exit and completion of the stderr drain, the owner disposes both redirected read streams explicitly, including when the drain reported a fault. If exit is still unconfirmed after 3.5 seconds or stderr is still draining after three seconds, the same script scope retains the peer for another close. A new launch first retries one pending close and refuses to start while any remain. This state survives reloading the transport in that scope. It cannot survive loss of the owner process. There is no PID-based termination or extension of the work lease.
 
@@ -424,8 +454,8 @@ The mandatory process-observation entry runs real lease/shared-launcher tests
 on both OSes, covering path/hash, copied/foreign/exited process, closed lease and
 pathname replacement refusal. Actual child environment tests cover the new
 mode, conflicting-mode refusal and the existing modes. Generated controller
-evidence now pins ten source files, including the shared launcher, lease and
-failure diagnostic. The held public catalog has 446 files under the unchanged
+evidence pins eleven source files, including the shared launcher, lease, private
+runtime fixture and failure diagnostic. The held public catalog has 446 files under the unchanged
 448-file and 8 MiB limits.
 
 This binds the tested Docker client to bytes selected by the trusted host. The

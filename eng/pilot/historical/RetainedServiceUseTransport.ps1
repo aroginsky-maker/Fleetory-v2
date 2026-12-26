@@ -57,9 +57,11 @@ function New-RetainedComparisonBinding($Snapshot,$Code,[string]$Nonce,[string]$R
     }
     $joined=$pins -join ','
     Assert-ImmuData ([StringComparer]::Ordinal.Equals($joined,$Snapshot.comparisonSourcePins)) 'service-peer-catalog-order'
-    return @{repository=$Repository;python=$Python;nonce=$Nonce;codePlanSha256=$Code.sha256;pins=$joined}
+    $directPins=New-RetainedDirectPins -SourcePins $plan.sourcePins
+    Assert-ImmuData ($directPins -is [string] -and -not [string]::IsNullOrWhiteSpace($directPins)) 'service-peer-direct-pins'
+    return @{repository=$Repository;python=$Python;nonce=$Nonce;codePlanSha256=$Code.sha256;pins=$joined;directPins=$directPins}
 }
-function Get-RetainedServiceComparisonPins($Peer,[string]$Repository,[string]$Python,[string]$Nonce){
+function Get-RetainedServiceComparisonPins($Peer,[string]$Repository,[string]$Python,[string]$Nonce,[switch]$Direct){
     Assert-RetainedServicePeer $Peer
     $sealed=$null
     Assert-ImmuData ($script:RetainedServicePeers.TryGetValue($Peer,[ref]$sealed) -and
@@ -70,6 +72,10 @@ function Get-RetainedServiceComparisonPins($Peer,[string]$Repository,[string]$Py
         [StringComparer]::Ordinal.Equals($binding.nonce,$Nonce) -and
         [StringComparer]::Ordinal.Equals($binding.nonce,$Peer.nonce) -and
         [StringComparer]::Ordinal.Equals($binding.codePlanSha256,$Peer.codePlanSha256)) 'service-peer-comparison-context'
+    if($Direct){
+        Assert-ImmuData ($binding.directPins -is [string] -and -not [string]::IsNullOrWhiteSpace($binding.directPins)) 'service-peer-direct-pins'
+        return $binding.directPins
+    }
     return $binding.pins
 }
 function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[string]$InputRoot,[hashtable]$Metadata,[hashtable]$Commitments,

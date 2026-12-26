@@ -41,6 +41,95 @@ function Get-HistoricalComparisonPins([string]$Repository){
 function Assert-HistoricalComparisonPins([string]$Repository,[string]$Expected){
     Assert-ImmuData ((Get-HistoricalComparisonPins $Repository) -ceq $Expected) 'controller-comparison-source-drift'
 }
+# Ten source hashes cover only the seven direct data-stage calls.
+# The controller keeps its existing independent ten-entry wire order.
+function Get-RetainedDirectSources {
+    return @('eng/pilot/historical/retained_source_bootstrap.py','eng/pilot/fresh_server_pair.py',
+        'eng/pilot/audit_observation.py','eng/pilot/historical_audit_observation.py',
+        'eng/pilot/pg_inventory_v2.py','eng/pilot/audit_archive.py','eng/pilot/identity_backup.py',
+        'eng/pilot/retained_pair_review.py','eng/pilot/recovery_composition.py','eng/pilot/recovery_files.py')
+}
+function New-RetainedDirectPins([Collections.IDictionary]$SourcePins){
+    $names=[string[]]$SourcePins.Keys
+    $exact=[Collections.Generic.HashSet[string]]::new($names,[StringComparer]::Ordinal)
+    $unique=[Collections.Generic.HashSet[string]]::new($names,[StringComparer]::OrdinalIgnoreCase)
+    Assert-ImmuData ($unique.Count -eq $names.Length) 'service-peer-direct-names'
+    $hashes=foreach($name in Get-RetainedDirectSources){
+        Assert-ImmuData ($exact.Contains($name)) 'service-peer-direct-source'
+        $digest=$SourcePins[$name].sha256
+        Assert-ImmuData ($digest -is [string] -and $digest -cmatch '\A[a-f0-9]{64}\z') 'service-peer-direct-digest'
+        $digest
+    }
+    return $hashes -join ','
+}
+# Standalone generated profiles already have a comparison snapshot. Reuse
+# all six shared hashes. An admitted peer must never use this fallback.
+function Get-StandaloneDirectPins([string]$Repository,[string]$ComparisonPins){
+    $hashes=$ComparisonPins.Split(',')
+    $workers=Get-HistoricalComparisonSources
+    Assert-ImmuData ($hashes.Count -eq $workers.Count) 'standalone-comparison-count'
+    $selected=@{}
+    for($i=0;$i -lt $workers.Count;$i++){$selected[$workers[$i]]=@{sha256=$hashes[$i]}}
+    foreach($name in Get-RetainedDirectSources){
+        if(-not $selected.ContainsKey($name)){
+            $selected[$name]=Get-HistoricalInputFileHash (Join-Path $Repository $name) 1048576
+        }
+    }
+    return New-RetainedDirectPins $selected
+}
+function Get-RetainedDirectArguments([string]$Pilot,[string]$Pins,[string]$Mode,[string[]]$Operation=@()){
+    Assert-ImmuData ($Pins -cmatch '\A[0-9a-f]{64}(,[0-9a-f]{64}){9}\z') 'direct-input-pins'
+    $names=Get-RetainedDirectSources
+    $hashes=$Pins.Split(',')
+    $selection=switch -CaseSensitive ($Mode){
+        'inventory'{0,1,4,5,6,7,8,9}
+        'historical-observation'{0,1,2,3}
+        'observation'{0,1,2}
+        default{throw 'Direct mode refused.'}
+    }
+    $pairs=foreach($index in $selection){$names[$index].Substring('eng/pilot/'.Length)+'='+$hashes[$index]}
+    # Never interpolate data or paths into the trusted program. The CPython
+    # runtime and standard library remain outside this project-source check.
+    $launcher=@'
+import sys
+import _frozen_importlib_external as external
+
+def code(loader, name):
+    path = loader.get_filename(name)
+    return loader.source_to_code(loader.get_data(path), path)
+
+def refuse(*args):
+    raise ImportError('Sourceless code refused')
+
+def invoke():
+    if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
+        raise ValueError('Isolation required')
+    external.SourceFileLoader.get_code = code
+    external.SourcelessFileLoader.get_code = refuse
+    import hashlib
+    file, manifest, mode = sys.argv[1:4]
+    if not 0 < len(manifest) <= 2048:
+        raise ValueError('Bad manifest')
+    parts = manifest.split(',')
+    pins = dict(pair.split('=') for pair in parts)
+    if len(pins) != len(parts):
+        raise ValueError('Duplicate pin')
+    with open(file, 'rb') as stream:
+        raw = stream.read(1048577)
+    if not 0 < len(raw) <= 1048576 or hashlib.sha256(raw).hexdigest() != pins['historical/retained_source_bootstrap.py']:
+        raise ImportError('Bootstrap mismatch')
+    target = {'__file__': file, '__name__': '_retained_direct'}
+    exec(compile(raw, file, 'exec'), target)
+    target['direct'](pins, mode, sys.argv[4:])
+
+try:
+    invoke()
+except Exception:
+    sys.stderr.write('Direct source entry refused.\n')
+    sys.exit(1)
+'@
+    return @('-I','-S','-B','-c',$launcher,(Join-Path $Pilot 'historical/retained_source_bootstrap.py'),($pairs -join ','),$Mode)+$Operation
+}
 function Get-HistoricalAuditCodeSnapshot([string]$Repository,[string]$Git='git',[switch]$IncludeComparisonWorkerPins,[switch]$IncludeSourcePins){
     $root=Get-ProviderOrdinaryItem $Repository
     Assert-ImmuData ($root.PSIsContainer -and $root.FullName -ceq $Repository) 'controller-code-root'

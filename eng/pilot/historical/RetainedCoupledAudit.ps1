@@ -72,7 +72,7 @@ function Invoke-RetainedCoupledAudit($Namespace,$AuditStore,$Material,[byte[]]$A
         $valueBytes=[Text.Encoding]::UTF8.GetBytes(($values|ConvertTo-Json -Depth 10 -Compress))
         $body=@{sourceBase64=[Convert]::ToBase64String($valueBytes);sourceSha256=(Get-ImmuDataHash $valueBytes);nonce=$Nonce;
             point=$expected.point;producer=$expected.producer}
-        $built=Invoke-NativeBytes $comparisonPython @('-I','-S','-B',(Join-Path $pilot 'historical/retained_source_bootstrap.py'),'historical-observation','build') ([Text.Encoding]::UTF8.GetBytes(($body|ConvertTo-Json -Depth 10 -Compress))) 10
+        $built=Invoke-RetainedHistoricalBuild $body
         Assert-ImmuData ($built.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($built.Stderr)) 'retained-historical-frame'
         $expected=$built.Stdout|ConvertFrom-Json -AsHashtable -Depth 14
     }
@@ -86,8 +86,11 @@ function Invoke-RetainedCoupledAudit($Namespace,$AuditStore,$Material,[byte[]]$A
     $expectedBytes=[Text.Encoding]::UTF8.GetBytes(($expected|ConvertTo-Json -Depth 10 -Compress))
     $frame=@{expectedBase64=[Convert]::ToBase64String($expectedBytes);expectedSha256=(Get-ImmuDataHash $expectedBytes);
         observedBase64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($native|ConvertTo-Json -Depth 16 -Compress)))}
-    $arguments=if($Historical){@('-I','-S','-B',(Join-Path $pilot 'historical/retained_source_bootstrap.py'),'historical-observation','observe')}else{@('-I','-S','-B',(Join-Path $pilot 'historical/retained_source_bootstrap.py'),'observation')}
-    $parsed=Invoke-NativeBytes $comparisonPython $arguments ([Text.Encoding]::UTF8.GetBytes(($frame|ConvertTo-Json -Compress))) 10
+    $bytes=[Text.Encoding]::UTF8.GetBytes(($frame|ConvertTo-Json -Compress))
+    try{
+        $parsed=if($Historical){Invoke-RetainedDataTool 'historical-observation' @('observe') $bytes}
+            else{Invoke-RetainedDataTool 'observation' -Packet $bytes}
+    }finally{[Array]::Clear($bytes)}
     Assert-ImmuData ($parsed.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($parsed.Stderr)) 'retained-coupled-audit-comparison'
     $report=$parsed.Stdout|ConvertFrom-Json -AsHashtable
     Assert-ImmuData ($report.knownEvents -eq 4 -and $report.nativeTransactions -eq 5 -and $report.pointMatched -eq $true -and

@@ -56,13 +56,35 @@ class PythonIsolationTests(unittest.TestCase):
                 self.assertFalse(self.marker.exists())
 
     def test_retained_launch_sites_require_isolated_no_site_prefix(self):
-        for name in ('RetainedServiceUseTransport.ps1', 'RetainedPostgresTarget.ps1',
-                     'RetainedCoupledAudit.ps1', 'RetainedServerStage.ps1'):
-            with self.subTest(name=name):
-                text = (PILOT/'historical'/name).read_text(encoding='utf-8')
-                self.assertIn("@('-I','-S','-B',", text)
-                self.assertIn("retained_source_bootstrap.py", text)
-                self.assertNotIn("@('-B',", text)
+        def source(name):
+            path = PILOT / 'historical' / ('Retained' + name + '.ps1')
+            return ' '.join(path.read_text(encoding='utf-8-sig').split())
+
+        target = source('PostgresTarget')
+        audit = source('CoupledAudit')
+        server = source('ServerStage')
+        peer = source('ServiceUseTransport')
+        pins = (PILOT / 'HistoricalAuditInputPins.ps1').read_text(encoding='utf-8-sig')
+        prefix = "@('-I','-S','-B'"
+        wrapper = 'retained_source_bootstrap.py'
+        self.assertIn(prefix + ",'-c',$launcher,(Join-Path $Pilot 'historical/" + wrapper + "')", pins)
+        self.assertIn(prefix + ",(Join-Path $pilot 'historical/" + wrapper + "'),'historical-observation',$Mode", target)
+        self.assertIn(prefix + ",(Join-Path $PSScriptRoot '" + wrapper + "'),'catalog')", peer)
+        self.assertEqual(2, peer.count(prefix + ")+$entry+@("))
+        self.assertIn("$vector=Get-RetainedDirectArguments $pilot $directPins $Mode $Operation", target)
+        self.assertIn("Invoke-NativeBytes $comparisonPython $vector $Packet 10 -ObserveBeforeInput", target)
+        self.assertIn("Invoke-RetainedDataTool 'historical-observation' @('build') $bytes", target)
+        for operation in ('sql', 'readback'):
+            self.assertIn(f"Invoke-RetainedDataTool 'inventory' @('{operation}','--database',$database)", target)
+        for stage in (audit, server):
+            self.assertIn("Invoke-RetainedHistoricalBuild $body", stage)
+            self.assertNotIn(wrapper, stage)
+        self.assertIn("Invoke-RetainedDataTool 'historical-observation' @('observe') $bytes", audit)
+        self.assertIn("Invoke-RetainedDataTool 'observation' -Packet $bytes", audit)
+        for script, launches in ((peer, 2), (target, 1), (audit, 0), (server, 0)):
+            self.assertEqual(launches, script.count('Invoke-NativeBytes'))
+            self.assertNotIn("@('-B',", script)
+            self.assertNotIn('Start-Process', script)
 
 
 if __name__ == '__main__':

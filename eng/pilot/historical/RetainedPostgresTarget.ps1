@@ -24,6 +24,11 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     $comparisonPins=if($admitted){
         Get-RetainedServiceComparisonPins $AuditStage.AdmissionPeer $Repository $Python $Payload.capture.nonce
     }else{Get-HistoricalComparisonPins $Repository}
+    $directNonce=if($admitted){$Payload.capture.nonce}else{$null}
+    $directPeer=if($admitted){$AuditStage.AdmissionPeer}else{$null}
+    $directPins=if($admitted){
+        Get-RetainedServiceComparisonPins $directPeer $Repository $comparisonPython $directNonce -Direct
+    }else{Get-StandaloneDirectPins $Repository $comparisonPins}
     $codeSnapshot=@{comparisonSourcePins=$comparisonPins}
     $copy=@{};$captureJson=$Payload.capture|ConvertTo-Json -Depth 12 -Compress
     $capturePin=Get-ImmuDataHash ([Text.Encoding]::UTF8.GetBytes($captureJson))
@@ -181,11 +186,35 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
             if($null -ne $meter['probePlan'] -and $Arguments[2] -cin @('find','sha256sum')){$meter.probeChecks++}
             return $reply
         }
+        # Local child liveness is separate from the coordinator wire counters.
+        # This path sends no Docker command or extra status message.
+        function Confirm-RetainedDataTool{
+            if($null -ne $externalController){Assert-RetainedControllerPipe $externalController}
+            Assert-ImmuData ($clock.IsRunning -and $clock.Elapsed.TotalSeconds -lt 75 -and $null -ne $peer -and
+                -not $peer.holder.HasExited -and $peer.workAdmitted -and $peer.workRequests -eq 1 -and
+                -not $peer.expiredLiveCleanup -and $peer.workStatusRequests -lt 256) 'direct-work-window'
+            $peer.cancel.Token.ThrowIfCancellationRequested()
+            if($admitted){
+                Assert-ImmuData ([object]::ReferenceEquals($AuditStage.AdmissionPeer,$directPeer)) 'direct-admission-peer'
+                $active=Get-RetainedServiceComparisonPins $directPeer $Repository $comparisonPython $directNonce -Direct
+                Assert-ImmuData ([StringComparer]::Ordinal.Equals($active,$directPins)) 'direct-source-context'
+            }
+        }
+        function Invoke-RetainedDataTool([string]$Mode,[string[]]$Operation=@(),[byte[]]$Packet=$null){
+            $vector=Get-RetainedDirectArguments $pilot $directPins $Mode $Operation
+            Confirm-RetainedDataTool
+            return Invoke-NativeBytes $comparisonPython $vector $Packet 10 -ObserveBeforeInput -ObserveProcess {Confirm-RetainedDataTool}
+        }
+        function Invoke-RetainedHistoricalBuild($Body){
+            $bytes=[Text.Encoding]::UTF8.GetBytes(($Body|ConvertTo-Json -Depth 10 -Compress))
+            try{return Invoke-RetainedDataTool 'historical-observation' @('build') $bytes}
+            finally{[Array]::Clear($bytes)}
+        }
         function Read-RetainedInventory([ValidateSet('fleetory','fleetory_signer')][string]$database){
-            $sql=Invoke-NativeBytes $Python @('-I','-S','-B',(Join-Path $pilot 'historical/retained_source_bootstrap.py'),'inventory','sql','--database',$database) -TimeoutSeconds 10
+            $sql=Invoke-RetainedDataTool 'inventory' @('sql','--database',$database)
             Assert-ImmuData ($sql.ExitCode-eq0-and[string]::IsNullOrWhiteSpace($sql.Stderr)) 'retained-pg-readback-sql'
             $native=Pg-Sql $database ('inventory-'+$database) -InventoryPacket $sql.StdoutBytes
-            $decoded=Invoke-NativeBytes $Python @('-I','-S','-B',(Join-Path $pilot 'historical/retained_source_bootstrap.py'),'inventory','readback','--database',$database) $native.StdoutBytes 10
+            $decoded=Invoke-RetainedDataTool 'inventory' @('readback','--database',$database) $native.StdoutBytes
             Assert-ImmuData ($decoded.ExitCode-eq0-and[string]::IsNullOrWhiteSpace($decoded.Stderr)) 'retained-pg-readback-parser'
             $value=$decoded.Stdout|ConvertFrom-Json -AsHashtable -Depth 20
             foreach($field in @('inventorySha256','securitySha256')){

@@ -1,8 +1,8 @@
 #requires -Version 7.3
 # Bounded binary stdin/stdout; callers must keep credentials out of Arguments.
 . (Join-Path $PSScriptRoot 'PilotCaptureStream.ps1')
-function Close-PilotNativeResources([object[]]$Resources, [Exception]$OperationFailure) {
-    $failure = $null
+function Close-PilotNativeResources([object[]]$Resources, [Exception]$OperationFailure, [Exception]$TerminationFailure = $null) {
+    $failure = $TerminationFailure
     foreach ($resource in $Resources) {
         if ($null -eq $resource) { continue }
         try { $resource.Dispose() }
@@ -16,7 +16,29 @@ function Close-PilotNativeResources([object[]]$Resources, [Exception]$OperationF
     throw $failure
 }
 
-function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]] $InputBytes = $null, [int] $TimeoutSeconds = 90, [scriptblock] $ObserveProcess = $null, [switch] $ClassicDockerEnvironment, [switch] $DockerClientEnvironment, [object] $ExecutableLease = $null, [int] $OutputLimit = 67108864) {
+function Stop-PilotNativeExchange($Child, [object[]]$Transfers) {
+    $terminated = $false
+    try {
+        if (-not $Child.HasExited) { $Child.Kill($true) }
+    }
+    catch {
+        # The child may have exited concurrently. Only the original handle can confirm exit.
+    }
+    try { $terminated = $Child.HasExited -or $Child.WaitForExit(2000) }
+    catch { $terminated = $false }
+    foreach ($transfer in $Transfers) {
+        if ($null -eq $transfer -or $transfer.IsCompleted) { continue }
+        try { $null = $transfer.Wait(2000) }
+        catch {
+            # Killing a writer can fault an in-flight copy. A fault is terminal, a timeout is not.
+        }
+        if (-not $transfer.IsCompleted) { $terminated = $false }
+    }
+    if (-not $terminated) { throw 'Native child or transfer termination unconfirmed.' }
+}
+
+function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]] $InputBytes = $null, [int] $TimeoutSeconds = 90, [scriptblock] $ObserveProcess = $null, [switch] $ClassicDockerEnvironment, [switch] $DockerClientEnvironment, [object] $ExecutableLease = $null, [int] $OutputLimit = 67108864, [switch] $ObserveBeforeInput) {
+    if ($ObserveBeforeInput -and $null -eq $ObserveProcess) { throw 'Pre-input check requires an observer.' }
     if($OutputLimit -lt 1 -or $OutputLimit -gt 67108864){throw 'Native output limit outside original bound.'}
     if ($ClassicDockerEnvironment -and $DockerClientEnvironment) { throw 'Native Docker environment modes are mutually exclusive.' }
     $start = [Diagnostics.ProcessStartInfo]::new()
@@ -64,8 +86,14 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
         $stderrReader = $process.StandardError.BaseStream
         $stdoutTask = $stdoutReader.CopyToAsync($stdout)
         $stderrTask = $stderrReader.CopyToAsync($stderr)
-        if ($null -ne $InputBytes -and $InputBytes.Length -gt 0) {
+        if ($ObserveBeforeInput -or ($null -ne $InputBytes -and $InputBytes.Length -gt 0)) {
             $stdinStream = $process.StandardInput.BaseStream
+        }
+        if ($ObserveBeforeInput) {
+            $null = & $ObserveProcess $process $observationCancel.Token
+            $observationCancel.Token.ThrowIfCancellationRequested()
+        }
+        if ($null -ne $InputBytes -and $InputBytes.Length -gt 0) {
             $writeTask = $stdinStream.WriteAsync($InputBytes,0,$InputBytes.Length)
             $inputClosed = $false
         } else {
@@ -111,18 +139,14 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
         throw
     }
     finally {
+        $terminationFailure = $null
         try {
-            if ($processStarted -and -not $process.HasExited) {
-                try { $process.Kill($true) } catch { }
-                try { $null = $process.WaitForExit(2000) } catch { }
-            }
-            foreach ($task in @($stdoutTask,$stderrTask,$writeTask)) {
-                if ($null -ne $task -and -not $task.IsCompleted) { try { $null = $task.Wait(2000) } catch { } }
-            }
+            if ($processStarted) { Stop-PilotNativeExchange $process @($stdoutTask,$stderrTask,$writeTask) }
         }
+        catch { $terminationFailure = $_.Exception }
         finally {
             $stopwatch.Stop()
-            Close-PilotNativeResources @($stdinStream, $stdoutReader, $stderrReader, $observationCancel, $stdout, $stderr, $process) $operationFailure
+            Close-PilotNativeResources @($stdinStream, $stdoutReader, $stderrReader, $observationCancel, $stdout, $stderr, $process) $operationFailure $terminationFailure
         }
     }
 }

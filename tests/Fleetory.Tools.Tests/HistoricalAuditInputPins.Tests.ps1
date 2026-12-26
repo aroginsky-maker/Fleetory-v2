@@ -65,6 +65,13 @@ try{
         'eng/pilot/recovery_files.py','eng/pilot/fresh_server_pair.py','eng/pilot/audit_archive.py',
         'eng/pilot/historical/retained_source_bootstrap.py')
     Check (((Get-HistoricalComparisonSources) -join ',') -ceq ($workers -join ','))
+    $direct=@(Get-RetainedDirectSources)
+    Check ($direct.Count -eq 10 -and @($direct | Select-Object -Unique).Count -eq 10)
+    foreach($name in $direct){Check ($name -cmatch '^eng/pilot/.+\.py$')}
+    $extra=@($direct | Where-Object {$_ -cnotin $workers})
+    Check ($extra.Count -eq 4)
+    foreach($name in $extra){Write-Fixture $name ('fixture '+$name)}
+    Git-Fixture (@('add','--')+$extra)
     foreach($name in $workers){Write-Fixture $name ('fixture '+$name)}
     Git-Fixture (@('add','--')+$workers[0..8])
     Refused {Get-HistoricalAuditCodeSnapshot $repo -IncludeComparisonWorkerPins}
@@ -78,6 +85,38 @@ try{
     Check ($workerSnapshot.comparisonSourcePins -ceq ($workerHashes -join ','))
     Check ((Get-HistoricalComparisonPins $repo) -ceq $workerSnapshot.comparisonSourcePins)
     Assert-HistoricalComparisonPins $repo $workerSnapshot.comparisonSourcePins
+    $expectedDirect=@(foreach($name in $direct){
+        (Get-FileHash -LiteralPath (Join-Path $repo $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+    }) -join ','
+    Check ($expectedDirect -cmatch '^[0-9a-f]{64}(,[0-9a-f]{64}){9}\z')
+    Check ((Get-StandaloneDirectPins $repo $workerSnapshot.comparisonSourcePins) -ceq $expectedDirect)
+    $synthetic=@(foreach($i in 0..9){([string]$i)*64}) -join ','
+    $rootPath=Join-Path $repo 'eng/pilot'
+    $cases=@(
+        @{mode='inventory'; ops=@('sql','--database','fleetory'); indexes=@(0,1,4,5,6,7,8,9)},
+        @{mode='historical-observation'; ops=@('build'); indexes=@(0,1,2,3)},
+        @{mode='observation'; ops=@(); indexes=@(0,1,2)}
+    )
+    foreach($case in $cases){
+        $vector=Get-RetainedDirectArguments $rootPath $synthetic $case.mode $case.ops
+        Check ($vector.Count -eq 8+$case.ops.Count -and ($vector[0..3] -join ' ') -ceq '-I -S -B -c')
+        Check ($vector[5] -ceq (Join-Path $repo $direct[0]) -and $vector[7] -ceq $case.mode)
+        $digest=Get-ImmuDataHash ([Text.Encoding]::UTF8.GetBytes($vector[4].Replace("`r`n","`n")))
+        Check ($digest -ceq 'a8b7e300433001da30133ba3c003975782c25afe4ab8b264a06a241be8293cb9')
+        $parts=$vector[6].Split(',')
+        Check ($parts.Length -eq $case.indexes.Count)
+        for($j=0;$j -lt $case.indexes.Count;$j++){
+            $i=$case.indexes[$j]
+            Check ($parts[$j] -ceq ($direct[$i].Substring(10)+'='+([string]$i)*64))
+        }
+        for($j=0;$j -lt $case.ops.Count;$j++){Check ($vector[8+$j] -ceq $case.ops[$j])}
+    }
+    foreach($bad in @('','x',($synthetic+"`n"),($synthetic.Substring(1)),($synthetic.Replace('1','A')))){
+        Refused {Get-RetainedDirectArguments $rootPath $bad 'inventory'}
+    }
+    foreach($bad in @('peer','catalog','INVENTORY','historical-observation.py')){
+        Refused {Get-RetainedDirectArguments $rootPath $synthetic $bad}
+    }
     Write-Fixture $workers[9] 'changed bootstrap'
     Refused {Assert-HistoricalComparisonPins $repo $workerSnapshot.comparisonSourcePins}
     $updatedWorkers=Get-HistoricalAuditCodeSnapshot $repo -IncludeComparisonWorkerPins -IncludeSourcePins
@@ -100,7 +139,23 @@ try{
     }
     $nonce=[Guid]::NewGuid().ToString('D')
     $catalog=@{schema='fleetory.retained-code-lease-plan.v1';nonce=$nonce;revision=$workerSnapshot.revision;sourcePins=[ordered]@{}}
-    foreach($name in ($workers[9..0]+@('eng/Probe.cs'))){$catalog.sourcePins[$name]=$workerSnapshot.sourcePins[$name].Clone()}
+    foreach($name in ($workers[9..0]+$extra+@('eng/Probe.cs'))){$catalog.sourcePins[$name]=$workerSnapshot.sourcePins[$name].Clone()}
+    Check ((New-RetainedDirectPins -SourcePins $catalog.sourcePins) -ceq $expectedDirect)
+    foreach($name in $extra){
+        $original=$catalog.sourcePins[$name]
+        $catalog.sourcePins.Remove($name)
+        Denied {New-RetainedDirectPins -SourcePins $catalog.sourcePins} 'direct-source'
+        Denied {New-RetainedComparisonBinding $workerSnapshot (New-TestCatalog $catalog) $nonce $repo 'python'} 'direct-source'
+        $catalog.sourcePins[$name.ToUpperInvariant()]=$original
+        Denied {New-RetainedDirectPins -SourcePins $catalog.sourcePins} 'direct-source'
+        Denied {New-RetainedComparisonBinding $workerSnapshot (New-TestCatalog $catalog) $nonce $repo 'python'} 'catalog-source'
+        $catalog.sourcePins.Remove($name.ToUpperInvariant())
+        foreach($wrong in @(42,('A'*64),('a'*63),('f'*64+"`n"))){
+            $catalog.sourcePins[$name]=@{sha256=$wrong;bytes=$original.bytes}
+            Denied {New-RetainedDirectPins -SourcePins $catalog.sourcePins} 'direct-digest'
+        }
+        $catalog.sourcePins[$name]=$original
+    }
     $code=New-TestCatalog $catalog
     $binding=New-RetainedComparisonBinding $workerSnapshot $code $nonce $repo 'python'
     Check ($binding.pins -ceq $workerSnapshot.comparisonSourcePins)
@@ -142,6 +197,8 @@ try{
         $peer.pins=$updatedWorkers.comparisonSourcePins
         $captured=Get-RetainedServiceComparisonPins $peer $repo 'python' $nonce
         Check ($captured -ceq $workerSnapshot.comparisonSourcePins)
+        Check ((Get-RetainedServiceComparisonPins $peer $repo 'python' $nonce -Direct) -ceq $expectedDirect)
+        Denied {Get-RetainedServiceComparisonPins $peer $repo 'Python' $nonce -Direct} 'comparison-context'
         Refused {Assert-HistoricalComparisonPins $repo $captured}
         Denied {Get-RetainedServiceComparisonPins ($peer.Clone()) $repo 'python' $nonce} 'unregistered'
         Denied {Get-RetainedServiceComparisonPins $peer $repo 'Python' $nonce} 'comparison-context'

@@ -29,6 +29,10 @@
             if (-not $Condition) { throw "Audit data fixture refused: $Category" }
         }
         function Get-HistoricalComparisonPins { 'fixture' }
+        function Get-StandaloneDirectPins($Root, $Comparison) {
+            if ($Root -cne $fixture.FullName -or $Comparison -cne 'fixture') { throw 'Unexpected standalone context.' }
+            'fixture-direct'
+        }
         function Assert-PgDataPacket {}
         function New-RetainedDeliveryPolicy { @{} }
         function Invoke-Docker {

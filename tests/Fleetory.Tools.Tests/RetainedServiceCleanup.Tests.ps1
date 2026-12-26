@@ -189,5 +189,69 @@ foreach($both in $true,$false){
     }
     if($failure.GetBaseException().Message -cne 'Generated release fault.'){throw 'Release fault lost.'}
 }
+# A pre-input refusal must release the three exact pipe handles without waiting
+# for a first periodic observation or passing a byte to the child.
+function Test-NativeInputBoundary {
+    $exe=Join-Path $PSHOME $(if($IsWindows){'pwsh.exe'}else{'pwsh'})
+    $arguments=@('-NoProfile','-NoLogo','-NonInteractive','-Command','[Console]::Write([Console]::In.ReadToEnd())')
+    $packet=[byte[]]@(65,66)
+    foreach($refuse in $true,$false){
+        $sample=@{calls=0}
+        $observe={
+            param($child,$token)
+            $token.ThrowIfCancellationRequested()
+            $sample.calls++
+            if($sample.calls -eq 1){
+                $sample.stdin=Get-ObservedPipeHandle $child.StandardInput.BaseStream
+                $sample.stdout=Get-ObservedPipeHandle $child.StandardOutput.BaseStream
+                $sample.stderr=Get-ObservedPipeHandle $child.StandardError.BaseStream
+                if($sample.stdin.IsClosed -or $child.HasExited){throw 'Input already closed.'}
+                if($refuse){throw 'Generated pre-input refusal.'}
+            }
+            if($child.HasExited){$sample.exited=$true}
+            'discard observation output'
+        }
+        $failure=''
+        try{$reply=Invoke-NativeBytes $exe $arguments $packet 8 -ObserveBeforeInput -ObserveProcess $observe}
+        catch{$failure=$_.Exception.Message}
+        if($refuse){
+            if($failure -cne 'Generated pre-input refusal.' -or $sample.calls -ne 1){throw 'Lost pre-input refusal.'}
+        }elseif($failure -or $reply.ExitCode -ne 0 -or $reply.Stdout -cne 'AB' -or
+                $sample.calls -lt 2 -or -not $sample.exited){throw 'Pre-input delivery failed.'}
+        if(-not ($sample.stdin.IsClosed -and $sample.stdout.IsClosed -and $sample.stderr.IsClosed)){throw 'Pre-input handles retained.'}
+    }
+    $failure=''
+    try{$null=Invoke-NativeBytes 'unused' @() -ObserveBeforeInput}catch{$failure=$_.Exception.Message}
+    if($failure -cne 'Pre-input check requires an observer.'){throw 'Missing observer accepted.'}
+}
+Test-NativeInputBoundary
+foreach($failAt in 'child','transfer'){
+    $child=[pscustomobject]@{HasExited=$failAt -cne 'child';waits=0}
+    Add-Member -InputObject $child -MemberType ScriptMethod -Name Kill -Value {throw 'Generated child failure.'}
+    Add-Member -InputObject $child -MemberType ScriptMethod -Name WaitForExit -Value {
+        param($Milliseconds)
+        if($Milliseconds -ne 2000){throw 'Unexpected child wait.'}
+        $this.waits++
+        return $false
+    }
+    $copy=[pscustomobject]@{IsCompleted=$failAt -cne 'transfer';waits=0}
+    Add-Member -InputObject $copy -MemberType ScriptMethod -Name Wait -Value {
+        param($Milliseconds)
+        if($Milliseconds -ne 2000){throw 'Unexpected transfer wait.'}
+        $this.waits++
+        return $false
+    }
+    $cause=$null
+    try{Stop-PilotNativeExchange $child @($copy)}catch{$cause=$_.Exception}
+    if($null -eq $cause -or $cause.Message -cne 'Native child or transfer termination unconfirmed.' -or
+       ($copy.waits+$child.waits) -ne 1){throw 'Unconfirmed exit accepted.'}
+    $later=[IO.MemoryStream]::new()
+    $initial=[OperationCanceledException]::new('Generated cancellation.')
+    $aggregate=$null
+    try{Close-PilotNativeResources @($later) $initial $cause}catch{$aggregate=$_.Exception}
+    if($later.CanWrite -or $aggregate -isnot [AggregateException] -or $aggregate.InnerExceptions.Count -ne 2 -or
+       -not [object]::ReferenceEquals($aggregate.InnerExceptions[1],$cause)){throw 'Lost termination failure.'}
+}
+Write-Output 'NATIVE INPUT PASS: 2 children, 6 closed handles, missing observer and 2 unconfirmed stops refused.'
 Write-Output 'NATIVE PIPE CLOSE PASS: 3 child cases, 7 closed handles, 2 release faults.'
 Write-Output "RETAINED PEER CLEANUP PASS: $checks assertions, 2 start windows, 8 substituted handles refused."

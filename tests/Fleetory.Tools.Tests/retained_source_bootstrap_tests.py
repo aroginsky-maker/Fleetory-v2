@@ -1,5 +1,7 @@
 """Exercise the fixed bootstrap with real generated source and stale caches."""
 from pathlib import Path
+import hashlib
+import json
 import os
 import py_compile
 import subprocess
@@ -113,6 +115,108 @@ class SourceBootstrapTests(unittest.TestCase):
         self.assertEqual(0,result.returncode,result.stderr)
         self.assertGreater(len(result.stdout),100)
         self.assertEqual(b'',result.stderr)
+
+
+class DirectSourceTests(unittest.TestCase):
+    common = ('historical/retained_source_bootstrap.py', 'fresh_server_pair.py')
+    sources = {
+        'inventory': common + ('pg_inventory_v2.py', 'audit_archive.py', 'identity_backup.py',
+                               'retained_pair_review.py', 'recovery_composition.py', 'recovery_files.py'),
+        'observation': common + ('audit_observation.py',),
+        'historical-observation': common + ('historical_audit_observation.py', 'audit_observation.py'),
+    }
+    inventory_args = ('sql', '--database', 'fleetory')
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='fleetory-direct-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.pilot = self.root / 'eng/pilot'
+        self.wrapper = self.pilot / self.common[0]
+        self.wrapper.parent.mkdir(parents=True)
+        self.wrapper.write_bytes(BOOTSTRAP.read_bytes())
+        script = (PILOT / 'HistoricalAuditInputPins.ps1').read_text(encoding='utf-8-sig')
+        self.launcher = script.split('function Get-RetainedDirectArguments', 1)[1].split(
+            "$launcher=@'\n", 1)[1].split("\n'@", 1)[0]
+        self.entry = """import json, sys
+print('entered', flush=True)
+from fresh_server_pair import VALUE
+print(json.dumps([__file__, sys.argv, VALUE]))
+"""
+        for name in self.sources['inventory'][1:]:
+            (self.pilot / name).write_text("VALUE = 'original'\n")
+        for mode in self.sources:
+            (self.pilot / TARGETS[mode]).write_text(self.entry)
+
+    def manifest(self, mode):
+        def pin(name):
+            return hashlib.sha256((self.pilot / name).read_bytes()).hexdigest()
+        return ','.join(f'{name}={pin(name)}' for name in self.sources[mode])
+
+    def launch(self, mode, args, manifest):
+        return subprocess.run([sys.executable, '-I', '-S', '-B', '-c', self.launcher,
+                               str(self.wrapper), manifest, mode, *args],
+                              cwd=self.root, capture_output=True, timeout=15)
+
+    def refused(self, mode, args, manifest):
+        result = self.launch(mode, args, manifest)
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(b'', result.stdout)
+        self.assertEqual(b'Direct source entry refused.', result.stderr.strip())
+
+    def success(self, mode, args):
+        result = self.launch(mode, args, self.manifest(mode))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'', result.stderr)
+        marker, output = result.stdout.splitlines()
+        self.assertEqual(b'entered', marker)
+        target = str(self.pilot / TARGETS[mode])
+        self.assertEqual([target, [target, *args], 'original'], json.loads(output))
+
+    def test_direct_modes(self):
+        for mode, args in [('inventory', self.inventory_args), ('observation', ()),
+                           ('historical-observation', ('build',))]:
+            with self.subTest(mode=mode):
+                self.success(mode, args)
+
+    def test_direct_rejects_unsupported_operations(self):
+        for mode, args in [('peer', ()), ('inventory', ('restore', '--database', 'fleetory')),
+                           ('inventory', ('sql', '--database', 'other')),
+                           ('observation', ('extra',)), ('historical-observation', ('build', 'extra'))]:
+            with self.subTest(mode=mode, args=args):
+                self.refused(mode, args, self.manifest(mode if mode in self.sources else 'observation'))
+
+    def test_direct_rejects_malformed_manifest(self):
+        valid = self.manifest('observation')
+        first, rest = valid.split(',', 1)
+        for invalid in ('', valid + ',' + first, valid + ',extra.py=' + '0' * 64,
+                        first + ',broken', first + ',' + rest[:-1] + 'Z',
+                        first + ',' + rest.split(',', 1)[1]):
+            with self.subTest(manifest=invalid):
+                self.refused('observation', (), invalid)
+
+    def test_direct_checks_every_source_before_execution(self):
+        manifest = self.manifest('inventory')
+        for name in (self.common[0], TARGETS['inventory'], 'recovery_files.py'):
+            with self.subTest(name=name):
+                path = self.pilot / name
+                original = path.read_bytes()
+                path.write_bytes(b"print('changed')\n" + original)
+                self.refused('inventory', self.inventory_args, manifest)
+                path.write_bytes(original)
+        (self.pilot / 'recovery_files.py').unlink()
+        self.refused('inventory', self.inventory_args, manifest)
+
+    def test_direct_import_uses_verified_bytes_after_replacement(self):
+        target = self.pilot / TARGETS['observation']
+        target.write_text("""from pathlib import Path
+source = Path(__file__).with_name('fresh_server_pair.py')
+replacement = source.with_suffix('.tmp')
+replacement.write_text("VALUE = 'changed'\\n")
+replacement.replace(source)
+""" + self.entry)
+        self.success('observation', ())
+        self.assertEqual("VALUE = 'changed'\n", (self.pilot / 'fresh_server_pair.py').read_text())
 
 
 if __name__=='__main__':unittest.main()
