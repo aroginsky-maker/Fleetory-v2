@@ -39,14 +39,28 @@ This is a security contract, **not** the PHASE 8 Agent wire protocol. Private si
 
 On Unix, existing replay database, WAL and shared-memory files must also deny group/other write permission. These modes are checked at construction and before each consumption without silently repairing the files. After an operator restores safe permissions, the original replay history remains authoritative. The private directory and file checks are admission guards; service ownership, atomic path custody, hard-link provisioning and protection against replacing or rolling back the complete database remain deployment responsibilities.
 
-SQLite normally removes WAL/SHM when its last connection closes. Replay admission
-tolerates only `FileNotFoundException` for one of those two transient sidecars
-disappearing during inspection; database-file errors, directory errors, unsafe
-ACL/mode and link checks still propagate. It neither deletes files nor resets
-history. The concurrency regression runs 24 rounds of 12 consumers across two
-store instances, checks one acceptance per round and verifies rejection after
-recreation. Windows negative cases retain live WAL/SHM while rejecting exposed
-database and sidecar ACLs; Unix permission regressions remain in place.
+SQLite can remove WAL and SHM files when its last connection closes. Replay
+admission checks file attributes directly. When a sidecar disappears during
+a permission check, or Windows reports access denied during inspection,
+the store checks that path again from the start. Only an explicit
+`FileNotFoundException` from the attribute lookup establishes absence. An
+existing replacement must pass the file type, owner and permission checks
+again. The store retries at most three times per sidecar, with requested
+delays of 1, 2 and 4 ms. A persistent error blocks admission. An unsafe ACL,
+a writable Unix mode, a directory or a link fails immediately.
+
+Only constructor initialization permits a missing database. Consumption
+opens SQLite in read/write mode without creation. A missing database or an
+error reading its permissions stops the operation without retrying the main
+file or resetting history. The caller must preserve the database across
+process restarts.
+
+The concurrency regression runs 24 rounds of 12 consumers across two
+stores and verifies one acceptance per round and rejection after reopening.
+Additional tests cover transient and persistent access denials, disappearance,
+an unsafe replacement, a file replaced by a directory and loss of the main
+database. Windows tests retain live WAL and SHM files while checking exposed
+ACLs. Unix tests check both group and other write permissions.
 The lifecycle is described in the [SQLite WAL documentation](https://sqlite.org/wal.html#the_wal_file).
 
 Agent trust-key reads enforce the 1-KiB limit on the bytes obtained from one

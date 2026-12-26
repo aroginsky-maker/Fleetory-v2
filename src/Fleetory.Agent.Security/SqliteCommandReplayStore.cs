@@ -21,17 +21,19 @@ public sealed class SqliteCommandReplayStore : ICommandReplayStore
         _databasePath = Path.GetFullPath(databasePath);
         _directory = Path.GetDirectoryName(_databasePath)!;
         ValidateDirectory();
-        ValidateExistingFiles(_databasePath);
+        ValidateExistingFiles(_databasePath, ValidatePermissions, initializing: true);
 
-        _connectionString = new SqliteConnectionStringBuilder
+        var settings = new SqliteConnectionStringBuilder
         {
             DataSource = _databasePath,
-            Mode = SqliteOpenMode.ReadWriteCreate,
+            Mode = SqliteOpenMode.ReadWrite,
             Pooling = false,
             DefaultTimeout = 10
-        }.ToString();
-
-        using var connection = OpenConnection();
+        };
+        // Consumption must never recreate a database lost after admission.
+        _connectionString = settings.ToString();
+        settings.Mode = SqliteOpenMode.ReadWriteCreate;
+        using var connection = OpenConnection(settings.ToString());
         using var command = connection.CreateCommand();
         command.CommandText = """
             CREATE TABLE IF NOT EXISTS consumed_commands (
@@ -44,7 +46,7 @@ public sealed class SqliteCommandReplayStore : ICommandReplayStore
             );
             """;
         command.ExecuteNonQuery();
-        ValidateExistingFiles(_databasePath);
+        ValidateExistingFiles(_databasePath, ValidatePermissions);
     }
 
     public async ValueTask<bool> TryConsumeAsync(
@@ -61,7 +63,7 @@ public sealed class SqliteCommandReplayStore : ICommandReplayStore
         }
 
         ValidateDirectory();
-        ValidateExistingFiles(_databasePath);
+        ValidateExistingFiles(_databasePath, ValidatePermissions);
 
         await using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
@@ -128,9 +130,9 @@ public sealed class SqliteCommandReplayStore : ICommandReplayStore
         }
     }
 
-    private SqliteConnection OpenConnection()
+    private static SqliteConnection OpenConnection(string connectionString)
     {
-        var connection = new SqliteConnection(_connectionString);
+        var connection = new SqliteConnection(connectionString);
         try
         {
             connection.Open();
@@ -144,38 +146,73 @@ public sealed class SqliteCommandReplayStore : ICommandReplayStore
         }
     }
 
-    private static void ValidateExistingFiles(string databasePath)
+    internal static void ValidateExistingFiles(
+        string databasePath, Action<string> validatePermissions, bool initializing = false)
     {
-        foreach (var path in new[] { databasePath, databasePath + "-wal", databasePath + "-shm" })
+        if (CheckFileType(databasePath, allowMissing: initializing))
+        {
+            validatePermissions(databasePath);
+        }
+
+        ValidateSidecar(databasePath + "-wal", validatePermissions);
+        ValidateSidecar(databasePath + "-shm", validatePermissions);
+    }
+
+    private static bool CheckFileType(string path, bool allowMissing)
+    {
+        FileAttributes attributes;
+        try
+        {
+            // File.Exists also returns false for access errors.
+            attributes = File.GetAttributes(path);
+        }
+        catch (FileNotFoundException) when (allowMissing)
+        {
+            return false;
+        }
+
+        if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+        {
+            throw new InvalidOperationException("Replay storage requires a regular file without symbolic links.");
+        }
+
+        return true;
+    }
+
+    private static void ValidateSidecar(string path, Action<string> validatePermissions)
+    {
+        const int maxRetries = 3;
+        for (var attempt = 0; ; attempt++)
         {
             try
             {
-                if (!File.Exists(path))
+                if (CheckFileType(path, allowMissing: true))
                 {
-                    continue;
+                    validatePermissions(path);
                 }
 
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                {
-                    throw new InvalidOperationException("Replay storage must not use a symbolic link.");
-                }
-
-                if (OperatingSystem.IsWindows())
-                {
-                    WindowsAgentStorageAcl.ValidateFile(path, "Replay storage file");
-                }
-                else if ((File.GetUnixFileMode(path) &
-                          (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
-                {
-                    throw new InvalidOperationException("Replay storage file permissions are too broad.");
-                }
+                return;
             }
-            catch (FileNotFoundException) when (!path.Equals(databasePath, StringComparison.Ordinal))
+            catch (Exception error) when (attempt < maxRetries &&
+                (error is FileNotFoundException ||
+                 (OperatingSystem.IsWindows() && error is UnauthorizedAccessException)))
             {
-                // SQLite removes WAL/SHM when the last connection closes. Their
-                // disappearance during inspection is equivalent to initial absence.
-                continue;
+                // SQLite can close its last connection between the two checks.
+                // Recheck the whole path. A denied ACL never establishes absence.
+                Thread.Sleep(1 << attempt);
             }
+        }
+    }
+
+    private static void ValidatePermissions(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            WindowsAgentStorageAcl.ValidateFile(path, "Replay storage file");
+        }
+        else if ((File.GetUnixFileMode(path) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+        {
+            throw new InvalidOperationException("Replay storage file permissions are too broad.");
         }
     }
 
