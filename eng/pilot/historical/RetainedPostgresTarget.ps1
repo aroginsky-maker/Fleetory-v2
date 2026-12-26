@@ -11,7 +11,6 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     . (Join-Path $pilot 'historical/RetainedConfiguration.ps1')
     . (Join-Path $pilot 'historical/RetainedInFlightSql.ps1')
     . (Join-Path $pilot 'historical/RetainedInFlightRestore.ps1')
-    $probePlan=$null
     $serverEnabled=$null -ne $AuditStage -and $AuditStage.ContainsKey('ServerEnabled') -and $AuditStage.ServerEnabled
     $configuration=if($null -ne $AuditStage){New-RetainedConfiguration $AuditStage.Material $serverEnabled $AuditStage.Historical}else{$null}
     $configurationPin=if($null -ne $configuration){$configuration.Sha256}else{Get-ImmuDataHash ([Text.Encoding]::UTF8.GetBytes('postgres-only.v1'))}
@@ -50,7 +49,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         Started=[DateTimeOffset]::UtcNow;Id=$null}
     $context.Stores.Add($store);$client=${function:Invoke-Docker};$peer=$null;$proof=$null;$auditContext=$null;$auditStore=$null;$auditProof=$null;$serverProof=$null
     $meter=@{restores=0;sql=0;remove=0;auditRemove=0;copiedClaimsRefused=0;removeReplayRefused=$false;bootstrapped=$false;
-        probeChecks=0;nativeDispatches=0;workInspections=0;controllerLossObserved=$false;workLossProof=$null;configurationWrites=0;configurationDriftRefusals=0;configurationReadonlyRefusals=0}
+        probePlan=$null;probeChecks=0;nativeDispatches=0;workInspections=0;controllerLossObserved=$false;workLossProof=$null;configurationWrites=0;configurationDriftRefusals=0;configurationReadonlyRefusals=0}
     foreach($entry in @{schemaRestores=0;dataRestoreAttempts=0;restoreLockVerified=$false;processObservationChecks=0;inflightPending=$false;inflightObserved=$false;inflightObservationCalls=0;inflightObserver=$null;inflightBirth=$null;inflightNativePid=0;inflightClientExited=$false;inflightAliveAtExternalLoss=$false;lateWorkRefusals=0}.GetEnumerator()){$meter[$entry.Key]=$entry.Value}
     $externalController=if($null -ne $AuditStage -and $AuditStage.ContainsKey('ControllerPipe')){$AuditStage.ControllerPipe}else{$null}
     $externalSql=$null -ne $externalController -and (Get-RetainedControllerFaultPoint $externalController) -ceq 'active-sql'
@@ -127,12 +126,12 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         $auditId=Read-RetainedAuditNamespace $auditContext $auditStore
         $meter.workInspections++
         Confirm-RetainedLiveWork
-        Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $auditId -ExpectedRole audit -ProbePlan $probePlan -InputBytes $InputBytes -ProbeChecks $meter.probeChecks
+        Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $auditId -ExpectedRole audit -ProbePlan $meter['probePlan'] -InputBytes $InputBytes -ProbeChecks $meter['probeChecks']
         Assert-RetainedRestoreInput $Arguments $InputBytes $restorePins
         Assert-RetainedConfigurationInput audit $Arguments $InputBytes $configuration
         $meter.nativeDispatches++
         $reply=Invoke-Docker $Arguments $InputBytes 15 -AllowFailure:$AllowFailure -ObserveProcess ${function:Observe-RetainedNativeProcess}
-        if($null -ne $probePlan -and $Arguments[2] -cin @('find','sha256sum')){$meter.probeChecks++}
+        if($null -ne $meter['probePlan'] -and $Arguments[2] -cin @('find','sha256sum')){$meter.probeChecks++}
         return $reply
     }
     function Read-RetainedInventory([ValidateSet('fleetory','fleetory_signer')][string]$database){
@@ -209,7 +208,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
             $auditStore.Id=Invoke-AuditDataContainerOperation $auditContext $auditStore 'Create' (Get-RetainedAuditArguments $auditContext $auditStore) -TimeoutSeconds 15
             $auditId=Read-RetainedAuditNamespace $auditContext $auditStore
             if($AuditStage.ContainsKey('AdmissionPeer')){
-                $probePlan=Start-RetainedProbeReadback $state $AuditStage.ImageContext $auditId
+                $meter.probePlan=Start-RetainedProbeReadback $state $AuditStage.ImageContext $auditId
             }
         }
         foreach($variant in @(@{context=$context.Clone();store=$store},@{context=$context;store=$store.Clone()})){
@@ -222,7 +221,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
             Arm-RetainedControllerPipe $externalController $plan.nonce
             Wait-RetainedControllerLoss $externalController $peer.cancel.Token $clock
         }
-        $probeProjection=if($null -ne $probePlan){'|'+$probePlan.Projection}else{''}
+        $probeProjection=if($null -ne $meter.probePlan){'|'+$meter.probePlan.Projection}else{''}
         $commitment=[Text.Encoding]::UTF8.GetBytes(($plan.nonce,$context.ImageId,$identifier,$capturePin,
             $Payload.packetSha256['application-postgres'],$Payload.packetSha256['signer-postgres'],
             ($Expected|ConvertTo-Json -Depth 20 -Compress),
@@ -294,7 +293,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
             }
             if($null -ne $AuditStage){
                 $auditArgs=@{Namespace=$auditContext;AuditStore=$auditStore;Material=$AuditStage.Material;Archive=$copy['audit-immudb'];
-                    Snapshot=$copy['audit-export'];Nonce=$Payload.capture.nonce;Point=$AuditStage.Point;ImageContext=$AuditStage.ImageContext;Historical=$AuditStage.Historical;ProbePlan=$probePlan}
+                    Snapshot=$copy['audit-export'];Nonce=$Payload.capture.nonce;Point=$AuditStage.Point;ImageContext=$AuditStage.ImageContext;Historical=$AuditStage.Historical;ProbePlan=$meter.probePlan}
                 $auditProof=Invoke-RetainedCoupledAudit @auditArgs
             }
             if($Flow -ceq 'inflight-sql-exit'){

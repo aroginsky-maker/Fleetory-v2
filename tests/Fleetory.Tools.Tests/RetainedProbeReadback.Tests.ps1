@@ -86,3 +86,43 @@ foreach($bad in 'sub/../Dep.dll','sub/./Dep.dll','sub/.//Dep.dll','sub/Dep.exe',
 }
 if($commands -ne 40 -or $replies -ne 18 -or $denied -ne 64){throw "Probe coverage mismatch $commands $replies $denied"}
 "RETAINED PROBE READBACK PASS $commands command, $replies reply, 6 path refusals"
+
+# Exercise the nested dispatcher without any ambient probe variables.
+function Test-RetainedAuditDispatch {
+    $errors=$null
+    $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $pilot 'historical/RetainedPostgresTarget.ps1'),[ref]$null,[ref]$errors)
+    $nodes=@($tree.FindAll({param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Invoke-RetainedAuditNative'
+    },$true))
+    if($errors.Count -or $nodes.Count -ne 1){throw 'Expected a single audit dispatcher.'}
+    . ([scriptblock]::Create($nodes[0].Extent.Text))
+    function Confirm-RetainedLiveWork {$meter.confirmations++}
+    function Read-RetainedAuditNamespace {return $id}
+    function Assert-RetainedRestoreInput {}
+    function Assert-RetainedConfigurationInput {}
+    function Observe-RetainedNativeProcess {}
+    function Invoke-Docker($Arguments,$InputBytes,$TimeoutSeconds,[switch]$AllowFailure,[scriptblock]$ObserveProcess){
+        if($TimeoutSeconds -ne 15 -or $null -ne $InputBytes -or $null -eq $ObserveProcess){throw 'Unexpected audit transport.'}
+        $meter.deliveries++
+        return $Arguments[2]
+    }
+    $auditContext=$auditStore=$restorePins=$configuration=$null
+    $meter=@{workInspections=0;nativeDispatches=0;confirmations=0;deliveries=0}
+    $legacy=@('exec',$id,'sha256sum','/tool/ServerBackendProbe.dll')
+    if((Invoke-RetainedAuditNative $legacy) -cne 'sha256sum'){throw 'Unbound hash reply lost.'}
+    Refuse {Invoke-RetainedAuditNative $list}
+    $meter.probePlan=$plan
+    $meter.probeChecks=0
+    Refuse {Invoke-RetainedAuditNative $hash}
+    Refuse {Invoke-RetainedAuditNative $legacy}
+    if((Invoke-RetainedAuditNative $list) -cne 'find'){throw 'Inventory reply lost.'}
+    Refuse {Invoke-RetainedAuditNative $run}
+    if((Invoke-RetainedAuditNative $hash) -cne 'sha256sum'){throw 'Digest reply lost.'}
+    Refuse {Invoke-RetainedAuditNative $list}
+    $null=Invoke-RetainedAuditNative $run
+    if($meter.probeChecks -ne 2 -or $meter.deliveries -ne 4 -or $meter.nativeDispatches -ne 4 -or
+        $meter.workInspections -ne 9 -or $meter.confirmations -ne 18){throw 'Audit dispatch counters changed.'}
+}
+Test-RetainedAuditDispatch
+if($denied -ne 69){throw 'Expected five dispatch refusals.'}
+'RETAINED AUDIT DISPATCH PASS 4 deliveries, 5 refusals, 2 readbacks'
