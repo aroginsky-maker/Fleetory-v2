@@ -10,6 +10,14 @@ import uuid
 import retained_service_use_tests as fixture
 
 
+def create_generated_inputs(parent, name):
+    # The runner can expose TEMP through a Windows short name. Expand only
+    # our allocated parent before creating the new private input directory.
+    root = parent.resolve(strict=True) / name
+    root.mkdir(mode=0o700)
+    return root
+
+
 def main(powershell, fault=False, code_drift=False, original=False):
     test = fixture.ServiceUseTests('runTest')
     test.setUp()
@@ -20,8 +28,8 @@ def main(powershell, fault=False, code_drift=False, original=False):
             artifacts.mkdir(exist_ok=True)
             generated = artifacts/('native-pair-'+str(uuid.uuid4()))
             generated.mkdir(mode=0o700)
-        offline = generated/'retained-inputs' if fault else test.root/'offline'
-        offline.mkdir(mode=0o700)
+        offline = (create_generated_inputs(generated, 'retained-inputs') if fault
+                   else create_generated_inputs(test.root, 'offline'))
         references = [entry['path'] for entry in test.fixture.record['selected']] + [test.fixture.source.relative]
         for relative in references:
             target = offline/relative
@@ -44,7 +52,7 @@ def main(powershell, fault=False, code_drift=False, original=False):
             selected,_=policy.legacy.inputs.selection.decode_report(metadata['selection'],policy.H(metadata['selection']))
             export=policy.legacy.inputs.expectations.source_plan({n:metadata[n] for n in ('manifest','checkpoint')},
                 {n:policy.H(metadata[n]) for n in ('manifest','checkpoint')})
-            request['expected']=dict(root=str(offline.resolve()),
+            request['expected']=dict(root=str(offline),
                 artifacts={v.kind:dict(path=v.path,bytes=v.bytes,sha256=v.sha256) for v in (*selected.artifacts,export.artifact)},
                 revision=commitments['revision'],imageId=commitments['imageId'],probeSha256=commitments['probeSha256'],
                 configurationSha256=commitments['configurationSha256'],executionInventorySha256='7'*64,

@@ -49,6 +49,10 @@ function Test-Completion([string]$Case,[string]$Receipt,[string]$Closed,[string]
         }
         $registered=$peer.Clone()
         $registered.inputClosed=$false
+        $peer.headerSha256='4'*64
+        $registered.launch=@{planSha256=$peer.planSha256;header=$peer.headerSha256}
+        $registered.exchange=@{stage='active';nonce=$peer.nonce;codePlanSha256=$peer.codePlanSha256;
+            codeFiles=$peer.codeFiles;payloadSha256=$peer.payloadSha256;statusChecks=$peer.statusChecks}
         $script:RetainedServicePeers.Add($peer,$registered)
         foreach($json in $Receipt,$Closed){
             Send-IndependentFrame $outputStream ([Text.Encoding]::UTF8.GetBytes($json)) $cancel.Token
@@ -171,3 +175,4 @@ Test-Completion 'cancel' $receiptJson $closedJson 'cancelled' 'cancel'
 Test-Completion 'oversize' $receiptJson $closedJson 'result-stage' 'oversize'
 Assert-ImmuData ($script:refusals -eq 52 -and $script:replays -eq 51) 'frame case counts'
 Write-Output 'RETAINED RECEIPT FRAMES PASS: 1 control, 52 refusals, 51 replay refusals, 184320 bytes.'
+. (Join-Path $PSScriptRoot 'RetainedExchangeCases.ps1')

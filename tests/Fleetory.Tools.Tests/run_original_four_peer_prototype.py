@@ -7,7 +7,19 @@ import sys
 import tempfile
 
 from private_runtime_fixture import private_powershell
-from run_retained_service_peer_prototype import main as run_case
+from run_retained_service_peer_prototype import create_generated_inputs, main as run_case
+
+
+def verify_generated_root():
+    # A noncanonical spelling must not leak to the launch profile. This
+    # also exercises the invariant on hosts without Windows short names.
+    with tempfile.TemporaryDirectory(prefix='fleetory-peer-path-') as name:
+        parent = Path(name)
+        child = parent / 'child'
+        child.mkdir()
+        root = create_generated_inputs(child / '..', 'offline')
+        expected = parent.resolve(strict=True) / 'offline'
+        assert root.is_dir() and str(root) == str(expected)
 
 
 def exercise(runtime):
@@ -34,6 +46,7 @@ def exercise(runtime):
 
 def main():
     assert len(sys.argv)==2
+    verify_generated_root()
     if sys.platform=='linux':
         with tempfile.TemporaryDirectory(prefix='fleetory-original-peer-runtime-') as temporary:
             return exercise(private_powershell(sys.argv[1],Path(temporary)))

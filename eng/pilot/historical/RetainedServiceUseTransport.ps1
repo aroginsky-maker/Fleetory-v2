@@ -254,6 +254,13 @@ function Send-RetainedPreparedFrames($Peer,$Control){
     }
     Send-IndependentFrame $slot.input $Control.bytes $slot.cancel.Token
 }
+function New-RetainedProcessIdentity($Process,$Birth,[string]$Digest){
+    return [ordered]@{birthKind=$Birth.kind;birthToken=$Birth.token;executableSha256=$Digest;pid=$Process.Id}
+}
+function Get-RetainedConsumerIdentity($Process,$Birth){
+    $digest=(Get-HistoricalInputFileHash ([Environment]::ProcessPath) 67108864).sha256
+    return New-RetainedProcessIdentity $Process $Birth $digest
+}
 function Register-RetainedServicePeer($Header,$Commitments,$Code,$Comparison,[string]$Mode){
     $self=[Diagnostics.Process]::GetCurrentProcess()
     $cancel=$null
@@ -273,6 +280,8 @@ function Register-RetainedServicePeer($Header,$Commitments,$Code,$Comparison,[st
             mode=$Mode;codePlanSha256=$code.sha256;codeFiles=$code.files;statusChecks=0;result=$false;closed=$false;errorStream=$errors;errorDrain=$null}
         $sealed=@{comparison=$comparison;pythonLease=$null;owner=$peer.owner;holder=$null;input=$null;inputClosed=$false;output=$null;errorInput=$null;
             cancel=$peer.cancel;errorStream=$peer.errorStream;errorDrain=$null}
+        $sealed.exchange=@{stage='starting';nonce=$Commitments.nonce;codePlanSha256=$Code.sha256;codeFiles=$Code.files;
+            consumer=(Get-RetainedConsumerIdentity $self $selfBirth);statusChecks=0;payloadSha256=$null}
         $script:RetainedServicePeers.Add($peer,$sealed)
         return $peer
     }catch{
@@ -340,9 +349,8 @@ function Assert-RetainedPurposePlan($Binding,$Purpose,$Control,$Expected,$Reques
     Assert-RetainedSameObject $Expected.artifacts $Purpose.artifacts
     # Match the exact sorted ASCII identity hashed by the Python policy.
     $self=[Diagnostics.Process]::GetCurrentProcess()
-    try{$birth=Get-HistoricalNativeBirth $self}finally{$self.Dispose()}
-    $parent=[ordered]@{birthKind=$birth.kind;birthToken=$birth.token;
-        executableSha256=(Get-HistoricalInputFileHash ([Environment]::ProcessPath) 67108864).sha256;pid=$PID}|ConvertTo-Json -Compress
+    try{$parent=Get-RetainedConsumerIdentity $self (Get-HistoricalNativeBirth $self)|ConvertTo-Json -Compress}
+    finally{$self.Dispose()}
     Assert-RetainedText $parent $Control.parent.GetRawText()
     Assert-RetainedText $parent $Reply.parent.GetRawText()
     Assert-RetainedText (Get-ImmuDataHash ([Text.Encoding]::UTF8.GetBytes($parent))) $Purpose.consumerIdentitySha256.GetString()
@@ -506,14 +514,10 @@ function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[st
             $peer.errorDrain=$peer.errorInput.CopyToAsync($peer.errorStream)
             $sealed.errorDrain=$peer.errorDrain
             Send-RetainedPreparedFrames $peer $preparation.control
-            $bound=Read-RetainedServiceMessage $peer
-            Assert-ImmuData ($bound.Count -eq 8 -and $bound.codePlanSha256 -ceq $Peer.codePlanSha256 -and $bound.codeFiles -eq $Peer.codeFiles -and $bound.kind -ceq 'bound' -and $bound.nonce -ceq $peer.nonce -and
-                $bound.headerSha256 -ceq $peer.headerSha256 -and $bound.owner.pid -eq $peer.holder.Id -and
-                $bound.owner.birthKind -ceq $peer.childBirth.kind -and $bound.owner.birthToken -ceq $peer.childBirth.token -and
-                $bound.consumer.pid -eq $PID -and $bound.consumer.birthToken -ceq $peer.ownerBirth.token) 'service-peer-bound'
-            Assert-RetainedBoundPlan $sealed.launch $bound
+            $image=$sealed.pythonLease.Describe()
+            $owner=New-RetainedProcessIdentity $sealed.holder $peer.childBirth $image.Item2
+            Confirm-RetainedServiceBinding $peer $owner
             [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($sealed.holder)
-            $peer.planSha256=$bound.planSha256
             Assert-RetainedServicePeer $peer
             return $peer
         }catch{
@@ -524,45 +528,102 @@ function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[st
         }
     }finally{Close-RetainedPreparation $preparation}
 }
+# The private peer sends sorted, compact JSON. Check the entire frame so a
+# duplicate key or a coerced PID, digest, length or sequence cannot pass.
+function Assert-RetainedReplyText([string]$Actual,[Collections.Specialized.OrderedDictionary]$Expected,[string]$Reason){
+    $text=ConvertTo-Json -InputObject $Expected -Depth 2 -Compress
+    Assert-ImmuData ([StringComparer]::Ordinal.Equals($text,$Actual)) $Reason
+}
+function Assert-RetainedServiceReply($Peer,$Expected,[string]$Reason){
+    Assert-RetainedServicePeerObject $Peer
+    $token=$Peer.cancel.Token
+    $actual=Read-IndependentFrame $Peer.output $token 32768
+    $token.ThrowIfCancellationRequested()
+    Assert-RetainedReplyText $actual $Expected $Reason
+}
+function Confirm-RetainedServiceBinding($Peer,$Owner){
+    Assert-RetainedServicePeer $Peer
+    $slot=Get-RetainedServiceRegistration $Peer
+    $exchange=$slot.exchange
+    Assert-ImmuData ($exchange.stage -ceq 'starting' -and $slot.launch.sent) 'service-peer-binding-stage'
+    $exchange.stage='failed'
+    $expected=[ordered]@{codeFiles=$exchange.codeFiles;codePlanSha256=$exchange.codePlanSha256;
+        consumer=$exchange.consumer;headerSha256=$slot.launch.header;kind='bound';nonce=$exchange.nonce;
+        owner=$Owner;planSha256=$slot.launch.planSha256}
+    Assert-RetainedServiceReply $Peer $expected 'service-peer-bound'
+    $Peer.planSha256=$slot.launch.planSha256
+    $exchange.stage='bound'
+}
+function Get-RetainedExchange($Peer,[string]$Stage){
+    $slot=Get-RetainedServiceRegistration $Peer
+    $exchange=$slot.exchange
+    Assert-RetainedBoundPlan $slot.launch $Peer
+    Assert-ImmuData ($exchange.stage -ceq $Stage -and
+        [object]::Equals($exchange.nonce,$Peer.nonce) -and
+        [object]::Equals($slot.launch.header,$Peer.headerSha256) -and
+        [object]::Equals($exchange.codePlanSha256,$Peer.codePlanSha256) -and
+        [object]::Equals($exchange.codeFiles,$Peer.codeFiles) -and
+        [object]::Equals($exchange.payloadSha256,$Peer.payloadSha256) -and
+        [object]::Equals($exchange.statusChecks,$Peer.statusChecks)) 'service-peer-exchange'
+    return $exchange
+}
+function Read-RetainedPayloadEnvelope($Peer,$Exchange){
+    Assert-RetainedServicePeerObject $Peer
+    $wire=Read-IndependentFrame $Peer.output $Peer.cancel.Token 32768
+    $Peer.cancel.Token.ThrowIfCancellationRequested()
+    try{
+        $fields=Get-RetainedFields (Read-RetainedObject $wire) 'consumer kind nonce payloadBytes payloadSha256 planSha256'
+        $count=$fields.payloadBytes.GetInt32()
+        $pin=$fields.payloadSha256.GetString()
+    }catch{throw 'Audit data fixture refused: service-peer-payload'}
+    Assert-ImmuData ($count -gt 0 -and $count -le 25165824 -and $pin -cmatch '^[a-f0-9]{64}\z') 'service-peer-payload'
+    $expected=[ordered]@{consumer=$Exchange.consumer;kind='payload';nonce=$Exchange.nonce;
+        payloadBytes=$count;payloadSha256=$pin;planSha256=$Peer.planSha256}
+    Assert-RetainedReplyText $wire $expected 'service-peer-payload'
+    return $expected
+}
 function Receive-RetainedServicePayload($Peer){
     Assert-RetainedServicePeer $Peer
     Assert-ImmuData ($null -eq $Peer.payloadSha256) 'service-peer-capture-replay'
-    Send-RetainedServiceMessage $Peer @{kind='capture';nonce=$Peer.nonce}
-    $envelope=Read-RetainedServiceMessage $Peer
-    Assert-ImmuData ($envelope.Count -eq 6 -and $envelope.kind -ceq 'payload' -and $envelope.nonce -ceq $Peer.nonce -and
-        $envelope.planSha256 -ceq $Peer.planSha256 -and $envelope.consumer.pid -eq $PID -and
-        $envelope.consumer.birthToken -ceq $Peer.ownerBirth.token -and $envelope.payloadBytes -gt 0 -and
-        $envelope.payloadBytes -le 25165824 -and $envelope.payloadSha256 -cmatch '^[a-f0-9]{64}\z') 'service-peer-payload'
+    $exchange=Get-RetainedExchange $Peer 'bound'
+    # Capture consumes its one attempt before sending. A malformed response
+    # cannot be repaired by queueing another capture on this pipe.
+    $exchange.stage='failed'
+    Send-RetainedServiceMessage $Peer @{kind='capture';nonce=$exchange.nonce}
+    $envelope=Read-RetainedPayloadEnvelope $Peer $exchange
+    # Exit-after-release may already have closed the child. Keep checking
+    # ownership and cancellation while draining its buffered body.
+    Assert-RetainedServicePeerObject $Peer
     $raw=Read-IndependentFrame $Peer.output $Peer.cancel.Token 25165824
+    $Peer.cancel.Token.ThrowIfCancellationRequested()
     $bytes=[Text.Encoding]::UTF8.GetBytes($raw)
     Assert-ImmuData ($bytes.Length -eq $envelope.payloadBytes -and (Get-ImmuDataHash $bytes) -ceq $envelope.payloadSha256) 'service-peer-payload-pin'
-    $Peer.payloadSha256=$envelope.payloadSha256
-    return $raw|ConvertFrom-Json -AsHashtable -Depth 20
+    $payload=$raw|ConvertFrom-Json -AsHashtable -Depth 20
+    $exchange.payloadSha256=$Peer.payloadSha256=$envelope.payloadSha256
+    $exchange.stage='active'
+    return $payload
 }
 function Confirm-RetainedServiceUseLive($Peer,[Threading.CancellationToken]$Token){
     Assert-RetainedServicePeer $Peer
     Assert-ImmuData ($null -ne $Peer.payloadSha256 -and -not $Peer.result -and $Peer.statusChecks -lt 256) 'service-peer-live-stage'
-    $sequence=$Peer.statusChecks+1
-    $value=@{kind='status';nonce=$Peer.nonce;sequence=$sequence;payloadSha256=$Peer.payloadSha256}
+    $exchange=Get-RetainedExchange $Peer 'active'
+    $exchange.stage='failed'
+    $sequence=$exchange.statusChecks+1
+    $value=@{kind='status';nonce=$exchange.nonce;sequence=$sequence;payloadSha256=$exchange.payloadSha256}
     Send-IndependentFrame $Peer.input ([Text.Encoding]::UTF8.GetBytes(($value|ConvertTo-Json -Compress))) $Token
-    $reply=(Read-IndependentFrame $Peer.output $Token 512)|ConvertFrom-Json -AsHashtable
-    Assert-ImmuData ($reply.Count -eq 4 -and $reply.kind -ceq 'live' -and $reply.nonce -ceq $Peer.nonce -and
-        $reply.sequence -eq $sequence -and $reply.payloadSha256 -ceq $Peer.payloadSha256) 'service-peer-live-reply'
-    $Peer.statusChecks=$sequence
+    $reply=Read-IndependentFrame $Peer.output $Token 512
+    $Token.ThrowIfCancellationRequested()
+    $expected=[ordered]@{kind='live';nonce=$exchange.nonce;payloadSha256=$exchange.payloadSha256;sequence=$sequence}
+    Assert-RetainedReplyText $reply $expected 'service-peer-live-reply'
     Assert-RetainedServicePeer $Peer
-}
-function Assert-RetainedServiceReply($Peer,[Collections.Specialized.OrderedDictionary]$Expected,[string]$Reason){
-    # Python sends compact, sorted ASCII keys with fixed scalar values. Compare the whole
-    # frame before any JSON conversion could coerce a field or collapse duplicate keys.
-    $token=$Peer.cancel.Token
-    $expectedText=$Expected|ConvertTo-Json -Depth 2 -Compress
-    $actual=Read-IndependentFrame $Peer.output $token 32768
-    $token.ThrowIfCancellationRequested()
-    Assert-ImmuData ([string]::Equals($expectedText,$actual,[StringComparison]::Ordinal)) $Reason
+    $exchange.statusChecks=$Peer.statusChecks=$sequence
+    $exchange.stage='active'
 }
 function Complete-RetainedServiceUse($Peer,[byte[]]$Result){
     Assert-RetainedServicePeer $Peer
     Assert-ImmuData (-not $Peer.result -and $null -ne $Peer.payloadSha256 -and $Result.Length -gt 0 -and $Result.Length -le 184320) 'service-peer-result-stage'
+    $exchange=Get-RetainedExchange $Peer 'active'
+    $exchange.stage='result'
     $Peer.result=$true
     $digest=Get-ImmuDataHash $Result
     Send-RetainedServiceMessage $Peer @{kind='result';nonce=$Peer.nonce;resultSha256=$digest}

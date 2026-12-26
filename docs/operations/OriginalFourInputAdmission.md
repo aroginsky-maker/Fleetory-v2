@@ -560,6 +560,31 @@ and no receipt. A completed readback proves the observed files at that
 point. Publisher identity, runtime provenance, original recovery and
 production authorization still require separate evidence.
 
+### Binding the private channel to its two processes
+
+For both profiles the controller compares the entire compact, sorted `bound`
+frame before sending a capture request. The consumer must match the running
+PowerShell process. The owner must match the observed Python child and the
+digest of its leased executable. Both identities include the process ID,
+birth kind and birth token. The code plan, file count, nonce, header and
+profile-specific plan must also match the registered launch.
+
+The controller consumes the capture attempt before writing. It checks the
+payload envelope against the same consumer, nonce and plan before reading
+the body. The body must match its declared byte count and SHA-256. A peer
+that exits after writing may leave a readable body. The next status check
+still requires a live process. Each status reply must echo the next sequence
+number and the payload digest under the caller's cancellation token. A bad
+reply or interrupted exchange blocks further capture, status and result
+requests on that channel. These checks do not establish software provenance.
+
+The in-memory frame suite changes 131 binding frames, 83 payload envelopes
+and 36 status replies. It checks the stream position at refusal and blocks
+1,012 subsequent attempts. The generated peer prototype resolves its own
+temporary parent before creating the input directory so that the metadata,
+expected path and launch use the same spelling even under a Windows short
+path. The controller still refuses a noncanonical launch root.
+
 ### Result receipt for the observed Docker client
 
 Both generated service-use profiles claim the live owner once before opening
