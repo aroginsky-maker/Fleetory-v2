@@ -116,24 +116,54 @@ class IntakeTests(unittest.TestCase):
             self.assertEqual((240, 157, 91), (len(nested), member.rindex('/'), len(member[156:])))
             yield member, {**self.sp, nested: pin(b'x')}, self.pp.copy()
 
+    def assert_preflight_refusal(self, sources, packages, check):
+        checkout = tested_checkout(sources)
+        # Bind the actual candidate, so a stale digest cannot explain the refusal.
+        pp = intake._package_pins(packages)
+        digest = intake._selection(checkout, sources, pp, self.cp)['selectionSha256']
+        with patch.object(policy, check, wraps=getattr(policy, check)) as checked, \
+             patch.object(intake, '_selection', wraps=intake._selection) as select, \
+             patch.object(intake.control, 'DirectoryLease', side_effect=AssertionError) as opened:
+            with self.assertRaises(ValueError):
+                intake.describe_selection(checkout, sources, packages, self.cp)
+            with self.assertRaises(ValueError):
+                intake.capture(self.roots, sources, packages, self.cp, checkout=checkout,
+                               expected_selection_sha256=digest)
+            self.assertEqual(2, checked.call_count)
+            select.assert_not_called()
+            opened.assert_not_called()
+
     def test_unrepresentable_ustar_paths_refused_before_selection_or_open(self):
         for label, sources, packages in self.ustar_cases(False):
             with self.subTest(case=label):
-                checkout = tested_checkout(sources)
-                # Reproduce the original pin checks and digest without the new preflight.
-                sp, pp = intake._source_pins(sources), intake._package_pins(packages)
-                digest = intake._selection(checkout, sp, pp, self.cp)['selectionSha256']
-                with patch.object(policy, 'check_ustar_names', wraps=policy.check_ustar_names) as encode, \
-                     patch.object(intake, '_selection', wraps=intake._selection) as select, \
-                     patch.object(intake.control, 'DirectoryLease', side_effect=AssertionError) as opened:
-                    with self.assertRaises(ValueError):
-                        intake.describe_selection(checkout, sources, packages, self.cp)
-                    with self.assertRaises(ValueError):
-                        intake.capture(self.roots, sources, packages, self.cp, checkout=checkout,
-                                       expected_selection_sha256=digest)
-                    self.assertEqual(2, encode.call_count)
-                    select.assert_not_called()
-                    opened.assert_not_called()
+                self.assertEqual(sources, intake._source_pins(sources))
+                self.assert_preflight_refusal(sources, packages, 'check_ustar_names')
+
+    def test_file_and_directory_collisions_refused_before_selection_or_open(self):
+        # The intervening name separates the conflicting pair in sorted order.
+        for child in ('src/Example.cs/Nested.cs', 'src/example.CS/sub/Nested.cs'):
+            pins = {**self.sp, 'src/Example.cs-extra.cs': pin(b'x'), child: pin(b'y')}
+            self.assertEqual(child, intake.code._name(child))
+            for sources in (pins, dict(reversed(pins.items()))):
+                with self.subTest(child=child, child_first=next(iter(sources)) == child):
+                    self.assert_preflight_refusal(sources, self.pp, 'check_file_paths')
+
+    def test_similar_components_and_repeated_basenames_are_distinct(self):
+        names = ('src/Example.csExtra/Nested.cs', 'src/Example.cs2.cs', 'src/other/Example.cs/Nested.cs')
+        sources = self.sp.copy()
+        for name in names:
+            path = self.roots[0] / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = name.encode('ascii')
+            path.write_bytes(data)
+            sources[name] = pin(data)
+        checkout = tested_checkout(sources)
+        selection = intake.describe_selection(checkout, sources, self.pp, self.cp)
+        value = intake.capture(self.roots, sources, self.pp, self.cp, checkout=checkout,
+                               expected_selection_sha256=selection['selectionSha256'])
+        with tarfile.open(fileobj=io.BytesIO(value.take()), mode='r:') as archive:
+            for name in names:
+                self.assertEqual(name.encode('ascii'), archive.extractfile('source/' + name).read())
 
     def test_exact_ustar_field_limits_reach_open_and_round_trip(self):
         for member, sources, packages in self.ustar_cases(True):
@@ -153,6 +183,51 @@ class IntakeTests(unittest.TestCase):
                                      {n: self.crl for n in self.cp}, self.cp, dt.datetime.now(dt.timezone.utc))
                 with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as bundle:
                     self.assertEqual(b'x', bundle.extractfile(member).read())
+
+    def global_variants(self):
+        ci = self.sources['eng/global.ci.json'].replace(b'\r\n', b'\n')
+        for ending, data in (('LF', ci), ('CRLF', ci.replace(b'\n', b'\r\n'))):
+            sources = {**self.sp, 'eng/global.ci.json': pin(data)}
+            checkout = tested_checkout(sources)
+            selection = intake.describe_selection(checkout, sources, self.pp, self.cp)
+            yield ending, data, sources, checkout, selection
+
+    def test_global_snapshots_and_archive_ignore_ambient_global_json(self):
+        offline = b'{"sdk":{"version":"10.0.405","rollForward":"disable"}}\n'
+        ambient = self.roots[0] / 'global.json'
+        for ending, ci, sources, checkout, selection in self.global_variants():
+            files = {**self.sources, 'global.json': offline, 'eng/global.ci.json': ci}
+            rows = ['fleetory.historical.native-controller-code.v2', checkout.revision]
+            for name, data in sorted(files.items()):
+                rows.extend((name, str(len(data)), hashlib.sha256(data).hexdigest()))
+            offline_hash = hashlib.sha256(('\n'.join(rows) + '\n').encode('ascii')).hexdigest()
+            (self.roots[0] / 'eng/global.ci.json').write_bytes(ci)
+            for decoy in (False, True):
+                with self.subTest(ending=ending, decoy=decoy):
+                    if decoy:
+                        ambient.write_bytes(b'{"sdk":{"version":"0.0.0"}}')
+                    else:
+                        ambient.unlink(missing_ok=True)
+                    value = intake.capture(self.roots, sources, self.pp, self.cp, checkout=checkout,
+                                           expected_selection_sha256=selection['selectionSha256'])
+                    for result in (selection, value.report()):
+                        self.assertEqual(checkout.snapshot_sha256, result['checkoutSnapshotSha256'])
+                        self.assertEqual(offline_hash, result['offlineSnapshotSha256'])
+                    with tarfile.open(fileobj=io.BytesIO(value.take()), mode='r:') as archive:
+                        self.assertEqual(offline, archive.extractfile('source/global.json').read())
+                        self.assertEqual(ci, archive.extractfile('source/eng/global.ci.json').read())
+
+    def test_ci_line_ending_change_rejects_previous_selection_before_open(self):
+        lf, crlf = self.global_variants()
+        lf_pin = lf[-1]['selectionSha256']
+        crlf_pin = crlf[-1]['selectionSha256']
+        for stale, current in ((lf_pin, crlf), (crlf_pin, lf)):
+            ending, ci, sources, checkout, selection = current
+            with self.subTest(ending=ending):
+                (self.roots[0] / 'eng/global.ci.json').write_bytes(ci)
+                self.assertNotEqual(stale, selection['selectionSha256'])
+                self.refuse_before_open(expected_sources=sources, checkout=checkout,
+                                        expected_selection_sha256=stale)
 
     def test_checkout_and_offline_snapshots_keep_distinct_global_bytes(self):
         report=self.capture().report()

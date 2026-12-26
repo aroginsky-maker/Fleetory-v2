@@ -363,6 +363,14 @@ under `packages/`. The existing 240-byte relative source path limit also
 applies. The worker refuses unrepresentable names without truncation or
 additional headers.
 
+A file path cannot also serve as a parent directory. Both the selection
+and the context writer compare complete components without regard to case,
+including ancestors several levels above a file. Similar names such as
+`Example.cs` and `Example.csExtra` remain distinct. The checks accept both
+LF and CRLF in the tracked CI SDK file. Switching between them changes
+the reviewed selection. An ambient root `global.json` never supplies the
+offline SDK bytes.
+
 The complete selection is checked before any input opens. The public profile
 allows at most 768 source entries and 8 MiB, 64 packages, 32 CRLs and a
 64 MiB context. The retained-source limit remains 448 files. The three roots

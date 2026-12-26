@@ -56,6 +56,17 @@ def require(value):
         raise ValueError('Closed SDK context refused')
 
 
+def check_file_paths(names):
+    """No file can double as an ancestor directory, including case aliases."""
+    paths = {name.casefold() for name in names}
+    require(len(paths) == len(names))
+    for path in paths:
+        parent = path.rpartition('/')[0]
+        while parent:
+            require(parent not in paths)
+            parent = parent.rpartition('/')[0]
+
+
 def check_ustar_names(sources, packages):
     """Check the final ASCII paths with the same encoder used to write the context."""
     for prefix, names in ((SOURCE_PREFIX, sources), (PACKAGE_PREFIX, packages)):
@@ -98,7 +109,7 @@ def prepare(sources, source_pins, packages, package_pins, crls, crl_pins, now):
         require(pin['thisUpdate'] <= now and now + datetime.timedelta(seconds=420) < pin['nextUpdate'])
         members['control/crls/' + name] = data
     require(len(members) <= MAX_MEMBERS)
-    require(len({name.casefold() for name in members}) == len(members))
+    check_file_paths(members)
     require(sum(map(len, members.values())) <= MAX_CONTEXT - 1048576)
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode='w', format=tarfile.USTAR_FORMAT) as archive:

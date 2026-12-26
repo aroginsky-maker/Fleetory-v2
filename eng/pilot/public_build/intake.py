@@ -47,7 +47,7 @@ def _source_pins(sources):
     require(type(sources) is dict and 0 < len(sources) <= 768)
     require(set(policy.ROOTS).issubset(sources) and policy.PROJECT in sources and CI_SDK_PATH in sources)
     sp = {code._name(name): _pin(value, 1048576, {'bytes', 'sha256'}) for name, value in sources.items()}
-    require(len({n.casefold() for n in sp}) == len(sp))
+    policy.check_file_paths(sp)
     require(sum(p['bytes'] for p in sp.values()) <= 8388608)
     require(sp['global.json'] == {'bytes': len(SDK_BYTES), 'sha256': policy.digest(SDK_BYTES)})
     # The checked-out SDK file may have Git's LF or Windows CRLF ending.

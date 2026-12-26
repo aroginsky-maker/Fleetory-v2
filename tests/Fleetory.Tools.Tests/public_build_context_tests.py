@@ -42,6 +42,14 @@ class ContextTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.trust.validate(policy.trust.render().replace(b'allowUntrustedRoot="false"', b'allowUntrustedRoot="true"'))
 
+    def test_context_refuses_a_file_used_as_a_directory(self):
+        for child in ('src/Example.cs/Nested.cs', 'src/example.CS/sub/Nested.cs'):
+            with self.subTest(child=child):
+                sources = {**self.sources, 'src/Example.cs': b'x', child: b'y'}
+                pins = {name: pin(data) for name, data in sources.items()}
+                with self.assertRaises(ValueError):
+                    policy.prepare(sources, pins, *self.args[2:])
+
     def test_unbounded_or_ambiguous_input_sets_are_refused(self):
         changes = []
         changed = copy.deepcopy(self.args);changed[1][policy.PROJECT]['bytes'] = True;changes.append(changed)
