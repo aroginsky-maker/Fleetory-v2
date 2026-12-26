@@ -116,6 +116,8 @@ try{
     [IO.Directory]::Delete($resolved,$true)
 }
 & (Join-Path $PSScriptRoot 'RetainedClientCommitment.Tests.ps1')
+& (Join-Path $PSScriptRoot 'RetainedCoordinatorTicket.Tests.ps1')
+& (Join-Path $PSScriptRoot 'RetainedCoordinatorDispatch.Tests.ps1')
 & (Join-Path $PSScriptRoot 'RetainedWorkEnvelope.Tests.ps1')
 & (Join-Path $PSScriptRoot 'RetainedProbeArchive.Tests.ps1')
 & (Join-Path $PSScriptRoot 'RetainedProbeReadback.Tests.ps1')

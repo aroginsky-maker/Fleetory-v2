@@ -30,12 +30,13 @@ function Invoke-NativeBytes([string]$Executable,[string[]]$Arguments,[byte[]]$In
     Assert-Pair ($DockerClientEnvironment -and $TimeoutSeconds -eq 15 -and
         [object]::ReferenceEquals($ObserveProcess,$observer) -and
         [Convert]::ToHexString($InputBytes) -ceq '010203') 'sink-delivery'
+    $null=& $ObserveProcess
     $script:delivered++
     @{ExitCode=0;Stdout='accepted';Stderr=''}
 }
 function New-Owner { @{Fixture=[guid]::NewGuid().ToString('D');Canaries=@()} }
 function Invoke-Work($state,$Scope=$dispatch,[string]$Role='postgres',[int]$Limit=15,[string[]]$Vector=$workArgs){
-    Invoke-Docker $Vector -InputBytes ([byte[]](1,2,3)) -TimeoutSeconds $Limit -ObserveProcess $observer -WorkBinding $Scope -WorkRole $Role
+    Invoke-Docker $Vector -InputBytes ([byte[]](1,2,3)) -TimeoutSeconds $Limit -ObserveProcess $observer -WorkBinding $Scope -WorkRole $Role -WorkContext $(if($null -ne $pair){$pair.work})
 }
 function Check-Cleanup {
     Assert-Pair ([IO.Directory]::GetFileSystemEntries($root,'observed-client-*').Length -eq 0) 'config-leak'
@@ -53,7 +54,8 @@ function Refuse([string]$Case,[scriptblock]$Action){
 $root=[IO.Directory]::CreateTempSubdirectory('client-pin-').FullName
 $watch=[Diagnostics.Stopwatch]::StartNew()
 $cleaning=$false
-$observer={throw 'observer must never run'}
+$pair=$null
+$observer={Confirm-DispatchFixture $state $pair -Observation}
 $dispatch=$null
 $workArgs=@('exec','-i','-e','PGCLIENTENCODING=UTF8',('a'*64),'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres')
 $script:attempts=0
@@ -141,7 +143,9 @@ try {
             Refuse 'repeat replay' { Invoke-Work $owner }
             continue
         }
-        $dispatch=(New-DispatchFixture $owner).scope
+        $pair=New-DispatchFixture $owner
+        $dispatch=$pair.scope
+        Confirm-DispatchFixture $owner $pair
         $before=$script:delivered
         $reply=Invoke-Work $owner
         Assert-Pair ($reply.Stdout -ceq 'accepted' -and $script:delivered -eq $before+1) 'first use'
@@ -153,7 +157,9 @@ try {
             $first=Close-RetainedDispatch $owner $dispatch
             Assert-Pair ($first.postgres -eq 1 -and $first.audit -eq 0) 'first target count'
             $workArgs[4]='b'*64
-            $dispatch=(New-DispatchFixture $owner $workArgs[4]).scope
+            $pair=New-DispatchFixture $owner $workArgs[4]
+            $dispatch=$pair.scope
+            Confirm-DispatchFixture $owner $pair
             $reply=Invoke-Work $owner
             $second=Close-RetainedDispatch $owner $dispatch
             Assert-Pair ($second.postgres -eq 1 -and $second.audit -eq 0) 'second target count'
@@ -185,6 +191,9 @@ try {
         }
         $pair=New-DispatchFixture $owner
         $dispatch=$pair.scope
+        if($case -cin 'absent','cloned','timeout','role','moved','flags','changed-id','changed-session','no-observer'){
+            Confirm-DispatchFixture $owner $pair
+        }
         $copy=New-RetainedDispatchBinding $dispatch.postgres '' $dispatch.Coordinator $dispatch.Capture
         $wrong=$workArgs.Clone()
         $wrong[4]='c'*64

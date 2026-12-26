@@ -239,7 +239,7 @@ function Assert-RetainedObservedWorkArguments([string[]]$Arguments,[string]$Expe
 }
 function Observe-RetainedNativeProcess([Diagnostics.Process]$Process,[Threading.CancellationToken]$Token){
     $meter.processObservationChecks++
-    Confirm-RetainedLiveWork $Token
+    Confirm-RetainedLiveWork $Token -Observation
     if($meter.inflightPending){Interrupt-RetainedActiveNative $Process $Token}
 }
 function Assert-RetainedObserverScope($Dispatch,[string]$Identifier,[string]$SelectedFlow,$Meter){

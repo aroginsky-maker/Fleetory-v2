@@ -1,0 +1,145 @@
+#requires -Version 7.3
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$pilot=Join-Path $PSScriptRoot '../../eng/pilot'
+foreach($dependency in 'ImmuDataRoundtripPolicy','AuditDataResourceOwnership','historical/RetainedNativeClient','historical/RetainedInFlightSql'){
+    . (Join-Path $pilot ($dependency+'.ps1'))
+}
+. (Join-Path $PSScriptRoot 'RetainedDispatchFixture.ps1')
+
+# Load unchanged nested wrappers. The transport and the process below are inert.
+$errors=$null
+$source=Join-Path $pilot 'historical/RetainedPostgresTarget.ps1'
+$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$null,[ref]$errors)
+foreach($name in 'Confirm-RetainedLiveWork','Invoke-RetainedPgNative','Invoke-RetainedAuditNative'){
+    $definitions=@($ast.FindAll({param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name
+    },$true))
+    if($errors.Count -or $definitions.Count -ne 1){throw "Missing wrapper $name"}
+    . ([scriptblock]::Create($definitions[0].Extent.Text))
+}
+function Assert-Pair([bool]$Condition,[string]$Category){
+    if(-not $Condition){throw $Category}
+}
+function Resolve-RetainedDockerPath {return $inert}
+function Send-IndependentFrame($Pipe,[byte[]]$Packet){
+    Assert-Pair ([Text.Encoding]::ASCII.GetString($Packet) -ceq 'work-status') 'unexpected frame'
+    $counts.frames++
+}
+function Read-IndependentFrame {
+    if($fault -ceq 'projection'){$peer.projection='f'*64}
+    $line='alive:'+$peer.projection
+    if($fault -ceq 'nul'){$line+=[char]0}
+    return $line
+}
+function Read-RetainedPg {
+    if($fault -ceq 'inspection'){$peer.input=[object]::new()}
+    return $pgId
+}
+function Read-RetainedAuditNamespace {return $auditId}
+function Assert-RetainedRestoreInput {}
+function Assert-RetainedConfigurationInput {
+    switch($fault){
+        'holder' {$peer.holder=$peer.holder.Clone()}
+        'output' {$peer.output=[object]::new()}
+        'cancel' {$peer.cancel=$peer.cancel.Clone()}
+        'clock' {$meter.workContext.clock=[Diagnostics.Stopwatch]::StartNew()}
+        'lease' {$peer.lease=[Diagnostics.Stopwatch]::StartNew()}
+        'peer' {$meter.workContext.peer=$peer.Clone()}
+        'copy' {$meter.workContext=$meter.workContext.Clone()}
+        'pg-id' {$pair.pg.store.Id='c'*64}
+        'audit-id' {$pair.audit.store.Id='c'*64}
+    }
+}
+function Invoke-NativeBytes($Executable,$Arguments,$InputBytes,$TimeoutSeconds,[scriptblock]$ObserveProcess,
+    [switch]$DockerClientEnvironment,$ExecutableLease){
+    $counts.sinks++
+    $ExecutableLease.ValidateRequest($Executable)
+    Assert-Pair ($DockerClientEnvironment -and $TimeoutSeconds -eq 15 -and $Arguments[6] -cin 'pg_isready','sha256sum') 'transport'
+    if($fault -cne 'silent'){
+        $null=& $ObserveProcess $null ([Threading.CancellationToken]::None)
+        $null=& $ObserveProcess $null ([Threading.CancellationToken]::None)
+    }
+    return @{ExitCode=0;Stdout='ok';Stderr=''}
+}
+function Test-Dispatch([string]$Fault,[string]$Expected){
+    $state=@{Fixture=[guid]::NewGuid().ToString('D');Canaries=@()}
+    $counts=@{sinks=0;frames=0}
+    $Flow='complete'
+    $AuditStage=$externalController=$configuration=$restorePins=$null
+    $callback=${function:Observe-RetainedNativeProcess}
+    try{
+        Initialize-RetainedDockerClient $state $pin
+        $pair=New-DispatchFixture $state $pgId $auditId @{} -Callback $callback
+        $auditContext=$pair.audit.context
+        $auditStore=$pair.audit.store
+        $peer=$pair.work.peer
+        $clock=$pair.work.clock
+        $meter=@{workContext=$pair.work;dispatch=$pair.scope;inflightPending=$false;nativeDispatches=0;workInspections=0;
+            processObservationChecks=0;probePlan=$null;probeChecks=0}
+        if($fault -ceq 'control'){
+            $null=Invoke-RetainedPgNative $pgCommand
+            $null=Invoke-RetainedAuditNative $auditCommand
+            $proof=$null
+            $roles=Close-RetainedDispatch $state $pair.scope ([ref]$proof)
+            Assert-Pair ($roles.postgres -eq 1 -and $roles.audit -eq 1 -and $counts.frames -eq 8 -and
+                $meter.workInspections -eq 2 -and $counts.sinks -eq 2 -and $meter.processObservationChecks -eq 4 -and
+                $proof.projectionBound -and $proof.dispatches -eq 2 -and $proof.workConfirmations -eq 4 -and
+                $proof.resourceChecks -eq 4 -and $proof.observerConfirmations -eq 4) 'bad control'
+            return
+        }
+        $direct=@{WorkBinding=$pair.scope;WorkRole='postgres';WorkContext=$pair.work;ObserveProcess=$callback;TimeoutSeconds=15}
+        if($fault -ceq 'replay'){$null=Invoke-RetainedPgNative $pgCommand}
+        if($fault -ceq 'wrong-observer'){
+            Confirm-DispatchFixture $state $pair
+            $direct.ObserveProcess={throw 'unexpected callback'}
+        }
+        if($fault -ceq 'clone'){$peer=$peer.Clone()}
+        $reason=''
+        try{
+            switch($fault){
+                'pg-id' {$null=Invoke-RetainedAuditNative $auditCommand}
+                'early-poll' {Confirm-RetainedLiveWork -Observation}
+                'wrong-observer' {$null=Invoke-Docker $pgCommand @direct}
+                'replay' {$null=Invoke-Docker $pgCommand @direct}
+                default {$null=Invoke-RetainedPgNative $pgCommand}
+            }
+        }catch{$reason=$_.Exception.GetBaseException().Message}
+        Assert-Pair ($reason -cmatch $Expected) "$fault expected $Expected, got $reason"
+        $rejected=$false
+        try{$null=Invoke-Docker $pgCommand @direct}catch{$rejected=$true}
+        $calls=[int]($fault -cin 'replay','silent')
+        Assert-Pair ($rejected -and $counts.sinks -eq $calls -and
+            $state.ContainsKey('DockerExecutableLease') -eq ($calls -gt 0)) "$fault unexpected delivery"
+    }finally{Close-RetainedDockerClient $state}
+}
+$watch=[Diagnostics.Stopwatch]::StartNew()
+$cleaning=$false
+$pgId='a'*64
+$auditId='b'*64
+$pgCommand=@('exec',$pgId,'pg_isready','-q','-U','postgres')
+$auditCommand=@('exec',$auditId,'sha256sum','/tool/ServerBackendProbe.dll')
+$root=[IO.Directory]::CreateTempSubdirectory('fleetory-peer-').FullName
+$inert=Join-Path $root 'inert.bin'
+try{
+    [IO.File]::WriteAllBytes($inert,[byte[]](0,7,42))
+    $pin=@{path=$inert;bytes=[long]3;sha256=(Get-FileHash -LiteralPath $inert).Hash.ToLowerInvariant()}
+    Test-Dispatch control ''
+    $faults=@{
+        clone='ticket-peer$';peer='ticket-peer$';clock='ticket-peer$';lease='ticket-admission$'
+        inspection='ticket-handle$';holder='ticket-handle$';cancel='ticket-handle$';output='ticket-handle$'
+        copy='live-controller$';'wrong-observer'='live-controller$';'early-poll'='status-scope$'
+        'pg-id'='live-id$';'audit-id'='live-id$';projection='ticket-admission$';nul='^Unexpected retained work-status reply'
+        replay='ticket-pair$';silent='no-poll$'
+    }
+    foreach($item in $faults.GetEnumerator()){Test-Dispatch $item.Key $item.Value}
+    Assert-Pair ($faults.Count -eq 17) 'case count'
+}finally{
+    $owned=[IO.DirectoryInfo]::new($root)
+    Assert-Pair ($owned.Parent.FullName -ceq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) -and
+        $owned.Name.StartsWith('fleetory-peer-',[StringComparison]::Ordinal) -and
+        -not ($owned.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'peer fixture ownership'
+    [IO.File]::Delete($inert)
+    $owned.Delete($false)
+}
+Write-Output 'RETAINED COORDINATOR DISPATCH PASS: 2 roles, 4 polls, 17 refusals, 17 replay refusals.'

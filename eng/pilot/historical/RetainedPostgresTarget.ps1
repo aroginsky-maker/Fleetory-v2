@@ -48,7 +48,8 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     $store=@{Session=$plan.nonce;Name=('fleetory-native-journal-'+$plan.nonce.Replace('-',''));Role='retained-postgres-target';
         Started=[DateTimeOffset]::UtcNow;Id=$null}
     $context.Stores.Add($store);$client=${function:Invoke-Docker};$peer=$null;$proof=$null;$auditContext=$null;$auditStore=$null;$auditProof=$null;$serverProof=$null
-    $meter=@{restores=0;sql=0;remove=0;auditRemove=0;copiedClaimsRefused=0;removeReplayRefused=$false;bootstrapped=$false;
+    $coordinatorProof=$null
+    $meter=@{workContext=$null;restores=0;sql=0;remove=0;auditRemove=0;copiedClaimsRefused=0;removeReplayRefused=$false;bootstrapped=$false;
         dispatch=$null;dispatchChecks=$null;probePlan=$null;probeChecks=0;nativeDispatches=0;workInspections=0;controllerLossObserved=$false;workLossProof=$null;configurationWrites=0;configurationDriftRefusals=0;configurationReadonlyRefusals=0}
     foreach($entry in @{schemaRestores=0;dataRestoreAttempts=0;restoreLockVerified=$false;processObservationChecks=0;inflightPending=$false;inflightObserved=$false;inflightObservationCalls=0;inflightObserver=$null;inflightBirth=$null;inflightNativePid=0;inflightClientExited=$false;inflightAliveAtExternalLoss=$false;lateWorkRefusals=0}.GetEnumerator()){$meter[$entry.Key]=$entry.Value}
     $externalController=if($null -ne $AuditStage -and $AuditStage.ContainsKey('ControllerPipe')){$AuditStage.ControllerPipe}else{$null}
@@ -74,14 +75,15 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         Assert-NativeJournal $items[0] $identifier $store.Session $context.ImageId $store.Started -CleanupOnly:$CleanupOnly
         return $identifier
     }
-    function Confirm-RetainedLiveWork([Threading.CancellationToken]$Token=$peer.cancel.Token){
+    function Confirm-RetainedLiveWork([Threading.CancellationToken]$Token=$peer.cancel.Token,[switch]$Observation){
         if($null -ne $externalController){Assert-RetainedControllerPipe $externalController}
         if($null -ne $AuditStage -and $AuditStage.ContainsKey('AdmissionPeer')){Confirm-RetainedServiceUseLive $AuditStage.AdmissionPeer $Token}
         Assert-ImmuData ($clock.Elapsed.TotalSeconds -lt 75 -and $null -ne $peer -and -not $peer.holder.HasExited -and
             $peer.workAdmitted -and $peer.workRequests -eq 1 -and -not $peer.expiredLiveCleanup -and $peer.workStatusRequests -lt 256) 'retained-work-window'
+        Confirm-RetainedDispatchStatus $state $meter.dispatch $peer $clock before $Observation.IsPresent
         Send-IndependentFrame $peer.input ([Text.Encoding]::ASCII.GetBytes('work-status')) $Token;$peer.workStatusRequests++
         $frame=Read-IndependentFrame $peer.output $Token 2048
-        if($frame -cne ('alive:'+$peer.projection)){
+        if(-not [StringComparer]::Ordinal.Equals($frame,('alive:'+$peer.projection))){
             if($Flow -ceq 'inspection-exit' -and $peer.workStatusRequests -eq 2 -and $peer.workStatusChecks -eq 1 -and
                 $meter.workInspections -eq 1 -and $meter.nativeDispatches -eq 0){
                 $peer.input.Dispose()
@@ -92,6 +94,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
             throw 'Unexpected retained work-status reply; native work refused.'
         }
         $peer.workStatusChecks++
+        Confirm-RetainedDispatchStatus $state $meter.dispatch $peer $clock after $Observation.IsPresent $frame
         # Runtime inspection and status transport may have waited: reserve the full 15-second native budget again.
         Assert-ImmuData ($clock.Elapsed.TotalSeconds -lt 75 -and -not $peer.holder.HasExited) 'retained-work-window-after-status'
     }
@@ -106,7 +109,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         Assert-RetainedConfigurationInput postgres $Arguments $InputBytes $configuration
         $meter.nativeDispatches++
         return Invoke-Docker $Arguments $InputBytes 15 -AllowFailure:$AllowFailure -ObserveProcess ${function:Observe-RetainedNativeProcess} `
-            -WorkBinding $meter['dispatch'] -WorkRole postgres
+            -WorkBinding $meter['dispatch'] -WorkRole postgres -WorkContext $meter['workContext']
     }
     function Start-RetainedPgBackend{
         $null=Invoke-RetainedPgNative (@('exec','-d',$identifier,'postgres','-D','/var/lib/postgresql/18/recovery',
@@ -134,7 +137,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         Assert-RetainedConfigurationInput audit $Arguments $InputBytes $configuration
         $meter.nativeDispatches++
         $reply=Invoke-Docker $Arguments $InputBytes 15 -AllowFailure:$AllowFailure -ObserveProcess ${function:Observe-RetainedNativeProcess} `
-            -WorkBinding $meter['dispatch'] -WorkRole audit
+            -WorkBinding $meter['dispatch'] -WorkRole audit -WorkContext $meter['workContext']
         if($null -ne $meter['probePlan'] -and $Arguments[2] -cin @('find','sha256sum')){$meter.probeChecks++}
         return $reply
     }
@@ -200,6 +203,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     try{
         $peer=Open-HistoricalRecoveryCoordinator $Flow
         Enter-HistoricalCoordinatorAllocation $peer
+        $meter.workContext=Register-RetainedCoordinator $state $peer $clock $Flow $plan.nonce ${function:Observe-RetainedNativeProcess}
         if($null -ne $AuditStage -and $AuditStage.ContainsKey('AdmissionPeer')){Confirm-RetainedServiceUseLive $AuditStage.AdmissionPeer $peer.cancel.Token}
         $store.Id=Invoke-AuditDataContainerOperation $context $store 'Create' (Get-NativeJournalArguments $store.Session) -TimeoutSeconds 15
         $identifier=Read-RetainedPg
@@ -215,7 +219,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
                 $meter.probePlan=Start-RetainedProbeReadback $state $AuditStage.ImageContext $auditId
             }
         }
-        $meter.dispatch=Open-RetainedDispatch $state $context $store $auditContext $auditStore $plan.nonce $Payload.capture.nonce
+        $meter.dispatch=Open-RetainedDispatch $state $context $store $auditContext $auditStore $plan.nonce $Payload.capture.nonce $meter.workContext
         foreach($variant in @(@{context=$context.Clone();store=$store},@{context=$context;store=$store.Clone()})){
             try{$null=[Fleetory.Pilot.AuditContainerCustody]::Id($variant.context,$variant.store,$client)}
             catch [InvalidOperationException]{$meter.copiedClaimsRefused++;continue}
@@ -232,6 +236,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
             ($Expected|ConvertTo-Json -Depth 20 -Compress),
             $(if($null -ne $AuditStage){$auditStore.Id+'|'+$auditContext.ImageId+'|'+($AuditStage.Point|ConvertTo-Json -Compress)+'|'+$AuditStage.ImageContext.ProbeHash+$probeProjection}else{'postgres-only'}),$configurationPin -join '|'))
         $peer.projection=Get-ImmuDataHash $commitment;$peer.lease=[Diagnostics.Stopwatch]::StartNew()
+        Set-RetainedDispatchProjection $state $meter.dispatch $peer $clock $commitment
         Send-HistoricalCoordinatorFrame $peer ('owned:'+$peer.projection)
         Receive-HistoricalCoordinatorFrame $peer ('received:'+$peer.projection)
         if($Flow -ceq 'after-acquire'){
@@ -366,7 +371,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         $proof=if($meter.externalLoss){$meter.externalSnapshot}else{$meter.workLossProof}
     }finally{
         try{
-            if($null -ne $meter.dispatch){$meter.dispatchChecks=Close-RetainedDispatch $state $meter.dispatch}
+            if($null -ne $meter.dispatch){$meter.dispatchChecks=Close-RetainedDispatch $state $meter.dispatch ([ref]$coordinatorProof)}
         }finally{
             try{Close-HistoricalRecoveryCoordinator $peer}finally{
                 if($null-ne$store.Id){Remove-OwnedHistoricalResources}
@@ -376,6 +381,11 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         }
     }
     Assert-ImmuData ($meter.dispatchChecks.postgres+$meter.dispatchChecks.audit -eq $meter.nativeDispatches) 'retained-client-dispatches'
+    Assert-ImmuData ($coordinatorProof.dispatches -eq $meter.nativeDispatches -and
+        $coordinatorProof.workConfirmations -eq 2*$meter.nativeDispatches+[int]($Flow -ceq 'inspection-exit') -and
+        $coordinatorProof.observerConfirmations -eq $meter.processObservationChecks -and
+        $coordinatorProof.resourceChecks -eq $meter.nativeDispatches*(1+[int]($null -ne $auditStore)) -and
+        $coordinatorProof.projectionBound -eq (-not $meter.externalLoss -or $externalSql)) 'retained-client-controller-checks'
     Assert-ImmuData ([Fleetory.Pilot.AuditContainerCustody]::Closed($context,$store,$client)-and$meter.remove-eq1) 'retained-pg-cleanup'
     $replay=@{calls=0}
     $operation=[Func[Tuple[int,byte[],byte[]]]]{
@@ -402,7 +412,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         externalControllerLateWorkRefusals=$meter.externalLateWorkRefusals;
         independentCreatorDeathCleanupVerified=$false;runtimeLoginVerified=($null -ne $serverProof);nativeAuditRestored=($null -ne $auditProof);serverStarted=($null -ne $serverProof);server=$serverProof;
         audit=$auditProof;auditContainerId=$(if($null -ne $auditStore){$auditStore.Id}else{$null});ownedAuditRemovalCalls=$meter.auditRemove;
-        nativeDispatchChecks=$meter.dispatchChecks;nativeWorkDispatches=$meter.nativeDispatches;runtimeWorkInspections=$meter.workInspections;
+        nativeCoordinatorChecks=$coordinatorProof;nativeDispatchChecks=$meter.dispatchChecks;nativeWorkDispatches=$meter.nativeDispatches;runtimeWorkInspections=$meter.workInspections;
         controllerLossAfterInspectionRefused=($Flow -ceq 'inspection-exit' -and $meter.controllerLossObserved);
         processObservationChecks=$meter.processObservationChecks;
         inFlightSql=(Get-RetainedInFlightResult 'inflight-sql-exit');inFlightRestore=(Get-RetainedInFlightResult 'inflight-restore-exit');
