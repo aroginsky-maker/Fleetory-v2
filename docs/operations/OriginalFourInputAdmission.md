@@ -127,6 +127,32 @@ a changed launch mode. In each case the recovery owner must finish separately
 before any allocation. This test establishes neither live storage custody
 nor full recovery after host loss.
 
+#### Generated service peer
+
+For the generated service rehearsal, the controller measures the resolved Python
+executable before preparation. It checks the header and nested plan digests and
+requires the plan to name that executable digest. The long-lived peer starts
+through an executable lease with a fixed bootstrap, argument list and input
+directory. Before the first write the controller rechecks the registered pipes,
+launch settings, bootstrap hash, frame bytes and plan digest. One write attempt
+consumes the send, even on failure. The child must confirm the same plan and
+header together with the existing process and code identities.
+
+On Windows and Linux, `RetainedGeneratedLease.Tests.ps1 -Python <path>` exercises
+startup failure before and after PID association, rejects an unbound observation,
+and checks that eight substitutions produce zero writes. It sends one incomplete
+synthetic frame, verifies refusal and blocks replay. It also checks closure of all
+three pipes and the lease. A child whose exit remains unverified retains its
+registration and lease for bounded cleanup. The 108-second cancellation, 3500 ms
+exit wait and three-second drain limits remain in force.
+
+The native generated runs observe the live registration after capture and check
+the same handles, drain and lease after cleanup in normal, requested-exit and
+expiry modes. The original-purpose path retains its separate binding frame before
+the header. The catalog and preparation processes are outside the long-lived
+lease. A measured bootstrap can still change between checks. These tests attest
+neither complete runtime provenance nor readiness to admit protected inputs.
+
 #### Direct inventory and audit children
 
 For admitted runs the owner's registered peer also retains a separate ordered set

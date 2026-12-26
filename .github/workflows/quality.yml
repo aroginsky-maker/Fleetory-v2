@@ -118,6 +118,10 @@ jobs:
         shell: pwsh
         timeout-minutes: 2
         run: ./tests/Fleetory.Tools.Tests/HistoricalOwnerOverlap.Tests.ps1 -Python (Get-Command python).Source -Scenario handle-drift
+      - name: Verify retained generated lease on Windows
+        shell: pwsh
+        timeout-minutes: 2
+        run: ./tests/Fleetory.Tools.Tests/RetainedGeneratedLease.Tests.ps1 -Python (Get-Command python).Source
 
       - name: Verify native pair failure diagnostics on Windows
         shell: pwsh
@@ -818,6 +822,10 @@ jobs:
         shell: pwsh
         timeout-minutes: 2
         run: ./tests/Fleetory.Tools.Tests/HistoricalOwnerOverlap.Tests.ps1 -Python (Get-Command python3).Source -Scenario handle-drift
+      - name: Verify retained generated lease
+        shell: pwsh
+        timeout-minutes: 2
+        run: ./tests/Fleetory.Tools.Tests/RetainedGeneratedLease.Tests.ps1 -Python (Get-Command python3).Source
 
       - name: Verify native pair failure diagnostics
         shell: pwsh

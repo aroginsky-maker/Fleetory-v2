@@ -49,12 +49,16 @@ def owned_schema_steps(platform, executable):
         yield command, f'      - name: Verify {title}{platform}\n        shell: pwsh\n        run: {command}\n'
 
 
-def owner_overlap_steps(platform, executable):
+def owner_lease_steps(platform, executable):
     script = './tests/Fleetory.Tools.Tests/HistoricalOwnerOverlap.Tests.ps1'
     for scenario in ('controller-exit', 'lease-expired', 'handle-drift'):
         command = f'{script} -Python (Get-Command {executable}).Source -Scenario {scenario}'
         yield command, (f'      - name: Verify historical owner overlap {scenario}{platform}\n'
                         f'        shell: pwsh\n        timeout-minutes: 2\n        run: {command}\n')
+    command = ('./tests/Fleetory.Tools.Tests/RetainedGeneratedLease.Tests.ps1 '
+               f'-Python (Get-Command {executable}).Source')
+    yield command, (f'      - name: Verify retained generated lease{platform}\n'
+                    f'        shell: pwsh\n        timeout-minutes: 2\n        run: {command}\n')
 
 
 def controller_fault_step(case):
@@ -484,12 +488,13 @@ def validate(text):
             start = block.index(step)
             end = block.find('      - name:', start + len(step))
             assert block[start:end if end >= 0 else len(block)].strip() == step.strip()
-        for command, step in owner_overlap_steps(platform, executable):
+        for command, step in owner_lease_steps(platform, executable):
             assert text.count(command) == block.count(step) == 1
             start = block.index(step)
             end = block.find('      - name:', start + len(step))
             assert block[start:end if end >= 0 else len(block)].strip() == step.strip()
     assert text.count('HistoricalOwnerOverlap.Tests.ps1') == 6
+    assert text.lower().count('retainedgeneratedlease.tests.ps1') == 2
     aggregate = blocks['quality-gate']
     assert '    name: Strict build, tests, coverage and Sonar\n' in aggregate
     assert aggregate.count('    needs: [' + ', '.join(REQUIRED_JOBS) + ']\n') == 1
@@ -960,10 +965,14 @@ class RecoveryCiLayoutTests(unittest.TestCase):
             for option in ('if: false','continue-on-error: true'):
                 self.refused(self.text.replace('        run: '+command,'        '+option+'\n        run: '+command,1))
 
-    def test_observer_overlap_requires_every_bounded_scenario_on_each_os(self):
+    def test_owner_and_generated_lease_steps_are_required_on_each_os(self):
         for platform, executable in ((' on Windows', 'python'), ('', 'python3')):
-            for command, step in owner_overlap_steps(platform, executable):
+            for command, step in owner_lease_steps(platform, executable):
                 for replacement in ('', step * 2, step.replace(command, command + ' -Skip'),
+                                    step.replace('shell: pwsh', 'shell: bash'),
+                                    step.replace('Get-Command ' + executable, 'Get-Command python2'),
+                                    step.replace('timeout-minutes: 2\n', ''),
+                                    step.replace('        run:', '        continue-on-error: true\n        run:'),
                                     step.replace('timeout-minutes: 2', 'timeout-minutes: 4'),
                                     step.replace('        shell:', '        if: false\n        shell:'),
                                     step + '        continue-on-error: true\n'):

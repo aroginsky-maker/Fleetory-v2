@@ -1,5 +1,35 @@
 #requires -Version 7.3
 # Generated data through the same native target; no original gate/consent authority is inferred.
+# The generated rehearsal checks the same registration after capture and after host cleanup.
+function Save-NativePeerObservation($Observed,[string]$Nonce,[string]$Interpreter){
+    foreach($entry in $script:RetainedServicePeers){
+        $peer=$entry.Key
+        if($peer.nonce -cne $Nonce){continue}
+        Assert-Pair ($Observed.Count -eq 0) 'generated-peer-once'
+        Assert-RetainedServicePeer $peer
+        $slot=$entry.Value
+        [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($slot.holder)
+        $image=$slot.pythonLease.Describe()
+        Assert-Pair ($slot.launch.sent -and $slot.launch.planSha256 -ceq $peer.planSha256 -and
+            $slot.launch.header -ceq $peer.headerSha256 -and $null -ne $peer.payloadSha256 -and
+            [StringComparer]::Ordinal.Equals($image.Item1,$Interpreter) -and
+            $image.Item2 -ceq (Get-HistoricalInputFileHash $Interpreter 67108864).sha256 -and
+            $slot.holder.StartInfo.FileName -ceq $slot.pythonLease.GetLaunchPath()) 'generated-peer-live-binding'
+        $Observed.peer=$peer
+        $Observed.lease=$slot.pythonLease
+        $Observed.drain=$slot.errorDrain
+        $Observed.pipes=@($slot.input,$slot.output,$slot.errorInput)|ForEach-Object {Get-ObservedPipeHandle $_}
+    }
+    Assert-Pair ($Observed.Count -eq 4 -and $Observed.pipes.Count -eq 3 -and
+        $Observed.pipes.IsClosed -notcontains $true) 'generated-peer-live-handles'
+}
+function Assert-NativePeerReleased($Observed){
+    $remaining=$null
+    Assert-Pair (-not $script:RetainedServicePeers.TryGetValue($Observed.peer,[ref]$remaining) -and
+        -not $script:RetainedClosingPeers.Contains($Observed.peer) -and
+        $Observed.drain.IsCompletedSuccessfully -and $Observed.pipes.IsClosed -notcontains $false) 'generated-peer-close'
+    Assert-HistoricalLeaseReleased $Observed.lease
+}
 function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$Metadata,[hashtable]$Expected,$AuditPoint){
     foreach($helper in @('HistoricalRecoveryInFlight.ps1','HistoricalRecoveryCoordinator.ps1','historical/RetainedConfiguration.ps1',
         'historical/RetainedServiceUseTransport.ps1','historical/RetainedDataStageHost.ps1')){. (Join-Path $repo ('eng/pilot/'+$helper))}
@@ -31,7 +61,13 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
             probeSha256=$imageContext.ProbeHash;configurationSha256=$configuration.Sha256}
         $script:stage='retained-service-open'
         $mode=if($expiry){'expire-after-restore'}elseif($loss){'exit-on-request'}else{'normal'}
+        $observedPeer=@{}
+        if(-not $OriginalPurpose){
+            . (Join-Path $PSScriptRoot 'NativePipeHandle.ps1')
+            . (Join-Path $PSScriptRoot 'HistoricalOwnerFixture.ps1')
+        }
         $afterCapture={
+            if(-not $OriginalPurpose){Save-NativePeerObservation $observedPeer $fixture $Python}
             foreach($relative in $Metadata.generatedPaths.Values){
                 $path=Join-Path $InputRoot $relative
                 $null=Get-ProviderOrdinaryItem $path
@@ -61,6 +97,12 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
         $result.schema='fleetory.native-retained-service-use-stage.v1'
         if($OriginalPurpose){$result.schema='fleetory.native-original-four-service-use-stage.v1';$result.generatedBindingSha256=$inventoryPin;
             $result.fullRuntimeCommandResourceInventoryVerified=$false}
+        else{
+            Assert-NativePeerReleased $observedPeer
+            Assert-Pair ($result.actualChildExitVerified -and $result.admissionLossAfterPgRestoreVerified -eq $loss -and
+                $result.admissionOriginalExpiryVerified -eq $expiry) 'generated-peer-outcome'
+            Write-Host "GENERATED PEER BINDING PASS $mode interpreter and plan bound, 3 pipes and lease released."
+        }
         $result.generatedDockerCommitment=$dockerCommitment
         $result.allFourGeneratedPathsReplacedAfterCapture=$true
         $result.sourceOriginalFilesRead=$false
