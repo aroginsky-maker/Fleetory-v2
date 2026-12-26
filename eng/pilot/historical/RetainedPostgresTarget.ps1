@@ -41,6 +41,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     $pinValues=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     foreach($kind in $kinds[0..2]){$pinValues.Add($kind,[string]$Payload.capture.artifactPins[$kind])}
     $restorePins=[Collections.ObjectModel.ReadOnlyDictionary[string,string]]::new($pinValues)
+    $deliveryPolicy=New-RetainedDeliveryPolicy $copy $restorePins $configuration
     $image=@((Invoke-Docker @('image','inspect',$script:nativeJournalImage)).Stdout|ConvertFrom-Json -AsHashtable)
     Assert-ImmuData ($image.Count -eq 1 -and $image[0].Id -cmatch '^sha256:[a-f0-9]{64}\z') 'retained-pg-base-image'
     $context=@{Fixture=$plan.nonce;ImageName=$script:nativeJournalImage;ImageId=$image[0].Id;LifetimeSeconds=3300;
@@ -107,6 +108,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         try{
             Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $identifier -ExpectedRole postgres `
                 -Dispatch $dispatch -TimeoutSeconds 15 -InputBytes $InputBytes
+            if($null -ne $dispatch -and $null -ne $InputBytes){Set-RetainedDeliveryIntent $state $dispatch postgres $Arguments}
             Assert-RetainedRestoreInput $Arguments $InputBytes $restorePins
             Assert-RetainedConfigurationInput postgres $Arguments $InputBytes $configuration
         }catch{
@@ -160,6 +162,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         try{
             Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $auditId -ExpectedRole audit `
                 -Dispatch $dispatch -TimeoutSeconds 15 -ProbePlan $meter['probePlan'] -InputBytes $InputBytes -ProbeChecks $meter['probeChecks']
+            if($null -ne $dispatch -and $null -ne $InputBytes){Set-RetainedDeliveryIntent $state $dispatch audit $Arguments}
             Assert-RetainedRestoreInput $Arguments $InputBytes $restorePins
             Assert-RetainedConfigurationInput audit $Arguments $InputBytes $configuration
         }catch{
@@ -235,7 +238,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         $peer=Open-HistoricalRecoveryCoordinator $Flow
         Enter-HistoricalCoordinatorAllocation $peer
         $meter.workContext=Register-RetainedCoordinator $state $peer $clock $Flow $plan.nonce `
-            ${function:Observe-RetainedNativeProcess} -RuntimeValues $(if($serverEnabled){$configuration.Values})
+            ${function:Observe-RetainedNativeProcess} -RuntimeValues $(if($serverEnabled){$configuration.Values}) -DeliveryPolicy $deliveryPolicy
         if($null -ne $AuditStage -and $AuditStage.ContainsKey('AdmissionPeer')){Confirm-RetainedServiceUseLive $AuditStage.AdmissionPeer $peer.cancel.Token}
         $store.Id=Invoke-AuditDataContainerOperation $context $store 'Create' (Get-NativeJournalArguments $store.Session) -TimeoutSeconds 15
         $identifier=Read-RetainedPg
@@ -264,7 +267,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         }
         $probeProjection=if($null -ne $meter.probePlan){'|'+$meter.probePlan.Projection}else{''}
         $commitment=[Text.Encoding]::UTF8.GetBytes(($plan.nonce,$context.ImageId,$identifier,$capturePin,
-            $Payload.packetSha256['application-postgres'],$Payload.packetSha256['signer-postgres'],
+            $restorePins['application-postgres'],$restorePins['signer-postgres'],
             ($Expected|ConvertTo-Json -Depth 20 -Compress),
             $(if($null -ne $AuditStage){$auditStore.Id+'|'+$auditContext.ImageId+'|'+($AuditStage.Point|ConvertTo-Json -Compress)+'|'+$AuditStage.ImageContext.ProbeHash+$probeProjection}else{'postgres-only'}),$configurationPin -join '|'))
         $peer.projection=Get-ImmuDataHash $commitment;$peer.lease=[Diagnostics.Stopwatch]::StartNew()

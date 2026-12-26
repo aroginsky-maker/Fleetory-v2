@@ -205,15 +205,84 @@ function Confirm-RetainedCoordinatorTicket($Ticket,$Peer,$Clock,[ValidateSet('be
     $Ticket.dispatches++
     $Ticket.state='ready'
 }
+# Freeze lengths and digests at capture admission. Do not retain packet or credential bytes on the owner.
+function New-RetainedDeliveryPolicy($Packets,$RestorePins,$Configuration){
+    $pins=[Collections.Generic.Dictionary[string,Tuple[int,string]]]::new([StringComparer]::Ordinal)
+    Assert-Pair ($RestorePins -is [Collections.ObjectModel.ReadOnlyDictionary[string,string]]) 'observed-client-input-pins'
+    foreach($kind in 'application-postgres','signer-postgres','audit-immudb'){
+        $packet=$Packets[$kind]
+        Assert-Pair ($packet -is [byte[]] -and $packet.Length -gt 0 -and $packet.Length -le 16777216 -and
+            $RestorePins.ContainsKey($kind) -and (Get-ImmuDataHash $packet) -ceq $RestorePins[$kind]) 'observed-client-input-capture'
+        $pins.Add($kind,[Tuple]::Create($packet.Length,$RestorePins[$kind]))
+    }
+    if($null -ne $Configuration){
+        $values=$Configuration.Values
+        Assert-Pair ($values -is [Collections.ObjectModel.ReadOnlyDictionary[string,string]]) 'observed-client-input-values'
+        foreach($key in $values.Keys){
+            if($key -cnotmatch '^(postgres|audit):/' -and $key -cne 'credential:audit/admin'){continue}
+            $encoded=[Text.Encoding]::UTF8.GetBytes($values[$key])
+            try{
+                Assert-Pair ($encoded.Length -gt 0 -and $encoded.Length -le 16384) 'observed-client-input-value'
+                $pins.Add($key,[Tuple]::Create($encoded.Length,(Get-ImmuDataHash $encoded)))
+            }finally{[Array]::Clear($encoded,0,$encoded.Length)}
+        }
+    }
+    return ,([Collections.ObjectModel.ReadOnlyDictionary[string,Tuple[int,string]]]::new($pins))
+}
+# Both boundaries validate the complete command grammar before selecting a fixed packet.
+function Get-RetainedDeliveryKey([string]$Role,[string[]]$Vector){
+    if($Vector -ccontains 'pg_restore'){
+        if($Vector[-1] -ceq '--dbname=fleetory'){return 'application-postgres'}
+        Assert-Pair ($Vector[-1] -ceq '--dbname=fleetory_signer') 'observed-client-input-database'
+        return 'signer-postgres'
+    }
+    if($Vector -ccontains '/usr/local/bin/immuadmin'){
+        if($Vector -ccontains 'hot-restore'){return 'audit-immudb'}
+        Assert-Pair ($Vector -ccontains 'login') 'observed-client-input-verb'
+        return 'credential:audit/admin'
+    }
+    if($Vector -ccontains '/bin/sh'){return $Role+':'+$Vector[-1]}
+}
+function Set-RetainedDeliveryIntent($Owner,$Scope,[string]$Role,[string[]]$Vector){
+    if($null -eq (Get-RetainedDeliveryKey $Role $Vector)){return}
+    $slot=Get-RetainedDockerSlot $Owner
+    $active=$slot.active
+    Assert-Pair ($null -ne $active -and [object]::ReferenceEquals($active.binding,$Scope) -and
+        $Role -cin @('postgres','audit') -and $null -ne $active[$Role].store -and $null -eq $active.controller.intent -and
+        $active.controller.ticket.state -ceq 'ready' -and $active.controller.ticket.checks -eq 2) 'observed-client-input-scope'
+    $active.controller.intent=[Tuple]::Create($Role,$Vector.Clone())
+    $slot.phase='ready'
+}
+function Copy-RetainedDeliveryInput($Controller,[string]$Role,[string[]]$Vector,[byte[]]$Packet){
+    $intent=$Controller.intent
+    $Controller.intent=$null
+    $key=Get-RetainedDeliveryKey $Role $Vector
+    if($null -eq $intent -and $null -eq $key){return}
+    Assert-Pair ($null -ne $key -and $null -ne $intent -and $intent.Item1 -ceq $Role -and
+        [Linq.Enumerable]::SequenceEqual[string]($intent.Item2,$Vector,[StringComparer]::Ordinal)) 'observed-client-input-intent'
+    Assert-Pair ($null -ne $Controller.bodies -and $Controller.bodies.ContainsKey($key)) 'observed-client-input-key'
+    $pin=$Controller.bodies[$key]
+    Assert-Pair ($null -ne $Packet -and $Packet.Length -eq $pin.Item1) 'observed-client-input-length'
+    $snapshot=$Packet.Clone()
+    try{
+        Assert-Pair ((Get-ImmuDataHash $snapshot) -ceq $pin.Item2) 'observed-client-input-bytes'
+        return ,$snapshot
+    }catch{
+        [Array]::Clear($snapshot,0,$snapshot.Length)
+        throw
+    }
+}
 # The caller receives only the references needed by the wrapper. The ticket stays with the client.
-function Register-RetainedCoordinator($Owner,$Peer,$Clock,[string]$Flow,[string]$Nonce,[scriptblock]$Observer,$RuntimeValues=$null){
+function Register-RetainedCoordinator($Owner,$Peer,$Clock,[string]$Flow,[string]$Nonce,[scriptblock]$Observer,$RuntimeValues=$null,$DeliveryPolicy=$null){
     $slot=Get-RetainedDockerSlot $Owner
     Assert-Pair ($null -eq $slot.active -and $null -eq $slot.pending -and $null -ne $Observer -and
         (-not $slot.claimed -or $null -eq $slot.retired)) 'observed-client-registration-scope'
     $ticket=New-RetainedCoordinatorTicket $Peer $Clock $Flow
     $policy=New-RetainedSqlPolicy $Nonce $Flow $RuntimeValues
+    Assert-Pair ($null -eq $DeliveryPolicy -or
+        $DeliveryPolicy -is [Collections.ObjectModel.ReadOnlyDictionary[string,Tuple[int,string]]]) 'observed-client-input-policy'
     $context=@{peer=$Peer;clock=$Clock;policy=$policy}
-    $slot.pending=@{ticket=$ticket;context=$context;policy=$policy;observer=$Observer;nonce=$Nonce}
+    $slot.pending=@{ticket=$ticket;context=$context;policy=$policy;observer=$Observer;nonce=$Nonce;bodies=$DeliveryPolicy;intent=$null}
     $slot.phase='ready'
     return $context
 }
@@ -357,6 +426,7 @@ function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$Inpu
     $liveId=$active.binding[$WorkRole]
     $probe=$Binding.probePlan
     Assert-Pair ($null -eq $Binding.publication -or $null -ne $probe) 'observed-client-probe-unbound'
+    $Arguments=$Arguments.Clone()
     Assert-RetainedObservedWorkArguments $Arguments -ExpectedRole $WorkRole -ExpectedIdentifier $liveId -Dispatch $WorkBinding `
         -TimeoutSeconds $TimeoutSeconds -ProbePlan $probe -InputBytes $InputBytes -ProbeChecks $Binding.probeChecks
     $readback=$null -ne $probe -and $Arguments[2] -cin @('find','sha256sum')
@@ -369,6 +439,7 @@ function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$Inpu
     }
     $endpoint=if($IsLinux){'unix:///var/run/docker.sock'}else{'npipe:////./pipe/dockerDesktopLinuxEngine'}
     $privateConfig=Join-Path $root ('observed-client-'+[Guid]::NewGuid().ToString('N'))
+    $delivery=$null
     [Fleetory.Pilot.ExclusiveAuditDirectory]::Create($privateConfig)
     try{
         $command=@('--config',$privateConfig,'--host',$endpoint)+$Arguments
@@ -377,6 +448,8 @@ function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$Inpu
             Assert-Pair (($Binding.path.Length*2+$privateConfig.Length+($command -join ' ').Length+16) -lt 32767) 'observed-client-probe-argv'
         }
         Assert-RetainedSqlPacket $Arguments $InputBytes $SqlPurpose $active.controller.policy
+        $delivery=Copy-RetainedDeliveryInput $active.controller $WorkRole $Arguments $InputBytes
+        if($null -ne $delivery){$InputBytes=$delivery}
         Assert-RetainedLivePair $active
         $ticket=$active.controller.ticket
         Confirm-RetainedCoordinatorTicket $ticket $WorkContext.peer $WorkContext.clock dispatch
@@ -399,7 +472,10 @@ function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$Inpu
     }catch{
         if($_.Exception.GetBaseException() -is [OperationCanceledException]){$Binding.phase='interrupted'}
         throw
-    }finally{[IO.Directory]::Delete($privateConfig,$false)}
+    }finally{
+        if($null -ne $delivery){[Array]::Clear($delivery,0,$delivery.Length)}
+        [IO.Directory]::Delete($privateConfig,$false)
+    }
 }
 function Invoke-Docker([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$TimeoutSeconds=60,[switch]$AllowFailure,[scriptblock]$ObserveProcess=$null,
     $WorkBinding=$null,[string]$WorkRole='',$WorkContext=$null,[string]$SqlPurpose=''){

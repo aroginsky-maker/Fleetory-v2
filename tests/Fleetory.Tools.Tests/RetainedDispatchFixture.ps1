@@ -20,7 +20,7 @@ function New-DispatchPeer {
         input=[object]::new();output=[object]::new()}
 }
 function New-DispatchFixture($Owner,[string]$PgId=('a'*64),[string]$AuditId='',$Image=$null,
-    [switch]$BeforeWork,[scriptblock]$Callback=$observer){
+    [switch]$BeforeWork,[scriptblock]$Callback=$observer,$Packets=$null,$Configuration=$null){
     $pg=New-DispatchResource $PgId 'retained-postgres-target'
     $audit=@{context=$null;store=$null}
     if($AuditId){
@@ -29,7 +29,13 @@ function New-DispatchFixture($Owner,[string]$PgId=('a'*64),[string]$AuditId='',$
     }
     $peer=New-DispatchPeer
     $clock=[Diagnostics.Stopwatch]::StartNew()
-    $work=Register-RetainedCoordinator $Owner $peer $clock $peer.flow $pg.context.Fixture $Callback
+    $delivery=$null
+    if($null -ne $Packets){
+        $pins=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+        foreach($kind in 'application-postgres','signer-postgres','audit-immudb'){$pins.Add($kind,(Get-ImmuDataHash $Packets[$kind]))}
+        $delivery=New-RetainedDeliveryPolicy $Packets ([Collections.ObjectModel.ReadOnlyDictionary[string,string]]::new($pins)) $Configuration
+    }
+    $work=Register-RetainedCoordinator $Owner $peer $clock $peer.flow $pg.context.Fixture $Callback -DeliveryPolicy $delivery
     $scope=Open-RetainedDispatch $Owner $pg.context $pg.store $audit.context $audit.store $pg.context.Fixture $Owner.Fixture $work
     if(-not $BeforeWork){
         $bytes=[Text.Encoding]::ASCII.GetBytes($pg.context.Fixture)
