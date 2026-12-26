@@ -127,3 +127,151 @@ function Assert-HistoricalProbeContainerBundle($Context,$Store){
         Assert-ImmuData ($lines[$n] -ceq ($files[$n].sha256+'  /tool/'+$files[$n].path)) 'controller-container-bundle-hash'
     }
 }
+
+# Record the publication once. A later filesystem measurement may refuse this set, never replace it.
+function New-RetainedProbePublication([string]$Directory,[string]$ProbeHash){
+    $bundle=Get-HistoricalProbeBundle $Directory
+    $main=@($bundle.entries|Where-Object path -CEQ 'ServerBackendProbe.dll')
+    Assert-ImmuData ($main.Count -eq 1 -and [StringComparer]::Ordinal.Equals($main[0].sha256,$ProbeHash)) 'probe-publication-main'
+    $pins=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $pins.Add('Digest',$bundle.sha256)
+    $pins.Add('Main',$ProbeHash)
+    $pins.Add('Manifest',($bundle|ConvertTo-Json -Compress -Depth 6))
+    return [Collections.ObjectModel.ReadOnlyDictionary[string,string]]::new($pins)
+}
+function Assert-RetainedProbeDirectory([string]$Directory,$Publication){
+    $current=Get-HistoricalProbeBundle $Directory
+    Assert-ImmuData ([StringComparer]::Ordinal.Equals($current.sha256,$Publication.Digest)) 'probe-publication-drift'
+}
+function Assert-RetainedProbeBuild($Archive,$Publication,[string]$Definition){
+    Assert-ImmuData ($Publication -is [Collections.ObjectModel.ReadOnlyDictionary[string,string]] -and
+        $Archive.ExitCode -eq 0 -and $Archive.StderrBytes.Length -eq 0) 'probe-archive-result'
+    $bundle=$Publication.Manifest|ConvertFrom-Json -AsHashtable
+    Assert-RetainedProbeArchiveBytes $Archive.StdoutBytes $bundle $Definition
+}
+
+function New-RetainedProbeBuild([string]$Root,$Publication,[string]$Definition){
+    $archive=Invoke-NativeBytes 'tar' @('--format=ustar','-cf','-','-C',$Root,'Dockerfile','publish') -TimeoutSeconds 60 -OutputLimit 16777216
+    Assert-RetainedProbeBuild $archive $Publication $Definition
+    return $archive
+}
+
+function Assert-RetainedProbeArchiveBytes([byte[]]$Bytes,$Bundle,[string]$Definition){
+    Assert-ImmuData ($Bytes.Length -ge 2048 -and $Bytes.Length -le 16777216 -and
+        $Bytes.Length % 512 -eq 0 -and $Bundle.entries.Count -gt 0 -and $Bundle.entries.Count -le 256) 'archive-bound'
+    $expected=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    $recipe=[Text.UTF8Encoding]::new($false,$true).GetBytes($Definition)
+    $expected.Add('Dockerfile',@{kind='f';bytes=$recipe.Length;sha256=(Get-ImmuDataHash $recipe)})
+    $expected.Add('publish/',@{kind='d';bytes=0})
+    foreach($item in $Bundle.entries){
+        $path='publish/'+$item.path
+        if($item.kind -ceq 'd'){$path+='/'}
+        Assert-ImmuData ($item.kind -cin @('f','d') -and $path.Length -le 100 -and
+            $path -cmatch '\Apublish/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+/?\z' -and
+            $path -cnotmatch '/\.{1,2}(?:/|\z)') 'archive-path'
+        $expected.Add($path,$item)
+    }
+
+    # Latin-1 maps each header byte to one character, including NUL and invalid UTF-8.
+    $encoding=[Text.Encoding]::Latin1
+    $cursor=0
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try{
+        while($expected.Count){
+            Assert-ImmuData ($cursor+1536 -le $Bytes.Length) 'archive-header'
+            $header=$encoding.GetString($Bytes,$cursor,512)
+            $name=$header.Substring(0,100).TrimEnd([char]0)
+            Assert-ImmuData ($expected.ContainsKey($name)) 'archive-name'
+            $item=$expected[$name]
+            $type=if($item.kind -ceq 'd'){'5'}else{'0'}
+            Assert-ImmuData ($header.Substring(156,1) -ceq $type -and $header.Substring(157,100) -cmatch '\A\x00{100}\z') 'archive-type'
+
+            # GNU and Ustar share the first 345 bytes. Exclude prefix, sparse
+            # records, extensions, link targets and all other alternate names.
+            $magic=$header.Substring(257,8)
+            Assert-ImmuData ($magic -cmatch '\A(?:ustar  \x00|ustar\x00[0]{2})\z' -and
+                $header.Substring(345) -cmatch '\A\x00{167}\z' -and
+                $header.Substring(329,16) -cmatch '\A(?:\x00{8}|0{6}(?:0\x00|\x00 | \x00)){2}\z') 'archive-format'
+            foreach($offset in 265,297){
+                Assert-ImmuData ($header.Substring($offset,32) -cmatch '\A[^\x00]*\x00*\z') 'archive-owner'
+            }
+            # Allow ordinary permission bits and octal IDs. Reject special mode
+            # bits, binary numbers and data after the numeric terminator.
+            Assert-ImmuData ($header.Substring(100,8) -cmatch '\A(?:0{4}[0-7]{3}\x00|0{3}[0-7]{3}(?:\x00 | \x00))\z' -and
+                $header.Substring(108,16) -cmatch '\A(?:[0-7]{6}(?:[0-7]\x00|\x00 | \x00)){2}\z' -and
+                $header.Substring(124,24) -cmatch '\A(?:[0-7]{11}[\x00 ]){2}\z' -and
+                $header.Substring(148,8) -cmatch '\A[0-7]{6}\x00 \z') 'archive-numeric'
+            $sum=256
+            for($i=0;$i -lt 512;$i++){
+                if($i -lt 148 -or $i -gt 155){$sum+=$Bytes[$cursor+$i]}
+            }
+            Assert-ImmuData ($sum -eq [Convert]::ToInt32($header.Substring(148,6),8)) 'archive-checksum'
+            $length=[Convert]::ToInt64($header.Substring(124,11),8)
+            $cursor+=512
+            Assert-ImmuData ($length -eq $item.bytes -and $length -le $Bytes.Length-$cursor-1024) 'archive-length'
+            if($type -ceq '0'){
+                $actual=[Convert]::ToHexString($hash.ComputeHash($Bytes,$cursor,[int]$length)).ToLowerInvariant()
+                Assert-ImmuData ([StringComparer]::Ordinal.Equals($actual,$item.sha256)) 'archive-hash'
+            }
+            $cursor+=[int]$length
+            while($cursor % 512){
+                if($Bytes[$cursor] -ne 0){throw 'Audit data fixture refused: archive-padding'}
+                $cursor++
+            }
+            $null=$expected.Remove($name)
+        }
+        $remaining=$Bytes.Length-$cursor
+        Assert-ImmuData ($remaining -ge 1024 -and ($remaining -eq 1024 -or
+            ($remaining -le 10752 -and $Bytes.Length % 10240 -eq 0)) -and
+            $encoding.GetString($Bytes,$cursor,$remaining) -cmatch '\A\x00+\z') 'archive-terminator'
+    }finally{$hash.Dispose()}
+}
+
+function New-RetainedProbeReadback($Bundle,[string]$Identifier,[string]$ArchiveHash){
+    Assert-ImmuData ($Identifier -cmatch '^[a-f0-9]{64}\z' -and $Bundle.schema -ceq 'fleetory.historical-probe-bundle.v1' -and
+        $Bundle.entries.Count -ge 1 -and $Bundle.entries.Count -le 256 -and $Bundle.files -ge 3 -and $Bundle.files -le 128) 'probe-model'
+    $listing=[Collections.Generic.List[string]]::new()
+    $listing.Add('d:')
+    $arguments=[Collections.Generic.List[string]]::new()
+    $frames=[Text.StringBuilder]::new()
+    $previous=''
+    foreach($entry in $Bundle.entries){
+        $path=$entry.path
+        Assert-ImmuData ($path -is [string] -and $path -cmatch '^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+){0,7}\z' -and
+            -not ($path.Split('/').Contains('..') -or $path.Split('/').Contains('.')) -and [string]::CompareOrdinal($previous,$path) -lt 0) 'probe-path'
+        $previous=$path
+        if($entry.kind -ceq 'd'){$listing.Add('d:'+$path);continue}
+        Assert-ImmuData ($entry.kind -ceq 'f' -and $entry.sha256 -cmatch '^[0-9a-f]{64}\z' -and
+            $entry.bytes -ge 0 -and $entry.bytes -le 33554432 -and $path -cmatch '\.(?:dll|json|pdb)\z') 'probe-file'
+        $listing.Add('f:1:'+$entry.bytes.ToString([Globalization.CultureInfo]::InvariantCulture)+':'+$path)
+        $arguments.Add('/tool/'+$path)
+        $null=$frames.Append($entry.sha256).Append('  /tool/').Append($path).Append([char]0)
+    }
+    $listing.Sort([StringComparer]::Ordinal)
+    $inventory=[string]::Join([char]0,$listing.ToArray())+[char]0
+    Assert-ImmuData ($inventory.Length -le 65536 -and $frames.Length -le 65536 -and $arguments.Count -eq $Bundle.files) 'probe-maximum'
+    $plan=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $list=[string[]]@('exec',$Identifier,'find','/tool','-type','d','-printf','d:%P\0','-o','-printf','%y:%n:%s:%P\0')
+    $hash=[string[]](@('exec',$Identifier,'sha256sum','--zero','--')+$arguments.ToArray())
+    $plan.Add('Id',$Identifier)
+    $plan.Add('Projection',($Bundle.sha256+'|'+$ArchiveHash))
+    $plan.Add('ListCommand',[string]::Join([char]0,$list))
+    $plan.Add('HashCommand',[string]::Join([char]0,$hash))
+    $plan.Add('Inventory',$inventory)
+    $plan.Add('Digests',$frames.ToString())
+    return [Collections.ObjectModel.ReadOnlyDictionary[string,string]]::new($plan)
+}
+function Assert-RetainedProbeReadback($Reply,[string]$Expected,[switch]$Inventory){
+    Assert-ImmuData ($Reply.ExitCode -is [int] -and $Reply.ExitCode -eq 0 -and
+        $Reply.StderrBytes -is [byte[]] -and $Reply.StderrBytes.Length -eq 0 -and
+        $Reply.StdoutBytes -is [byte[]] -and $Reply.StdoutBytes.Length -eq $Expected.Length -and
+        $Reply.StdoutBytes.Length -gt 0 -and $Reply.StdoutBytes.Length -le 65536 -and $Reply.StdoutBytes[-1] -eq 0) 'probe-response'
+    # Latin1 is a 1:1 map for all bytes. Manifest names and digests are ASCII only.
+    $actual=[Text.Encoding]::Latin1.GetString($Reply.StdoutBytes)
+    if($Inventory){
+        $records=$actual.Substring(0,$actual.Length-1).Split([char]0)
+        [Array]::Sort($records,[StringComparer]::Ordinal)
+        $actual=[string]::Join([char]0,$records)+[char]0
+    }
+    Assert-ImmuData ([string]::Equals($actual,$Expected,[StringComparison]::Ordinal)) 'probe-mismatch'
+}

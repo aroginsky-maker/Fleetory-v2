@@ -145,7 +145,7 @@ function Test-AuditDataImageClosed($Context){
     return [Fleetory.Pilot.AuditImageCustody]::Closed($Context,${function:Invoke-Docker})
 }
 
-function Build-AuditDataImage($Context,[string]$CliImage){
+function Build-AuditDataImage($Context,[string]$CliImage,$Publication=$null){
     Assert-ImmuData ($CliImage -ceq 'codenotary/immuadmin:1.11.2@sha256:fd52f498485dcaf792677bf7d4b5b12c3bc77af80ab0718981aea9fd085ee8bd') 'fixed-cli-image'
     foreach($image in @($CliImage,$script:nativeAuditSourceImage,$script:nativeSignerImage)){
         $r=Invoke-Docker @('image','inspect',$image) -AllowFailure
@@ -155,10 +155,17 @@ function Build-AuditDataImage($Context,[string]$CliImage){
     Assert-ImmuData ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|image)') 'fresh-image'
     $definition="FROM $($script:nativeAuditSourceImage) AS upstream`nFROM $CliImage AS cli`nFROM $($script:nativeSignerImage)`nCOPY --from=upstream /usr/sbin/immudb /usr/sbin/immudb`nCOPY --from=cli /usr/local/bin/immuadmin /usr/local/bin/immuadmin`nCOPY publish/ /tool/`nLABEL fleetory.immu-data.build=$($Context.Fixture)`nUSER 3322:3322`n"
     [IO.File]::WriteAllText((Join-Path $Context.Root 'Dockerfile'),$definition,[Text.UTF8Encoding]::new($false))
-    $archive=Invoke-NativeBytes 'tar' @('-cf','-','-C',$Context.Root,'Dockerfile','publish') -TimeoutSeconds 60
-    Assert-ImmuData ($archive.ExitCode -eq 0 -and $archive.StdoutBytes.Length -gt 0 -and $archive.StdoutBytes.Length -le 16777216) 'public-code-archive'
+    $retained=$PSBoundParameters.ContainsKey('Publication')
+    if($retained){
+        $archive=New-RetainedProbeBuild $Context.Root $Publication $definition
+        $archivePin=Get-ImmuDataHash $archive.StdoutBytes
+    }else{
+        $archive=Invoke-NativeBytes 'tar' @('-cf','-','-C',$Context.Root,'Dockerfile','publish') -TimeoutSeconds 60
+        Assert-ImmuData ($archive.ExitCode -eq 0 -and $archive.StdoutBytes.Length -gt 0 -and $archive.StdoutBytes.Length -le 16777216) 'public-code-archive'
+    }
     $null=Invoke-AuditDataImageOperation $Context 'Build' @('build','--quiet','--network','none','--pull=false','-') $archive.StdoutBytes
     Read-AuditDataImage $Context
+    if($retained){Register-RetainedProbeImage $state $Context $Publication $archivePin $archive.StdoutBytes.Length}
 }
 function Remove-AuditDataImage($Context){
     if(-not [Fleetory.Pilot.AuditImageCustody]::Attempted($Context)){

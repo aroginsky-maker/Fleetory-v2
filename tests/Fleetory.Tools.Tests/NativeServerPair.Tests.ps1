@@ -62,6 +62,11 @@ try{
     $null=New-Item -ItemType Directory -Path $root
     $published=Publish-NativeProbe $repo 'ServerBackendProbe' $root
     $state.ProbeHash=(Get-FileHash -LiteralPath (Join-Path $published 'ServerBackendProbe.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $publication=$null
+    if($Profile.StartsWith('v2-retained-service-use',[StringComparison]::Ordinal)){
+        . (Join-Path $repo 'eng/pilot/HistoricalAuditInputPins.ps1')
+        $publication=New-RetainedProbePublication $published $state.ProbeHash
+    }
     $offline=Invoke-NativeBytes 'dotnet' @((Join-Path $published 'ServerBackendProbe.dll'),'restore-schema') -TimeoutSeconds 60
     Assert-Pair ($offline.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($offline.Stderr)) 'offline-schema'
     $schema=$offline.Stdout|ConvertFrom-Json -AsHashtable
@@ -71,7 +76,7 @@ try{
         $stage='observed-client-commitment'
         $record=Invoke-NativeBytes $Python @('-I','-S','-B',(Join-Path $PSScriptRoot 'private_runtime_fixture.py'),'--docker-commitment') -TimeoutSeconds 10 -OutputLimit 65536
         Assert-Pair ($record.ExitCode -eq 0 -and [string]::IsNullOrEmpty($record.Stderr)) 'observed-client-commitment'
-        Initialize-RetainedDockerClient $state ($record.Stdout|ConvertFrom-Json -AsHashtable -NoEnumerate)
+        Initialize-RetainedDockerClient $state ($record.Stdout|ConvertFrom-Json -AsHashtable -NoEnumerate) -Publication $publication
     }
     $stage='build'
     foreach($image in @($cliImage,$script:nativeAuditSourceImage,$script:nativeSignerImage,$script:nativeJournalImage)){
@@ -84,8 +89,13 @@ try{
     $imageClaimed=$true
     $dockerfile="FROM $($script:nativeAuditSourceImage) AS upstream`nFROM $cliImage AS cli`nFROM $($script:nativeSignerImage)`nCOPY --from=upstream /usr/sbin/immudb /usr/sbin/immudb`nCOPY --from=cli /usr/local/bin/immuadmin /usr/local/bin/immuadmin`nCOPY publish/ /tool/`nLABEL fleetory.native-pair.build=$fixture`nUSER 3322:3322`n"
     [IO.File]::WriteAllText((Join-Path $root 'Dockerfile'),$dockerfile,[Text.UTF8Encoding]::new($false))
-    $public=Invoke-NativeBytes 'tar' @('-cf','-','-C',$root,'Dockerfile','publish') -TimeoutSeconds 60
-    Assert-Pair ($public.ExitCode -eq 0 -and $public.StdoutBytes.Length -gt 0 -and $public.StdoutBytes.Length -le 16777216) 'public-build-context'
+    if($null -ne $publication){
+        $public=New-RetainedProbeBuild $root $publication $dockerfile
+        $state.ProbeSourceArchiveBytes=$public.StdoutBytes.Length
+    }else{
+        $public=Invoke-NativeBytes 'tar' @('-cf','-','-C',$root,'Dockerfile','publish') -TimeoutSeconds 60
+        Assert-Pair ($public.ExitCode -eq 0 -and $public.StdoutBytes.Length -gt 0 -and $public.StdoutBytes.Length -le 16777216) 'public-build-context'
+    }
     $null=Invoke-Docker @('build','--network','none','--pull=false','--tag',$state.Image,'-') $public.StdoutBytes -TimeoutSeconds 120
     $public=$null
     $built=@((Invoke-Docker @('image','inspect',$state.Image)).Stdout|ConvertFrom-Json -AsHashtable)

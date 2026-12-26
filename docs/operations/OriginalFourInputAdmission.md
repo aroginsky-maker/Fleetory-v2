@@ -59,7 +59,7 @@ The mandatory `OriginalFourDataHostBinding.Tests.ps1` checks 24 refusals across 
 
 ## Observed native dispatch boundary
 
-Observed Docker calls now parse only the fixed `exec` prefix, supported `-i`/`-d` flags and explicit `-e` entries. The target must have the canonical 64-hex shape; actual resource ownership remains separately established by the original live CWT/client/create reply. The 14 observed programs form a closed set. `dotnet` must enter `/tool/ServerBackendProbe.dll`; the shell branch accepts only the existing fixed configuration-write script. Environment purposes are limited to the actual HOME/encoding/TLS/app-name slots with fixed or bounded values; duplicate entries refuse use. These syntax checks never grant container, process or cleanup authority.
+Observed Docker calls now parse only the fixed `exec` prefix, supported `-i`/`-d` flags and explicit `-e` entries. The target must have the canonical 64-hex shape; actual resource ownership remains separately established by the original live CWT/client/create reply. The general catalog has 14 programs. The generated service owner also permits a single fixed inventory command for its published probe. `dotnet` must enter `/tool/ServerBackendProbe.dll`; the shell branch accepts only the existing fixed configuration-write script. Environment purposes are limited to the actual HOME/encoding/TLS/app-name slots with fixed or bounded values; duplicate entries refuse use. These syntax checks never grant container, process or cleanup authority.
 
 The existing mandatory native-process observation gate calls the shared command-shape and native-profile-forwarding tests. The latter extracts the real Linux forwarding branch, exercises 12 profile/failure-point/original-purpose combinations through an argv sink and reproduces the old scalar-splat error. Windows used a real Python argv sink. The isolated local Linux boundary check used an explicitly identified shell/PowerShell argv adapter because that cached image has no Python; actual Linux Python integration remains required in CI. Explicit array construction preserves `--original-purpose` as one argument.
 
@@ -246,6 +246,46 @@ and a null execution description. Loss during SQL requires an exact match of
 the held description and the commitment. The validator never opens the path
 from a report. The portable commitment test uses inert files and a simulated
 launcher to check refusals and successful reuse without starting Docker.
+
+### Probe files in the generated service rehearsal
+
+For the three retained service-use profiles, the native pair records the
+full ServerBackendProbe publication immediately after publish. It keeps
+the original manifest, its digest and the main DLL digest in a read-only
+record on the Docker client owner. The initial pair build and the separate
+owned audit build check the exact tar bytes they send to Docker. Both
+require the fixed Dockerfile and all published files and directories.
+The second build also compares the source before and after copying and
+checks the staged copy against the original record.
+
+These builds select Ustar explicitly and keep the 60-second deadline and
+16 MiB output limit. The
+validator accepts ordinary GNU and Ustar headers with short ASCII names
+(up to 100 bytes including the prefix). It checks header sums, member types,
+lengths, payload digests, padding and end blocks. Alternate names, duplicate
+members, links, metadata extensions, missing members and trailing data stop
+the build. The manifest does not attest to file owners, timestamps or modes.
+
+The registered client retains the verified archive hash, live image context
+and image ID. After the audit owner inspects its new container, the
+coordinator projection includes both the publication and archive digests.
+Before writing audit configuration or starting the probe inside that
+container, two observed commands check the live filesystem.
+
+* `find` reports the root, directories and files under `/tool` with NUL
+  separators. The owner checks exact names, types, single links and sizes.
+* `sha256sum --zero --` reads only the ordered manifest paths. The owner
+  compares the complete NUL-terminated response byte for byte.
+
+Each command requires the bound audit ID, exact arguments, no stdin,
+empty stderr, successful exit and at most 65,536 bytes of stdout. The
+client refuses an early probe launch or a repeated or reordered readback.
+Other retained profiles keep their existing single-DLL check. The service
+receipt covers `case.nativeProbeBundle` including both digests, the image ID,
+file count and readback status. Loss before audit work reports zero checks
+and no receipt. A completed readback proves the observed files at that
+point. Publisher identity, runtime provenance, original recovery and
+production authorization still require separate evidence.
 
 ### Result receipt for the observed Docker client
 

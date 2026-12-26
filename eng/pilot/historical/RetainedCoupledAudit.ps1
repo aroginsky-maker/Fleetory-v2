@@ -7,7 +7,7 @@ function Get-RetainedAuditStartArguments([string]$Identifier){
         '--pidfile=/tmp/immudb.pid','--logdir=/tmp','--logfile=fixture.log','--max-active-databases=3')
 }
 # Called only inside the live retained PG owner. Frozen packets and live CWT handles stay in that process.
-function Invoke-RetainedCoupledAudit($Namespace,$AuditStore,$Material,[byte[]]$Archive,[byte[]]$Snapshot,[string]$Nonce,$Point,$ImageContext,[bool]$Historical=$false){
+function Invoke-RetainedCoupledAudit($Namespace,$AuditStore,$Material,[byte[]]$Archive,[byte[]]$Snapshot,[string]$Nonce,$Point,$ImageContext,[bool]$Historical=$false,$ProbePlan=$null){
     $id=[Fleetory.Pilot.AuditContainerCustody]::Id($Namespace,$AuditStore,${function:Invoke-Docker})
     function Invoke-CoupledProbe([string]$Mode,$Body=$null,[string[]]$Extra=@(),[byte[]]$Raw=$null,[string]$ExpectedType=''){
         $data=if($null -ne $Raw){$Raw}elseif($null -ne $Body){[Text.Encoding]::UTF8.GetBytes(($Body|ConvertTo-Json -Depth 12 -Compress))}else{$null}
@@ -24,7 +24,13 @@ function Invoke-RetainedCoupledAudit($Namespace,$AuditStore,$Material,[byte[]]$A
     function Write-CoupledSlot([string]$Path,[string]$Value){
         Write-RetainedConfiguredFile 'audit' $Path $Value
     }
-    Assert-ImmuData ((Invoke-RetainedAuditNative @('exec',$id,'sha256sum','/tool/ServerBackendProbe.dll')).Stdout.Split(' ')[0] -ceq $ImageContext.ProbeHash) 'retained-coupled-probe-pin'
+    if($null -ne $ProbePlan){
+        Assert-ImmuData ([StringComparer]::Ordinal.Equals($id,$ProbePlan.Id)) 'retained-coupled-probe-id'
+        $null=Invoke-RetainedAuditNative $ProbePlan.ListCommand.Split([char]0)
+        $null=Invoke-RetainedAuditNative $ProbePlan.HashCommand.Split([char]0)
+    }else{
+        Assert-ImmuData ((Invoke-RetainedAuditNative @('exec',$id,'sha256sum','/tool/ServerBackendProbe.dll')).Stdout.Split(' ')[0] -ceq $ImageContext.ProbeHash) 'retained-coupled-probe-pin'
+    }
     $null=Invoke-RetainedAuditNative @('exec',$id,'/bin/mkdir','-m','700','/tmp/empty-ca-dir')
     foreach($entry in @(@('/tmp/ca.pem',$Material.Tls.RootCertificatePem),@('/tmp/server.crt',$Material.Tls.ServerCertificatePem),
         @('/tmp/server.key',$Material.Tls.ServerPrivateKeyPem),@('/tmp/client.crt',$Material.Tls.ClientCertificatePem),

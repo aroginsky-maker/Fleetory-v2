@@ -41,7 +41,7 @@ function Invoke-RetainedDataStageHost([string]$Repository,[string]$Python,[strin
                 $OriginalExpected.probeSha256 -ceq $Commitments.probeSha256 -and $OriginalExpected.probeSha256 -ceq $ImageContext.ProbeHash -and
                 $OriginalExpected.configurationSha256 -ceq $Commitments.configurationSha256) 'original-host-binding-drift'
         }
-        Enter-RetainedDockerUse $state $DockerCommitment
+        Enter-RetainedDockerUse $state $DockerCommitment -ImageContext $ImageContext -Commitments $Commitments
         if($null -ne $OriginalExpected){
             $admission=Open-OriginalFourServiceUsePeer $Repository $Python $InputRoot $RawMetadata $Commitments -ExpectedBinding $OriginalExpected -Mode $Mode
         }else{

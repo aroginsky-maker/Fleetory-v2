@@ -7,17 +7,25 @@ $pilot=Join-Path $PSScriptRoot '../../eng/pilot'
 . (Join-Path $pilot 'historical/RetainedInFlightSql.ps1')
 . (Join-Path $pilot 'historical/RetainedNativeClient.ps1')
 . (Join-Path $pilot 'historical/RetainedDataStageHost.ps1')
+. (Join-Path $pilot 'ProviderRecoveryPolicy.ps1')
+. (Join-Path $pilot 'HistoricalAuditInputPins.ps1')
 
 function Assert-Pair([bool]$Condition,[string]$Category){
     if(-not $Condition){throw $Category}
 }
 function Resolve-RetainedDockerPath { $script:selected }
 function Invoke-NativeBytes([string]$Executable,[string[]]$Arguments,[byte[]]$InputBytes,
-    [int]$TimeoutSeconds,[scriptblock]$ObserveProcess,[switch]$DockerClientEnvironment,$ExecutableLease){
+    [int]$TimeoutSeconds,[scriptblock]$ObserveProcess,[switch]$DockerClientEnvironment,$ExecutableLease,[int]$OutputLimit){
     $ExecutableLease.ValidateRequest($Executable)
     $script:delivered++
     if($script:cancel){throw [OperationCanceledException]::new('synthetic-interruption')}
-    @{ExitCode=0;Stdout='';Stderr=''}
+    if($Arguments[7] -ceq 'pg_isready'){return @{ExitCode=0;Stdout='';Stderr=''}}
+    Assert-Pair ($OutputLimit -eq 65536 -and $TimeoutSeconds -eq 15) 'fixture-output-limit'
+    $output=if($Arguments[6] -ceq 'find'){$plan.Inventory}else{$plan.Digests}
+    if(($case -ceq 'list-failed' -and $Arguments[6] -ceq 'find') -or ($case -ceq 'hash-failed' -and $Arguments[6] -ceq 'sha256sum')){
+        $output='X'+$output.Substring(1)
+    }
+    @{ExitCode=0;Stdout=$output;Stderr='';StdoutBytes=[Text.Encoding]::ASCII.GetBytes($output);StderrBytes=[byte[]]::new(0)}
 }
 
 # In-memory dependencies for the normal OriginalPurpose host path.
@@ -43,16 +51,26 @@ function Confirm-RetainedServiceUseLive($Admission,$Token){
 
 function Invoke-RetainedPostgresTarget($Repository,$Python,$Payload,$Expected,$Flow,$AuditStage){
     if($Flow -cne 'complete'){throw 'fixture-complete-only'}
-    $AuditStage.AdmissionPeer.statusChecks+=6 # Two allocations, two work checks and two observations.
-    $inspected=1
+    $AuditStage.AdmissionPeer.statusChecks+=8 # Two allocations and two fully observed calls.
+    $inspected=2
     $observed=2
-    $coordinator=@{workStatusRequests=4;workStatusChecks=4}
+    $coordinator=@{workStatusRequests=6;workStatusChecks=6}
+    $id='a'*64
+    $ctx=$AuditStage.ImageContext
+    if($case -ceq 'image-clone'){$ctx=$ctx.Clone()}
+    $plan=Start-RetainedProbeReadback $state $ctx $id
     if($case -cnotin 'never-launched','absent'){
-        $null=Invoke-Docker $probe -ObserveProcess $observer
+        $list=$plan.ListCommand.Split([char]0)
+        $hash=$plan.HashCommand.Split([char]0)
+        if($case -ceq 'wrong-order'){$list=$hash}
+        $null=Invoke-Docker $list -TimeoutSeconds 15 -ObserveProcess $observer
+        if($case -ceq 'list-replay'){$hash=$list}
+        $null=Invoke-Docker $hash -TimeoutSeconds 15 -ObserveProcess $observer
     }
+    if($case -ceq 'other-target'){$id='b'*64}
     switch($case){
         'zero' {$script:dispatches=0}
-        'overcount' {$script:dispatches=2}
+        'overcount' {$script:dispatches=3}
         'typed' {$script:dispatches=$true}
         'closed' {$state.DockerExecutableLease.Dispose()}
         'removed' {$state.Remove('DockerExecutableLease')}
@@ -80,6 +98,7 @@ function Invoke-RetainedPostgresTarget($Repository,$Python,$Payload,$Expected,$F
         cleanupVerified=$true
         nativePgRestores=2
         nativeAuditRestored=$true
+        auditContainerId=$id
         serverStarted=$true
         runtimeLoginVerified=$true
         admissionLossAfterPgRestoreVerified=$false
@@ -176,6 +195,7 @@ function Test-HostCompletion([string]$Case,$Record,[bool]$ExpectSuccess){
     $before=$script:receipts
     $previousPacket=$script:packet
     $image=@{ImageClaimed=$true;ImageId=$commit.imageId;ProbeHash=$commit.probeSha256}
+    if(-not $Case.EndsWith(' replay')){Register-RetainedProbeImage $owner $image $publication ('9'*64) 10240}
     $proof=$null
     $reason=''
     try {
@@ -193,9 +213,15 @@ function Test-HostCompletion([string]$Case,$Record,[bool]$ExpectSuccess){
         Assert-ReceiptBinding $decoded.nativeDockerExecutable 'packet'
         Assert-Pair ($proof.completionResultSha256 -is [string] -and
             $proof.completionResultSha256 -ceq (Get-ImmuDataHash $script:packet)) 'receipt hash'
-        Assert-Pair ($decoded.nativeWorkDispatches -is [int64] -and $decoded.nativeWorkDispatches -eq 1) 'packet dispatches'
+        Assert-Pair ($decoded.nativeWorkDispatches -is [int64] -and $decoded.nativeWorkDispatches -eq 2) 'packet dispatches'
+        $bundle=$decoded.nativeProbeBundle
+        Assert-Pair ($bundle.sha256 -ceq $publication.Digest -and $bundle.archiveSha256 -ceq ('9'*64) -and
+            $bundle.liveReadbackVerified -and $bundle.observedChecks -eq 2 -and $bundle.files -eq 3 -and
+            $bundle.imageId -ceq $commit.imageId -and -not $bundle.softwareOriginAuthenticated) 'packet bundle'
     } else {
         $expectedReason=if($script:loseReceipt){'^fixture-receipt-lost$'}else{'^observed-client-[a-z-]+$'}
+        if($Case -in 'list-failed','hash-failed'){$expectedReason='^Audit data fixture refused: probe-mismatch$'}
+        if($Case -in 'wrong-order','list-replay'){$expectedReason='^Audit data fixture refused: observed-client-probe-command$'}
         Assert-Pair ($null -eq $proof -and $script:receipts -eq $before -and
             [object]::ReferenceEquals($previousPacket,$script:packet) -and
             $reason -cmatch $expectedReason) "$Case refusal $reason"
@@ -216,23 +242,31 @@ $script:packet=$null
 $script:delivered=0
 $script:cancel=$false
 $cases='control','never-launched','zero','overcount','typed','closed','removed','clone','substitution',
-    'fixture','path','hash','length','extra','absent','case','inspections','observations','requests','checks','service','lost-receipt'
+    'fixture','path','hash','length','extra','absent','case','inspections','observations','requests','checks','service','lost-receipt',
+    'list-failed','hash-failed','wrong-order','list-replay','image-clone','other-target'
 $root=[IO.Directory]::CreateTempSubdirectory('fleetory-client-receipt-').FullName
 try {
     $path=Join-Path $root 'inert.bin'
     [IO.File]::WriteAllBytes($path,[byte[]](1,2,3))
     $script:selected=$path
     $pin=@{path=$path;bytes=[long]3;sha256=(Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()}
+    $publish=Join-Path $root 'publish'
+    $null=[IO.Directory]::CreateDirectory($publish)
+    $names=@('ServerBackendProbe.dll','ServerBackendProbe.deps.json','ServerBackendProbe.runtimeconfig.json')
+    foreach($name in $names){[IO.File]::WriteAllBytes((Join-Path $publish $name),[byte[]](1,2,3))}
+    $publication=New-RetainedProbePublication (Get-ProviderOrdinaryItem $publish).FullName $pin.sha256
+    $commit.probeSha256=$pin.sha256
+    $binding.probeSha256=$pin.sha256
     foreach($case in $cases){
-        $state=@{Fixture=[guid]::NewGuid().ToString('D');Canaries=@()}
+        $state=@{Fixture=[guid]::NewGuid().ToString('D');Canaries=@();ProbeHash=$pin.sha256;ProbeSourceArchiveBytes=10240}
         $owner=$state
-        $script:dispatches=1
+        $script:dispatches=2
         $script:record=$null
         $script:loseReceipt=$case -ceq 'lost-receipt'
         $substitute=$null
         $before=$script:delivered
         try {
-            Initialize-RetainedDockerClient $owner $pin
+            Initialize-RetainedDockerClient $owner $pin $publication
             $script:record=Get-RetainedDockerCommitment $owner
             if($case -ceq 'absent'){$script:record=$null}
             Test-HostCompletion $case $record ($case -ceq 'control')
@@ -242,7 +276,9 @@ try {
                 $record.sha256=$pin.sha256
                 Test-HostCompletion "$case replay" $record $false
             }
-            Assert-Pair ($script:delivered -eq $before+[int]($case -cnotin 'never-launched','absent')) "$case deliveries"
+            $expectedCalls=if($case -in 'never-launched','absent','image-clone','wrong-order'){0}
+                elseif($case -in 'list-failed','list-replay'){1}else{2}
+            Assert-Pair ($script:delivered -eq $before+$expectedCalls) "$case deliveries"
         } finally {
             Close-RetainedDockerClient $owner
             if($null -ne $substitute){$substitute.Dispose()}
@@ -252,13 +288,15 @@ try {
     Test-ControllerLoss -BeforeWork $false -Cancel $true -ClaimInterruption $true -Accept $true
     Test-ControllerLoss -BeforeWork $false -Cancel $true -ClaimInterruption $false -Accept $false
     Test-ControllerLoss -BeforeWork $false -Cancel $false -ClaimInterruption $true -Accept $false
-    Assert-Pair ($cases.Count -eq 22 -and $script:receipts -eq 1 -and $script:lostReceipts -eq 1 -and $script:frames -eq 2) 'receipt count'
+    Assert-Pair ($cases.Count -eq 28 -and $script:receipts -eq 1 -and $script:lostReceipts -eq 1 -and $script:frames -eq 2) 'receipt count'
 } finally {
     $owned=[IO.DirectoryInfo]::new($root)
     Assert-Pair ($owned.Parent.FullName -ceq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) -and
         $owned.Name.StartsWith('fleetory-client-receipt-',[StringComparison]::Ordinal) -and
         -not ($owned.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'test-owned-namespace'
+    foreach($name in $names){[IO.File]::Delete((Join-Path $publish $name))}
+    [IO.Directory]::Delete($publish,$false)
     [IO.File]::Delete((Join-Path $root 'inert.bin'))
     $owned.Delete($false)
 }
-Write-Output 'RETAINED HOST RECEIPT PASS: 1 control, 20 refusals, 1 lost receipt, 3 replay refusals, 1 simulated receipt, 4 loss checks.'
+Write-Output 'RETAINED HOST RECEIPT PASS: 1 control, 26 refusals, 1 lost receipt, 3 replay refusals, 1 simulated receipt, 4 loss checks.'

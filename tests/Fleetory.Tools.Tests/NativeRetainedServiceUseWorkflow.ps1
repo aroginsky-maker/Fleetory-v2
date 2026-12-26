@@ -4,14 +4,20 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
     foreach($helper in @('HistoricalRecoveryInFlight.ps1','HistoricalRecoveryCoordinator.ps1','historical/RetainedConfiguration.ps1',
         'historical/RetainedServiceUseTransport.ps1','historical/RetainedDataStageHost.ps1')){. (Join-Path $repo ('eng/pilot/'+$helper))}
     $imageRoot=Join-Path $root 'retained-owned-public-build';$null=New-Item -ItemType Directory -Path $imageRoot
-    Copy-Item -LiteralPath (Join-Path $root 'publish') -Destination (Join-Path $imageRoot 'publish') -Recurse
+    $publication=Get-RetainedProbePublication $state
+    $sourceDirectory=Join-Path $root 'publish'
+    $buildDirectory=Join-Path $imageRoot 'publish'
+    Assert-RetainedProbeDirectory $sourceDirectory $publication
+    Copy-Item -LiteralPath $sourceDirectory -Destination $buildDirectory -Recurse
+    Assert-RetainedProbeDirectory $buildDirectory $publication
+    Assert-RetainedProbeDirectory $sourceDirectory $publication
     $imageContext=@{Fixture=[Guid]::NewGuid().ToString('D');Root=$imageRoot;ImageName=('retained-service-'+[Guid]::NewGuid().ToString('N'));
         ProbeHash=$state.ProbeHash;ImageId=$null;ImageClaimed=$false}
     $result=$null
     $expiry=$Profile -ceq 'v2-retained-service-use-expiry'
     $loss=$Profile -cin @('v2-retained-service-use-loss','v2-retained-service-use-expiry')
     try{
-        Build-AuditDataImage $imageContext 'codenotary/immuadmin:1.11.2@sha256:fd52f498485dcaf792677bf7d4b5b12c3bc77af80ab0718981aea9fd085ee8bd'
+        Build-AuditDataImage $imageContext 'codenotary/immuadmin:1.11.2@sha256:fd52f498485dcaf792677bf7d4b5b12c3bc77af80ab0718981aea9fd085ee8bd' -Publication $publication
         $material=New-NativeRetainedMaterial 'service-use' $true
         $configuration=New-RetainedConfiguration $material $true $true
         $generated=Invoke-NativeBytes $Python @('-B',(Join-Path $PSScriptRoot 'native_retained_pg_inputs.py'),'generated-gates') -TimeoutSeconds 10
@@ -37,9 +43,8 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
         if($ControllerLossRehearsal){$hostOptions.ControllerPipe=$retainedExternalController}
         if($OriginalPurpose){
             Assert-Pair ($Metadata.generatedFixtureOnly -and $gates.generatedFixtureOnly) 'original-native-generated-scope'
-            . (Join-Path $repo 'eng/pilot/HistoricalAuditInputPins.ps1')
             $snapshot=Get-HistoricalAuditCodeSnapshot $repo -IncludeSourcePins
-            $bundle=Get-HistoricalProbeBundle (Join-Path $root 'publish')
+            $bundle=$publication.Manifest|ConvertFrom-Json -AsHashtable
             $manifest=[Text.Encoding]::UTF8.GetString($raw.manifest)|ConvertFrom-Json -AsHashtable
             $references=@{}
             foreach($kind in @('application-postgres','signer-postgres','audit-immudb','audit-export')){$references[$kind]=$manifest.artifacts[$kind]}

@@ -30,13 +30,14 @@ function Assert-RetainedDockerCommitment($Expected){
         $Expected.sha256 -is [string] -and $Expected.sha256 -cmatch '^[a-f0-9]{64}\z' -and
         $Expected.bytes -is [long] -and $Expected.bytes -gt 0 -and $Expected.bytes -le 67108864) 'observed-client-commitment'
 }
-function Initialize-RetainedDockerClient([hashtable]$Owner,$Expected){
+function Initialize-RetainedDockerClient([hashtable]$Owner,$Expected,$Publication=$null){
     $slot=$null
     if($script:retainedDockerClients.TryGetValue($Owner,[ref]$slot)){
         Close-RetainedDockerClient $Owner
         throw 'observed-client-registration-replay'
     }
-    $slot=@{phase='spent';claimed=$false;attempts=0;completed=0;lease=$null;path=$null;fixture=$Owner.Fixture}
+    $slot=@{phase='spent';claimed=$false;attempts=0;completed=0;lease=$null;path=$null;fixture=$Owner.Fixture;
+        publication=$Publication;image=$null;probePlan=$null;probeChecks=0}
     $script:retainedDockerClients.Add($Owner,$slot)
     Assert-Pair ($slot.fixture -is [string] -and $slot.fixture -cmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z' -and
         -not $Owner.ContainsKey('DockerExecutableLease')) 'observed-client-owner'
@@ -82,10 +83,62 @@ function Read-RetainedDockerIdentity($Slot,$Expected){
         $Expected.bytes -eq $held.Item3) 'observed-client-identity'
     return $held
 }
-function Enter-RetainedDockerUse([hashtable]$Owner,$Expected){
+function Get-RetainedProbePublication([hashtable]$Owner){
+    $slot=Get-RetainedDockerSlot $Owner
+    Assert-Pair ($slot.publication -is [Collections.ObjectModel.ReadOnlyDictionary[string,string]] -and
+        $slot.attempts -eq 0 -and -not $slot.claimed -and $null -eq $slot.image -and
+        [StringComparer]::Ordinal.Equals($Owner.ProbeHash,$slot.publication.Main)) 'observed-client-publication'
+    $slot.phase='ready'
+    return $slot.publication
+}
+function Register-RetainedProbeImage([hashtable]$Owner,$Context,$Publication,[string]$ArchiveHash,[int]$ArchiveBytes){
+    $held=Get-RetainedProbePublication $Owner
+    $slot=Get-RetainedDockerSlot $Owner
+    Assert-Pair ([object]::ReferenceEquals($Publication,$held) -and $Context.ImageClaimed -and
+        $Context.ImageId -cmatch '^sha256:[a-f0-9]{64}\z' -and $ArchiveHash -cmatch '^[a-f0-9]{64}\z' -and
+        [StringComparer]::Ordinal.Equals($Context.ProbeHash,$held.Main)) 'observed-client-build'
+    foreach($size in $Owner.ProbeSourceArchiveBytes,$ArchiveBytes){
+        Assert-Pair ($size -is [int] -and $size -gt 0 -and $size -le 16777216 -and $size%512 -eq 0) 'observed-client-build-size'
+    }
+    $slot.sourceArchiveBytes=$Owner.ProbeSourceArchiveBytes
+    $slot.archiveBytes=$ArchiveBytes
+    $slot.image=$Context
+    $slot.imageId=$Context.ImageId
+    $slot.archiveHash=$ArchiveHash
+    $slot.phase='ready'
+}
+function Assert-RetainedProbeImage($Slot,$ImageContext){
+    Assert-Pair ($null -ne $Slot.publication -and $null -ne $Slot.image -and [object]::ReferenceEquals($Slot.image,$ImageContext) -and
+        $ImageContext.ImageClaimed -and [StringComparer]::Ordinal.Equals($ImageContext.ImageId,$Slot.imageId) -and
+        [StringComparer]::Ordinal.Equals($ImageContext.ProbeHash,$Slot.publication.Main)) 'observed-client-probe-image'
+}
+function Start-RetainedProbeReadback([hashtable]$Owner,$ImageContext,[string]$Identifier){
+    $slot=Get-RetainedDockerSlot $Owner
+    Assert-RetainedProbeImage $slot $ImageContext
+    Assert-Pair ($slot.claimed -and $null -eq $slot.probePlan -and $slot.attempts -eq 0) 'observed-client-probe-replay'
+    $slot.probePlan=New-RetainedProbeReadback ($slot.publication.Manifest|ConvertFrom-Json -AsHashtable) $Identifier $slot.archiveHash
+    $slot.phase='ready'
+    return $slot.probePlan
+}
+function Add-RetainedProbeProof($Slot,$Target){
+    $verified=$Slot.probeChecks -eq 2
+    Assert-Pair ($null -ne $Slot.probePlan -and [StringComparer]::Ordinal.Equals($Slot.probePlan.Id,$Target.auditContainerId) -and
+        $Target.nativeAuditRestored -is [bool] -and $Target.nativeAuditRestored -eq $verified -and
+        ($verified -or $Slot.probeChecks -eq 0)) 'observed-client-probe-proof'
+    $bundle=$Slot.publication.Manifest|ConvertFrom-Json -AsHashtable
+    $Target.nativeProbeBundle=@{sha256=$Slot.publication.Digest;archiveSha256=$Slot.archiveHash;files=$bundle.files;bytes=$bundle.bytes;
+        sourceArchiveBytes=$Slot.sourceArchiveBytes;archiveBytes=$Slot.archiveBytes;
+        imageId=$Slot.imageId;liveReadbackVerified=$verified;observedChecks=$Slot.probeChecks;softwareOriginAuthenticated=$false}
+}
+function Enter-RetainedDockerUse([hashtable]$Owner,$Expected,$ImageContext=$null,$Commitments=$null){
     $slot=Get-RetainedDockerSlot $Owner
     Assert-Pair (-not $slot.claimed -and $slot.attempts -eq 0) 'observed-client-registration-replay'
     $null=Read-RetainedDockerIdentity $slot $Expected
+    if($PSBoundParameters.ContainsKey('ImageContext') -or $null -ne $slot.publication){
+        Assert-RetainedProbeImage $slot $ImageContext
+        Assert-Pair ([StringComparer]::Ordinal.Equals($Commitments.imageId,$slot.imageId) -and
+            [StringComparer]::Ordinal.Equals($Commitments.probeSha256,$slot.publication.Main)) 'observed-client-probe-binding'
+    }
     $slot.claimed=$true
     $slot.phase='ready'
 }
@@ -98,13 +151,22 @@ function Complete-RetainedDockerUse([hashtable]$Owner,$Expected,$Target,[switch]
         $Target.runtimeWorkInspections -is [int] -and $Target.runtimeWorkInspections -eq $count -and
         $Target.processObservationChecks -is [int] -and $Target.processObservationChecks -ge $count) 'observed-client-dispatch-count'
     $held=Read-RetainedDockerIdentity $slot $Expected
+    if($null -ne $slot.publication){Add-RetainedProbeProof $slot $Target}
     if($BeforeWork){return $null}
     return @{schema='fleetory.native-docker-executable-binding.v1';path=$held.Item1;
         sha256=$held.Item2;bytes=$held.Item3;originAuthenticated=$false;cleanupAuthorized=$false;
         fullRuntimeInventoryVerified=$false}
 }
 function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$InputBytes,[int]$TimeoutSeconds,[scriptblock]$ObserveProcess){
-    Assert-RetainedObservedWorkArguments $Arguments
+    $probe=$Binding.probePlan
+    Assert-Pair ($null -eq $Binding.publication -or $null -ne $probe) 'observed-client-probe-unbound'
+    Assert-RetainedObservedWorkArguments $Arguments -ProbePlan $probe -InputBytes $InputBytes -ProbeChecks $Binding.probeChecks
+    $readback=$null -ne $probe -and $Arguments[2] -cin @('find','sha256sum')
+    $io=@{}
+    if($readback){
+        Assert-Pair ($TimeoutSeconds -eq 15) 'observed-client-probe-timeout'
+        $io.OutputLimit=65536
+    }
     foreach($name in @('DOCKER_API_VERSION','DOCKER_CUSTOM_HEADERS')){
         Assert-Pair ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name))) 'observed-client-no-ambient-override'
     }
@@ -113,9 +175,20 @@ function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$Inpu
     [Fleetory.Pilot.ExclusiveAuditDirectory]::Create($privateConfig)
     try{
         if($Binding.attempts -eq 0){$state.DockerExecutableLease=$Binding.lease}
-        $Binding.attempts++
         $command=@('--config',$privateConfig,'--host',$endpoint)+$Arguments
-        return Invoke-NativeBytes $Binding.path $command $InputBytes $TimeoutSeconds -ObserveProcess $ObserveProcess -DockerClientEnvironment -ExecutableLease $Binding.lease
+        if($readback -and $IsWindows){
+            # Reserve space for quotes and escaping around the executable and config directory.
+            Assert-Pair (($Binding.path.Length*2+$privateConfig.Length+($command -join ' ').Length+16) -lt 32767) 'observed-client-probe-argv'
+        }
+        $Binding.attempts++
+        $result=Invoke-NativeBytes $Binding.path $command $InputBytes $TimeoutSeconds -ObserveProcess $ObserveProcess -DockerClientEnvironment -ExecutableLease $Binding.lease @io
+        if($readback){
+            $listing=$Binding.probeChecks -eq 0
+            $expected=if($listing){$probe.Inventory}else{$probe.Digests}
+            Assert-RetainedProbeReadback $result $expected -Inventory:$listing
+            $Binding.probeChecks++
+        }
+        return $result
     }catch{
         if($_.Exception.GetBaseException() -is [OperationCanceledException]){$Binding.phase='interrupted'}
         throw

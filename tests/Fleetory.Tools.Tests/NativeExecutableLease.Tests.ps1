@@ -116,6 +116,8 @@ try{
     [IO.Directory]::Delete($resolved,$true)
 }
 & (Join-Path $PSScriptRoot 'RetainedClientCommitment.Tests.ps1')
+& (Join-Path $PSScriptRoot 'RetainedProbeArchive.Tests.ps1')
+& (Join-Path $PSScriptRoot 'RetainedProbeReadback.Tests.ps1')
 & (Join-Path $PSScriptRoot 'RetainedHostReceipt.Tests.ps1')
 & (Join-Path $PSScriptRoot 'RetainedReceiptFrames.Tests.ps1')
 Write-Output 'NATIVE EXECUTABLE LEASE PASS: actual held-file launch, original-process identity, copied process/relative/hash/exited/closed refusals and pathname replacement checks; no release provenance or resource authority.'

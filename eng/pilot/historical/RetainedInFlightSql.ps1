@@ -1,6 +1,7 @@
 #requires -Version 7.3
 # Private functions run in the live retained owner's scope. No serialized process/resource claim is accepted.
-function Assert-RetainedObservedWorkArguments([string[]]$Arguments,[string]$ExpectedIdentifier='',[ValidateSet('','postgres','audit')][string]$ExpectedRole=''){
+function Assert-RetainedObservedWorkArguments([string[]]$Arguments,[string]$ExpectedIdentifier='',[ValidateSet('','postgres','audit')][string]$ExpectedRole='',
+    $ProbePlan=$null,[byte[]]$InputBytes=$null,[int]$ProbeChecks=0){
     Assert-ImmuData ($null -ne $Arguments -and $Arguments.Count -ge 3 -and $Arguments[0] -ceq 'exec') 'observed-client-exec-only'
     $index=1;$environments=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     while($index -lt $Arguments.Count -and $Arguments[$index].StartsWith('-',[StringComparison]::Ordinal)){
@@ -21,6 +22,17 @@ function Assert-RetainedObservedWorkArguments([string[]]$Arguments,[string]$Expe
         Assert-ImmuData ($ExpectedIdentifier -cmatch '^[a-f0-9]{64}\z' -and $Arguments[$index] -ceq $ExpectedIdentifier) 'observed-client-owned-target'
     }
     $index++;$program=$Arguments[$index]
+    if($null -ne $ProbePlan -and $program -cin @('find','sha256sum','dotnet')){
+        Assert-ImmuData ($ProbePlan -is [Collections.ObjectModel.ReadOnlyDictionary[string,string]] -and
+            $ExpectedRole -cne 'postgres' -and [StringComparer]::Ordinal.Equals($ProbePlan.Id,$Arguments[$index-1])) 'observed-client-probe-target'
+        if($program -cne 'dotnet'){
+            $vector=if($ProbeChecks -eq 0){$ProbePlan.ListCommand}else{$ProbePlan.HashCommand}
+            Assert-ImmuData ($index -eq 2 -and $ProbeChecks -in @(0,1) -and $null -eq $InputBytes -and
+                -not ($Arguments -cmatch '\x00') -and [StringComparer]::Ordinal.Equals([string]::Join([char]0,$Arguments),$vector)) 'observed-client-probe-command'
+            return
+        }
+        Assert-ImmuData ($ProbeChecks -eq 2) 'observed-client-probe-unverified'
+    }
     Assert-ImmuData ($program -cin @('postgres','pg_isready','psql','pg_restore','initdb','pg_ctl','dotnet','sha256sum',
         '/bin/mkdir','/bin/cat','/bin/kill','/usr/sbin/immudb','/usr/local/bin/immuadmin','/bin/sh')) 'observed-client-program'
     if($ExpectedRole){
