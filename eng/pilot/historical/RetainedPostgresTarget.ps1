@@ -103,19 +103,21 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         $identifier=Read-RetainedPg
         $meter.workInspections++
         Confirm-RetainedLiveWork
+        $dispatch=$meter['dispatch']
         try{
             Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $identifier -ExpectedRole postgres `
-                -Dispatch $meter['dispatch'] -TimeoutSeconds 15 -InputBytes $InputBytes
+                -Dispatch $dispatch -TimeoutSeconds 15 -InputBytes $InputBytes
             Assert-RetainedRestoreInput $Arguments $InputBytes $restorePins
-            Assert-RetainedSqlPacket $Arguments $InputBytes $SqlPurpose $meter.workContext.policy
+            $sqlPolicy=if($null -ne $meter['workContext']){$meter.workContext.policy}
+            Assert-RetainedSqlPacket $Arguments $InputBytes $SqlPurpose $sqlPolicy
             Assert-RetainedConfigurationInput postgres $Arguments $InputBytes $configuration
         }catch{
-            Block-RetainedDispatch $state $meter.dispatch
+            if($null -ne $dispatch){Block-RetainedDispatch $state $dispatch}
             throw
         }
         $meter.nativeDispatches++
         return Invoke-Docker $Arguments $InputBytes 15 -AllowFailure:$AllowFailure -ObserveProcess ${function:Observe-RetainedNativeProcess} `
-            -WorkBinding $meter['dispatch'] -WorkRole postgres -WorkContext $meter['workContext'] -SqlPurpose $SqlPurpose
+            -WorkBinding $dispatch -WorkRole postgres -WorkContext $meter['workContext'] -SqlPurpose $SqlPurpose
     }
     function Start-RetainedPgBackend{
         $null=Invoke-RetainedPgNative (@('exec','-d',$identifier,'postgres','-D','/var/lib/postgresql/18/recovery',
@@ -145,18 +147,19 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         $auditId=Read-RetainedAuditNamespace $auditContext $auditStore
         $meter.workInspections++
         Confirm-RetainedLiveWork
+        $dispatch=$meter['dispatch']
         try{
             Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $auditId -ExpectedRole audit `
-                -Dispatch $meter['dispatch'] -TimeoutSeconds 15 -ProbePlan $meter['probePlan'] -InputBytes $InputBytes -ProbeChecks $meter['probeChecks']
+                -Dispatch $dispatch -TimeoutSeconds 15 -ProbePlan $meter['probePlan'] -InputBytes $InputBytes -ProbeChecks $meter['probeChecks']
             Assert-RetainedRestoreInput $Arguments $InputBytes $restorePins
             Assert-RetainedConfigurationInput audit $Arguments $InputBytes $configuration
         }catch{
-            Block-RetainedDispatch $state $meter.dispatch
+            if($null -ne $dispatch){Block-RetainedDispatch $state $dispatch}
             throw
         }
         $meter.nativeDispatches++
         $reply=Invoke-Docker $Arguments $InputBytes 15 -AllowFailure:$AllowFailure -ObserveProcess ${function:Observe-RetainedNativeProcess} `
-            -WorkBinding $meter['dispatch'] -WorkRole audit -WorkContext $meter['workContext']
+            -WorkBinding $dispatch -WorkRole audit -WorkContext $meter['workContext']
         if($null -ne $meter['probePlan'] -and $Arguments[2] -cin @('find','sha256sum')){$meter.probeChecks++}
         return $reply
     }

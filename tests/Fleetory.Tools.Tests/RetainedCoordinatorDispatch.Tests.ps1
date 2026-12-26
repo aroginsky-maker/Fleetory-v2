@@ -65,6 +65,21 @@ function Invoke-NativeBytes($Executable,$Arguments,$InputBytes,$TimeoutSeconds,[
     }
     return @{ExitCode=0;Stdout='ok';Stderr=''}
 }
+# A wrapper can reject a misplaced target before there is any active slot to revoke.
+function Test-UnallocatedRefusal([string]$Role){
+    $meter=@{workInspections=0;nativeDispatches=0}
+    if($Role -ceq 'audit'){$state=@{}}
+    $fault='unallocated'
+    $auditContext=$auditStore=$null
+    function Confirm-RetainedLiveWork {}
+    $reason=''
+    try{
+        if($Role -ceq 'postgres'){$null=Invoke-RetainedPgNative @('exec',$auditId,'pg_isready','-q','-U','postgres')}
+        else{$null=Invoke-RetainedAuditNative @('exec',$pgId,'sha256sum','/tool/ServerBackendProbe.dll')}
+    }catch{$reason=$_.Exception.GetBaseException().Message}
+    Assert-Pair ($reason -ceq 'Audit data fixture refused: observed-client-owned-target' -and
+        $meter.workInspections -eq 1 -and $meter.nativeDispatches -eq 0) "$Role refusal lost: $reason"
+}
 function Test-Dispatch([string]$Fault,[string]$Expected){
     $state=@{Fixture=[guid]::NewGuid().ToString('D');Canaries=@()}
     $counts=@{sinks=0;frames=0}
@@ -137,6 +152,8 @@ $inert=Join-Path $root 'inert.bin'
 try{
     [IO.File]::WriteAllBytes($inert,[byte[]](0,7,42))
     $pin=@{path=$inert;bytes=[long]3;sha256=(Get-FileHash -LiteralPath $inert).Hash.ToLowerInvariant()}
+    Test-UnallocatedRefusal audit
+    Test-UnallocatedRefusal postgres
     Test-Dispatch control ''
     $faults=@{
         clone='ticket-peer$';peer='ticket-peer$';clock='ticket-peer$';lease='ticket-admission$'
@@ -157,4 +174,4 @@ try{
     [IO.File]::Delete($inert)
     $owned.Delete($false)
 }
-Write-Output 'RETAINED COORDINATOR DISPATCH PASS: 2 roles, 6 polls, 22 refusals, 22 replay refusals.'
+Write-Output 'RETAINED COORDINATOR DISPATCH PASS: 2 roles, 6 polls, 22 refusals, 22 replay refusals, 2 preserved pre-allocation refusals.'
