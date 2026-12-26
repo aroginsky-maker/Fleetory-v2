@@ -11,7 +11,7 @@ foreach($dependency in 'ImmuDataRoundtripPolicy','AuditDataResourceOwnership','h
 $errors=$null
 $source=Join-Path $pilot 'historical/RetainedPostgresTarget.ps1'
 $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$null,[ref]$errors)
-foreach($name in 'Pg-Sql','Confirm-RetainedLiveWork','Invoke-RetainedPgNative','Invoke-RetainedAuditNative'){
+foreach($name in 'Pg-Sql','Assert-RetainedWorkWindow','Confirm-RetainedLiveWork','Invoke-RetainedPgNative','Invoke-RetainedAuditNative'){
     $definitions=@($ast.FindAll({param($n)
         $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name
     },$true))
@@ -79,6 +79,30 @@ function Test-UnallocatedRefusal([string]$Role){
     }catch{$reason=$_.Exception.GetBaseException().Message}
     Assert-Pair ($reason -ceq 'Audit data fixture refused: observed-client-owned-target' -and
         $meter.workInspections -eq 1 -and $meter.nativeDispatches -eq 0) "$Role refusal lost: $reason"
+}
+# Drive the actual wrapper with an inert peer. A closed window must fail
+# before ticket inspection, status transport or a native operation.
+function Test-ClosedWorkWindow([string]$Reason){
+    $externalController=$AuditStage=$null
+    $clock=@{Elapsed=@{TotalSeconds=0}}
+    $peer=New-DispatchPeer
+    $peer.workRequests=1
+    $peer.workAdmitted=$true
+    $counts=@{sinks=0;frames=0}
+    $meter=@{workInspections=0;nativeDispatches=0}
+    switch($Reason){
+        'window' {$peer.holder.HasExited=$true}
+        'deadline' {$clock.Elapsed.TotalSeconds=75}
+        'admission' {$peer.expiredLiveCleanup=$true}
+        'status-limit' {$peer.workStatusRequests=256}
+    }
+    $before=$peer.workStatusRequests
+    $errorText=''
+    try{$null=Invoke-RetainedPgNative $pgCommand}
+    catch{$errorText=$_.Exception.GetBaseException().Message}
+    Assert-Pair ($errorText -ceq ('Audit data fixture refused: retained-work-'+$Reason) -and
+        $peer.workStatusRequests -eq $before -and $counts.frames -eq 0 -and $counts.sinks -eq 0 -and
+        $meter.workInspections -eq 0 -and $meter.nativeDispatches -eq 0) 'work-window-dispatch'
 }
 function Test-Dispatch([string]$Fault,[string]$Expected){
     $state=@{Fixture=[guid]::NewGuid().ToString('D');Canaries=@()}
@@ -181,6 +205,7 @@ try{
     $pin=@{path=$inert;bytes=[long]3;sha256=(Get-FileHash -LiteralPath $inert).Hash.ToLowerInvariant()}
     Test-UnallocatedRefusal audit
     Test-UnallocatedRefusal postgres
+    foreach($reason in 'window','deadline','admission','status-limit'){Test-ClosedWorkWindow $reason}
     Test-Dispatch control ''
     $faults=@{
         clone='ticket-peer$';peer='ticket-peer$';clock='ticket-peer$';lease='ticket-admission$'
@@ -203,4 +228,5 @@ try{
     [IO.File]::Delete($inert)
     $owned.Delete($false)
 }
+Write-Output 'RETAINED WORK WINDOW PASS: 4 refusals, no status frames, inspections or native calls.'
 Write-Output 'RETAINED COORDINATOR DISPATCH PASS: 2 roles, 6 polls, 28 refusals, 28 replay refusals, 2 preserved pre-allocation refusals, 4 SQL origin refusals before work.'

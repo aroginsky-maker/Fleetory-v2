@@ -140,6 +140,9 @@ or exited owner (`retained-work-window`), the deadline (`retained-work-deadline`
 admission state (`retained-work-admission`) and status exhaustion
 (`retained-work-status-limit`). Only fixed labels enter the diagnostic.
 A legacy window refusal alone cannot identify the failed condition.
+Run `RetainedCoordinatorDispatch.Tests.ps1` to exercise all four reasons
+through the PostgreSQL wrapper. Each refusal must precede status frames,
+resource inspection and native dispatch. The fixture uses an inert peer.
 
 Run `historical_audit_observation_tests.py -k test_owner_refuses_each_changed_pin_before_ready`
 to exercise the owner with a generated nonce and no allocation. The control
