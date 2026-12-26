@@ -49,8 +49,8 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
     $start = [Diagnostics.ProcessStartInfo]::new()
     if ($null -ne $ExecutableLease) {
         if ((-not $DockerClientEnvironment -and -not $ClassicDockerEnvironment -and -not $DirectPython) -or $ExecutableLease -isnot [Fleetory.Pilot.NativeExecutableLease]) { throw 'Native executable lease profile refused.' }
-        $ExecutableLease.ValidateRequest($Executable)
-        $start.FileName = $ExecutableLease.GetLaunchPath()
+        # Check the requested path and issue the held path in one lease operation.
+        $start.FileName = $ExecutableLease.GetLaunchPath($Executable)
     } else { $start.FileName = $Executable }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true

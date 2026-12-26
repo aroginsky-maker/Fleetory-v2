@@ -1,4 +1,12 @@
 #requires -Version 7.3
+function Assert-RetainedWorkWindow($WorkPeer,[double]$ElapsedSeconds){
+    # Keep the stopped-owner refusal used by the late-work negative control.
+    Assert-ImmuData ($null -ne $WorkPeer -and -not $WorkPeer.holder.HasExited) 'retained-work-window'
+    Assert-ImmuData ($ElapsedSeconds -lt 75) 'retained-work-deadline'
+    Assert-ImmuData ($WorkPeer.workAdmitted -and $WorkPeer.workRequests -eq 1 -and
+        -not $WorkPeer.expiredLiveCleanup) 'retained-work-admission'
+    Assert-ImmuData ($WorkPeer.workStatusRequests -lt 256) 'retained-work-status-limit'
+}
 # Fixed PostgreSQL data-stage owner. Receives frozen private-pipe bytes, never source paths or adopted IDs.
 function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hashtable]$Payload,[hashtable]$Expected,
     [ValidateSet('complete','after-acquire','lease-expired','after-work','lease-after-work','inspection-exit','inflight-sql-exit','inflight-restore-exit')][string]$Flow='complete',$AuditStage=$null){
@@ -91,8 +99,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         function Confirm-RetainedLiveWork([Threading.CancellationToken]$Token=$peer.cancel.Token,[switch]$Observation){
             if($null -ne $externalController){Assert-RetainedControllerPipe $externalController}
             if($null -ne $AuditStage -and $AuditStage.ContainsKey('AdmissionPeer')){Confirm-RetainedServiceUseLive $AuditStage.AdmissionPeer $Token}
-            Assert-ImmuData ($clock.Elapsed.TotalSeconds -lt 75 -and $null -ne $peer -and -not $peer.holder.HasExited -and
-                $peer.workAdmitted -and $peer.workRequests -eq 1 -and -not $peer.expiredLiveCleanup -and $peer.workStatusRequests -lt 256) 'retained-work-window'
+            Assert-RetainedWorkWindow $peer $clock.Elapsed.TotalSeconds
             Confirm-RetainedDispatchStatus $state $meter.dispatch $peer $clock before $Observation.IsPresent
             Send-IndependentFrame $peer.input ([Text.Encoding]::ASCII.GetBytes('work-status')) $Token;$peer.workStatusRequests++
             $frame=Read-IndependentFrame $peer.output $Token 2048

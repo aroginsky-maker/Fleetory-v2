@@ -116,11 +116,7 @@ Confirm-Cleanup ($script:RetainedClosingPeers.Count -eq 0) 'empty pending set'
 # Output can reach EOF with both handles still open. Unix CanRead can stay true
 # even after disposal. Test the handles themselves, including during unwind.
 . (Join-Path $pilot 'PilotNativeProcess.ps1')
-function Get-ObservedPipeHandle([IO.Stream]$Reader){
-    if($Reader -is [IO.FileStream]){return $Reader.SafeFileHandle}
-    if($Reader -is [IO.Pipes.PipeStream]){return $Reader.SafePipeHandle}
-    throw 'Unexpected native reader.'
-}
+. (Join-Path $PSScriptRoot 'NativePipeHandle.ps1')
 function Test-NativeReaderRelease([string]$Flow){
     $seen=@{}
     $inputBuffer=$null

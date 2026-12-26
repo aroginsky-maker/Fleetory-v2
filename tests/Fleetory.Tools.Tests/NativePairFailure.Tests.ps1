@@ -143,7 +143,9 @@ function Assert-RetainedDiagnostic([string]$Message, [string]$Category, [string]
 $prefix = 'Audit data fixture refused: '
 $pairPrefix = 'Native pair refused: '
 foreach ($category in @(
-    'retained-work-window', 'retained-work-window-after-status', 'service-peer-actual-owner',
+    'retained-work-window', 'retained-work-window-after-status',
+    'retained-work-deadline', 'retained-work-admission', 'retained-work-status-limit',
+    'service-peer-actual-owner',
     'service-peer-live-stage', 'service-peer-live-reply', 'retained-pg-work-admission',
     'coordinator-lease-live', 'retained-after-work-lease', 'service-peer-exit-before-original-expiry',
     'service-peer-original-expiry-exit', 'retained-pg-ready', 'retained-pg-inventory',
@@ -204,5 +206,30 @@ foreach ($case in @(
     }
     $script:checks++
 }
-if ($script:checks -ne 225) { throw 'Unexpected diagnostic check count.' }
-Write-Output 'PASS NativePairFailure.Tests 225'
+. (Join-Path $PSScriptRoot '../../eng/pilot/historical/RetainedPostgresTarget.ps1')
+$live=@{holder=@{HasExited=$false};workAdmitted=$true;workRequests=1;expiredLiveCleanup=$false;workStatusRequests=255}
+Assert-RetainedWorkWindow $live 74.999
+$script:checks++
+foreach ($case in @(
+    @{label='retained-work-window'; change=@{holder=@{HasExited=$true}}},
+    @{label='retained-work-window'; change=$null},
+    @{label='retained-work-deadline'; change=@{}; elapsed=75},
+    @{label='retained-work-admission'; change=@{workAdmitted=$false}},
+    @{label='retained-work-admission'; change=@{workRequests=0}},
+    @{label='retained-work-admission'; change=@{workRequests=2}},
+    @{label='retained-work-admission'; change=@{expiredLiveCleanup=$true}},
+    @{label='retained-work-status-limit'; change=@{workStatusRequests=256}}
+)) {
+    $work=$live.Clone()
+    if ($null -eq $case.change) { $work=$null }
+    else { foreach ($name in $case.change.Keys) { $work[$name]=$case.change[$name] } }
+    $elapsed=if ($case.ContainsKey('elapsed')) { $case.elapsed } else { 0 }
+    $record=$null
+    try { Assert-RetainedWorkWindow $work $elapsed } catch { $record=$_ }
+    if ($null -eq $record -or (Get-RetainedServiceRefusal $record) -cne $case.label) {
+        throw 'Work window refusal misclassified.'
+    }
+    $script:checks++
+}
+if ($script:checks -ne 240) { throw 'Unexpected diagnostic check count.' }
+Write-Output 'PASS NativePairFailure.Tests 240'

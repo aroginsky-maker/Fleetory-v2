@@ -5,6 +5,7 @@ $ErrorActionPreference='Stop'
 $pilot=Join-Path $PSScriptRoot '../../eng/pilot'
 . (Join-Path $pilot 'PilotNativeExecutableLease.ps1')
 . (Join-Path $pilot 'PilotNativeProcess.ps1')
+. (Join-Path $PSScriptRoot 'NativePipeHandle.ps1')
 
 function Assert-Refusal([hashtable]$Options,[string]$Expected){
     try{$null=Invoke-NativeBytes @Options}
@@ -97,9 +98,14 @@ function Test-StartCleanup($Lease,[switch]$ConflictingReader){
     try{
         $Lease.Start($child)
         $started=$true
-        $writer=$child.StandardInput.BaseStream
-        $reader=$child.StandardError.BaseStream
-        if($ConflictingReader){$child.BeginOutputReadLine()}else{$outputStream=$child.StandardOutput.BaseStream}
+        $handles=@(
+            Get-ObservedPipeHandle $child.StandardInput.BaseStream
+            Get-ObservedPipeHandle $child.StandardError.BaseStream
+            if(-not $ConflictingReader){Get-ObservedPipeHandle $child.StandardOutput.BaseStream}
+        )
+        if($handles.Count -ne (3-[int]$ConflictingReader.IsPresent) -or
+           $handles.IsClosed -contains $true -or $handles.IsInvalid -contains $true){throw 'Expected open start pipes.'}
+        if($ConflictingReader){$child.BeginOutputReadLine()}
         $cleanup=[Fleetory.Pilot.NativeExecutableLease].GetMethod('CleanupFailedStart',[Reflection.BindingFlags]'Static,NonPublic')
         $cause=[InvalidOperationException]::new('Generated start failure.')
         $cause.Data['NativeExecutableLeaseStage']='live-handle'
@@ -116,8 +122,7 @@ function Test-StartCleanup($Lease,[switch]$ConflictingReader){
                $errorDetail.Data['NativeExecutableLeaseStage'] -cne 'live-handle'){throw}
             $reported=$true
         }
-        if($ConflictingReader.IsPresent -ne $reported -or -not $child.HasExited -or $writer.CanWrite -or $reader.CanRead -or
-           (-not $ConflictingReader -and $outputStream.CanRead)){throw 'Start cleanup not confirmed.'}
+        if($ConflictingReader.IsPresent -ne $reported -or -not $child.HasExited -or $handles.IsClosed -contains $false){throw 'Start cleanup not confirmed.'}
     }finally{
         try{if($started){Stop-PilotNativeExchange $child @()}}finally{$child.Dispose()}
     }

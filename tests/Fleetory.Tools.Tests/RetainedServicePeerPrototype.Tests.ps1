@@ -9,19 +9,14 @@ foreach($name in @('PilotNativeProcess.ps1','ProviderRecoveryTransport.ps1','Pro
 $request=Get-Content -Raw -LiteralPath (Join-Path $InputRoot 'generated-peer-metadata.json')|ConvertFrom-Json -AsHashtable -Depth 20
 $metadata=@{}
 foreach($name in @('selection','manifest','checkpoint','ci','local')){$metadata[$name]=[Convert]::FromBase64String($request.metadata[$name])}
-function Get-PrototypeReaderHandle([IO.Stream]$Reader){
-    # A Unix pipe can still advertise CanRead after disposal.
-    if($Reader -is [IO.Pipes.PipeStream]){return $Reader.SafePipeHandle}
-    if($Reader -is [IO.FileStream]){return $Reader.SafeFileHandle}
-    throw 'Unrecognized redirected reader.'
-}
+. (Join-Path $PSScriptRoot 'NativePipeHandle.ps1')
 $peer=$null;$canary=$null;$canaryOwned=$false;$proof=$null
 try{
     $mode=if($ExitAfterRelease){'exit-after-release'}else{'normal'}
     $peer=if($OriginalPurpose){Open-OriginalFourServiceUsePeer $repo $Python $InputRoot $metadata $request.commitments -ExpectedBinding $request.expected -Mode $mode}
         else{Open-RetainedServiceUsePeer $repo $Python $InputRoot $metadata $request.commitments -Mode $mode}
-    $stdoutHandle=Get-PrototypeReaderHandle $peer.output
-    $stderrHandle=Get-PrototypeReaderHandle $peer.errorInput
+    $stdoutHandle=Get-ObservedPipeHandle $peer.output
+    $stderrHandle=Get-ObservedPipeHandle $peer.errorInput
     Assert-ImmuData (-not $stdoutHandle.IsClosed -and -not $stderrHandle.IsClosed -and
         -not $stdoutHandle.IsInvalid -and -not $stderrHandle.IsInvalid -and
         -not [object]::ReferenceEquals($stdoutHandle,$stderrHandle)) 'prototype-readers-open'

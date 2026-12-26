@@ -130,6 +130,16 @@ It also runs `RetainedDirectPython.Tests.ps1` for binary ordering through
 1 MiB, profile mismatches, observer cancellation and premature exit.
 Two generated children exercise the partial-start cleanup routine directly,
 including a conflicting stream reader that must surface both failures.
+The tests capture the native handles before cleanup and check that each one
+closed. A Unix pipe may still advertise read or write capability after close.
+
+The PostgreSQL work check still requires a live owner, elapsed time below
+75 seconds, exactly one admitted request, no expired cleanup and fewer
+than 256 status requests. The native pair diagnostic distinguishes a missing
+or exited owner (`retained-work-window`), the deadline (`retained-work-deadline`),
+admission state (`retained-work-admission`) and status exhaustion
+(`retained-work-status-limit`). Only fixed labels enter the diagnostic.
+A legacy window refusal alone cannot identify the failed condition.
 
 Run `historical_audit_observation_tests.py -k test_owner_refuses_each_changed_pin_before_ready`
 to exercise the owner with a generated nonce and no allocation. The control

@@ -64,6 +64,7 @@ function Get-RetainedServiceRefusal([Management.Automation.ErrorRecord]$Record) 
         $prefix = 'Audit data fixture refused: '
         $allowed = @(
             'retained-work-window', 'retained-work-window-after-status',
+            'retained-work-deadline', 'retained-work-admission', 'retained-work-status-limit',
             'service-peer-actual-owner', 'service-peer-live-stage',
             'service-peer-live-reply', 'retained-pg-work-admission',
             'coordinator-lease-live', 'retained-after-work-lease',

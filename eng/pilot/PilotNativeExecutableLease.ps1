@@ -97,8 +97,9 @@ namespace Fleetory.Pilot {
             using(var current=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
                 Require(current.Length==file.Length && Convert.ToHexString(SHA256.HashData(current)).ToLowerInvariant()==digest);
         }
-        public string GetLaunchPath() {
-            Check();
+        public string GetLaunchPath() => GetLaunchPath(path);
+        public string GetLaunchPath(string requested) {
+            ValidateRequest(requested);
             return OperatingSystem.IsLinux()?"/proc/"+owner+"/fd/"+file.SafeFileHandle.DangerousGetHandle().ToInt64():path;
         }
         public Tuple<string,string,long> Describe() { Check();return Tuple.Create(path,digest,file.Length); }
