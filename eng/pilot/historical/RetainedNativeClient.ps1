@@ -37,6 +37,7 @@ function Initialize-RetainedDockerClient([hashtable]$Owner,$Expected,$Publicatio
         throw 'observed-client-registration-replay'
     }
     $slot=@{phase='spent';claimed=$false;attempts=0;completed=0;lease=$null;path=$null;fixture=$Owner.Fixture;
+        active=$null;retired=$null;used=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         publication=$Publication;image=$null;probePlan=$null;probeChecks=0}
     $script:retainedDockerClients.Add($Owner,$slot)
     Assert-Pair ($slot.fixture -is [string] -and $slot.fixture -cmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z' -and
@@ -130,9 +131,57 @@ function Add-RetainedProbeProof($Slot,$Target){
         sourceArchiveBytes=$Slot.sourceArchiveBytes;archiveBytes=$Slot.archiveBytes;
         imageId=$Slot.imageId;liveReadbackVerified=$verified;observedChecks=$Slot.probeChecks;softwareOriginAuthenticated=$false}
 }
+function Get-RetainedLiveId($Resource){
+    try{return [Fleetory.Pilot.AuditContainerCustody]::Id($Resource.context,$Resource.store,${function:Invoke-Docker})}
+    catch{throw 'observed-client-live-id'}
+}
+# The executor may outlive several generated targets. Each live pair has a separate, non-transferable binding.
+function Open-RetainedDispatch([hashtable]$Owner,$PgContext,$PgStore,$AuditContext,$AuditStore,[string]$CoordinatorNonce,[string]$CaptureNonce){
+    $slot=Get-RetainedDockerSlot $Owner
+    Assert-Pair ($null -eq $slot.active -and (-not $slot.claimed -or $null -eq $slot.retired) -and
+        [StringComparer]::Ordinal.Equals($slot.fixture,$CaptureNonce) -and
+        [StringComparer]::Ordinal.Equals($CoordinatorNonce,$PgContext.Fixture) -and
+        [StringComparer]::Ordinal.Equals($CoordinatorNonce,$PgStore.Session) -and
+        [StringComparer]::Ordinal.Equals($PgStore.Role,'retained-postgres-target') -and
+        ($null -eq $AuditContext) -eq ($null -eq $AuditStore)) 'observed-client-scope'
+    $pg=@{context=$PgContext;store=$PgStore;calls=0}
+    $pgId=Get-RetainedLiveId $pg
+    $audit=@{context=$AuditContext;store=$AuditStore;calls=0}
+    $auditId=''
+    if($null -ne $AuditStore){
+        $link=[Fleetory.Pilot.RetainedAuditNamespace]::Read($AuditContext,${function:Invoke-Docker})
+        Assert-Pair ([object]::ReferenceEquals($link[0],$PgContext) -and [object]::ReferenceEquals($link[1],$PgStore) -and
+            ($null -eq $slot.image -or [object]::ReferenceEquals($link[2],$slot.image)) -and
+            [StringComparer]::Ordinal.Equals($AuditContext.Fixture,$AuditStore.Session) -and
+            [StringComparer]::Ordinal.Equals($AuditStore.Role,'retained-coupled-audit')) 'observed-client-namespace'
+        $auditId=Get-RetainedLiveId $audit
+    }
+    Assert-Pair ($null -eq $slot.publication -or ($slot.claimed -and $null -ne $slot.probePlan -and
+        [StringComparer]::Ordinal.Equals($slot.probePlan.Id,$auditId))) 'observed-client-probe-unbound'
+    $scope=New-RetainedDispatchBinding $pgId $auditId $CoordinatorNonce $CaptureNonce
+    Assert-Pair ($slot.used.Add($CoordinatorNonce) -and $slot.used.Add($pgId) -and
+        ($auditId.Length -eq 0 -or $slot.used.Add($auditId))) 'observed-client-reused-scope'
+    $slot.active=@{binding=$scope;postgres=$pg;audit=$audit;start=$slot.attempts}
+    $slot.phase='ready'
+    return $scope
+}
+function Close-RetainedDispatch([hashtable]$Owner,$Scope){
+    # Never turn an interrupted or spent lease back into a ready lease during cleanup.
+    $slot=$null
+    Assert-Pair ($script:retainedDockerClients.TryGetValue($Owner,[ref]$slot)) 'observed-client-registration'
+    $active=$slot.active
+    $slot.active=$null
+    if($null -eq $active -or -not [object]::ReferenceEquals($active.binding,$Scope) -or
+        $active.postgres.calls+$active.audit.calls -ne $slot.attempts-$active.start){
+        $slot.phase='spent'
+        throw 'observed-client-scope-close'
+    }
+    $slot.retired=@{binding=$Scope;postgres=$active.postgres.calls;audit=$active.audit.calls}
+    return @{postgres=$active.postgres.calls;audit=$active.audit.calls}
+}
 function Enter-RetainedDockerUse([hashtable]$Owner,$Expected,$ImageContext=$null,$Commitments=$null){
     $slot=Get-RetainedDockerSlot $Owner
-    Assert-Pair (-not $slot.claimed -and $slot.attempts -eq 0) 'observed-client-registration-replay'
+    Assert-Pair (-not $slot.claimed -and $slot.attempts -eq 0 -and $null -eq $slot.active -and $null -eq $slot.retired) 'observed-client-registration-replay'
     $null=Read-RetainedDockerIdentity $slot $Expected
     if($PSBoundParameters.ContainsKey('ImageContext') -or $null -ne $slot.publication){
         Assert-RetainedProbeImage $slot $ImageContext
@@ -150,6 +199,12 @@ function Complete-RetainedDockerUse([hashtable]$Owner,$Expected,$Target,[switch]
         ($count -eq 0) -eq $BeforeWork.IsPresent -and $slot.completed -eq ($count-[int]$Interrupted.IsPresent) -and
         $Target.runtimeWorkInspections -is [int] -and $Target.runtimeWorkInspections -eq $count -and
         $Target.processObservationChecks -is [int] -and $Target.processObservationChecks -ge $count) 'observed-client-dispatch-count'
+    $last=$slot.retired
+    Assert-Pair ($null -eq $slot.active -and $null -ne $last -and
+        [StringComparer]::Ordinal.Equals($last.binding.postgres,$Target.containerId) -and
+        [StringComparer]::Ordinal.Equals($last.binding.audit,[string]$Target.auditContainerId) -and
+        $Target.nativeDispatchChecks.postgres -is [int] -and $Target.nativeDispatchChecks.postgres -eq $last.postgres -and
+        $Target.nativeDispatchChecks.audit -is [int] -and $Target.nativeDispatchChecks.audit -eq $last.audit) 'observed-client-terminal-scope'
     $held=Read-RetainedDockerIdentity $slot $Expected
     if($null -ne $slot.publication){Add-RetainedProbeProof $slot $Target}
     if($BeforeWork){return $null}
@@ -157,14 +212,19 @@ function Complete-RetainedDockerUse([hashtable]$Owner,$Expected,$Target,[switch]
         sha256=$held.Item2;bytes=$held.Item3;originAuthenticated=$false;cleanupAuthorized=$false;
         fullRuntimeInventoryVerified=$false}
 }
-function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$InputBytes,[int]$TimeoutSeconds,[scriptblock]$ObserveProcess){
+function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$InputBytes,[int]$TimeoutSeconds,[scriptblock]$ObserveProcess,
+    $WorkBinding,[string]$WorkRole){
+    $active=$Binding.active
+    Assert-Pair ($null -ne $active -and [object]::ReferenceEquals($active.binding,$WorkBinding) -and
+        ($WorkRole -cmatch '^(postgres|audit)\z') -and $null -ne $active[$WorkRole].store) 'observed-client-live-binding'
+    $liveId=Get-RetainedLiveId $active[$WorkRole]
     $probe=$Binding.probePlan
     Assert-Pair ($null -eq $Binding.publication -or $null -ne $probe) 'observed-client-probe-unbound'
-    Assert-RetainedObservedWorkArguments $Arguments -ProbePlan $probe -InputBytes $InputBytes -ProbeChecks $Binding.probeChecks
+    Assert-RetainedObservedWorkArguments $Arguments -ExpectedRole $WorkRole -ExpectedIdentifier $liveId -Dispatch $WorkBinding `
+        -TimeoutSeconds $TimeoutSeconds -ProbePlan $probe -InputBytes $InputBytes -ProbeChecks $Binding.probeChecks
     $readback=$null -ne $probe -and $Arguments[2] -cin @('find','sha256sum')
     $io=@{}
     if($readback){
-        Assert-Pair ($TimeoutSeconds -eq 15) 'observed-client-probe-timeout'
         $io.OutputLimit=65536
     }
     foreach($name in @('DOCKER_API_VERSION','DOCKER_CUSTOM_HEADERS')){
@@ -180,6 +240,7 @@ function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$Inpu
             # Reserve space for quotes and escaping around the executable and config directory.
             Assert-Pair (($Binding.path.Length*2+$privateConfig.Length+($command -join ' ').Length+16) -lt 32767) 'observed-client-probe-argv'
         }
+        $active[$WorkRole].calls++
         $Binding.attempts++
         $result=Invoke-NativeBytes $Binding.path $command $InputBytes $TimeoutSeconds -ObserveProcess $ObserveProcess -DockerClientEnvironment -ExecutableLease $Binding.lease @io
         if($readback){
@@ -194,7 +255,8 @@ function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$Inpu
         throw
     }finally{[IO.Directory]::Delete($privateConfig,$false)}
 }
-function Invoke-Docker([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$TimeoutSeconds=60,[switch]$AllowFailure,[scriptblock]$ObserveProcess=$null){
+function Invoke-Docker([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$TimeoutSeconds=60,[switch]$AllowFailure,[scriptblock]$ObserveProcess=$null,
+    $WorkBinding=$null,[string]$WorkRole=''){
     Assert-Pair ($cleaning -or $watch.Elapsed.TotalSeconds -lt 600) 'fixture-deadline'
     $external=Get-Variable -Name retainedExternalController -ValueOnly -ErrorAction SilentlyContinue
     $cleanupCommand=$Arguments.Count -gt 0 -and ($Arguments[0] -cin @('inspect','rm') -or
@@ -202,8 +264,12 @@ function Invoke-Docker([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$Time
     if($null -ne $external -and -not $cleaning -and -not $cleanupCommand){Assert-RetainedControllerPipe $external}
     if($null -ne $ObserveProcess){
         $binding=Get-RetainedDockerSlot $state
-        $result=Invoke-ObservedDockerClient $binding $Arguments $InputBytes $TimeoutSeconds $ObserveProcess
+        $result=Invoke-ObservedDockerClient $binding $Arguments $InputBytes $TimeoutSeconds $ObserveProcess $WorkBinding $WorkRole
     }else{
+        if($null -ne $WorkBinding -or $WorkRole.Length -gt 0){
+            $null=Get-RetainedDockerSlot $state
+            throw 'observed-client-observer-required'
+        }
         $result=if($IsLinux){Invoke-NativeBytes '/bin/sh' @('-c',(Get-ProviderDockerShellCommand $Arguments -ClassicBuilder:($Arguments[0] -ceq 'build'))) $InputBytes $TimeoutSeconds}
             else{Invoke-NativeBytes 'docker' (@('--context','desktop-linux')+$Arguments) $InputBytes $TimeoutSeconds}
     }

@@ -6,6 +6,7 @@ $pilot=Join-Path $PSScriptRoot '../../eng/pilot'
 . (Join-Path $pilot 'ImmuDataRoundtripPolicy.ps1')
 . (Join-Path $pilot 'historical/RetainedInFlightSql.ps1')
 . (Join-Path $pilot 'historical/RetainedNativeClient.ps1')
+. (Join-Path $PSScriptRoot 'RetainedDispatchFixture.ps1')
 . (Join-Path $pilot 'historical/RetainedDataStageHost.ps1')
 . (Join-Path $pilot 'ProviderRecoveryPolicy.ps1')
 . (Join-Path $pilot 'HistoricalAuditInputPins.ps1')
@@ -19,7 +20,7 @@ function Invoke-NativeBytes([string]$Executable,[string[]]$Arguments,[byte[]]$In
     $ExecutableLease.ValidateRequest($Executable)
     $script:delivered++
     if($script:cancel){throw [OperationCanceledException]::new('synthetic-interruption')}
-    if($Arguments[7] -ceq 'pg_isready'){return @{ExitCode=0;Stdout='';Stderr=''}}
+    if($Arguments[6] -ceq 'pg_isready'){return @{ExitCode=0;Stdout='';Stderr=''}}
     Assert-Pair ($OutputLimit -eq 65536 -and $TimeoutSeconds -eq 15) 'fixture-output-limit'
     $output=if($Arguments[6] -ceq 'find'){$plan.Inventory}else{$plan.Digests}
     if(($case -ceq 'list-failed' -and $Arguments[6] -ceq 'find') -or ($case -ceq 'hash-failed' -and $Arguments[6] -ceq 'sha256sum')){
@@ -59,16 +60,21 @@ function Invoke-RetainedPostgresTarget($Repository,$Python,$Payload,$Expected,$F
     $ctx=$AuditStage.ImageContext
     if($case -ceq 'image-clone'){$ctx=$ctx.Clone()}
     $plan=Start-RetainedProbeReadback $state $ctx $id
+    $pair=New-DispatchFixture $state ('c'*64) $id $ctx
     if($case -cnotin 'never-launched','absent'){
         $list=$plan.ListCommand.Split([char]0)
         $hash=$plan.HashCommand.Split([char]0)
         if($case -ceq 'wrong-order'){$list=$hash}
-        $null=Invoke-Docker $list -TimeoutSeconds 15 -ObserveProcess $observer
+        $null=Invoke-Docker $list -TimeoutSeconds 15 -ObserveProcess $observer -WorkBinding $pair.scope -WorkRole audit
         if($case -ceq 'list-replay'){$hash=$list}
-        $null=Invoke-Docker $hash -TimeoutSeconds 15 -ObserveProcess $observer
+        $null=Invoke-Docker $hash -TimeoutSeconds 15 -ObserveProcess $observer -WorkBinding $pair.scope -WorkRole audit
     }
+    $checks=Close-RetainedDispatch $state $pair.scope
     if($case -ceq 'other-target'){$id='b'*64}
     switch($case){
+        'other-parent' {$pair.pg.store.Id='d'*64}
+        'wrong-role-totals' {$checks.postgres=1;$checks.audit=1}
+        'typed-role-total' {$checks.postgres=$false}
         'zero' {$script:dispatches=0}
         'overcount' {$script:dispatches=3}
         'typed' {$script:dispatches=$true}
@@ -98,6 +104,8 @@ function Invoke-RetainedPostgresTarget($Repository,$Python,$Payload,$Expected,$F
         cleanupVerified=$true
         nativePgRestores=2
         nativeAuditRestored=$true
+        containerId=$pair.pg.store.Id
+        nativeDispatchChecks=$checks
         auditContainerId=$id
         serverStarted=$true
         runtimeLoginVerified=$true
@@ -163,12 +171,16 @@ function Test-ControllerLoss([bool]$BeforeWork,[bool]$Cancel,[bool]$ClaimInterru
     try{
         Initialize-RetainedDockerClient $state $pin
         Enter-RetainedDockerUse $state $pin
+        $pair=New-DispatchFixture $state
+        $target.containerId=$pair.scope.postgres
+        $target.auditContainerId=$null
         if(-not $BeforeWork){
             $caught=$false
-            try{$null=Invoke-Docker $probe -ObserveProcess $observer}
+            try{$null=Invoke-Docker $probe -ObserveProcess $observer -WorkBinding $pair.scope -WorkRole postgres -TimeoutSeconds 15}
             catch [OperationCanceledException]{$caught=$true}
             Assert-Pair ($caught -eq $Cancel) 'expected interruption'
         }
+        $target.nativeDispatchChecks=Close-RetainedDispatch $state $pair.scope
         $reason=''
         $reply=$null
         try{$reply=Complete-RetainedDockerUse $state $pin $target -BeforeWork:$BeforeWork -Interrupted:$ClaimInterruption}
@@ -180,7 +192,7 @@ function Test-ControllerLoss([bool]$BeforeWork,[bool]$Cancel,[bool]$ClaimInterru
         }else{Assert-Pair ($reason -ceq 'observed-client-closed') 'false interruption'}
         $before=$script:delivered
         $refused=$false
-        try{$null=Invoke-Docker $probe -ObserveProcess $observer}
+        try{$null=Invoke-Docker $probe -ObserveProcess $observer -WorkBinding $pair.scope -WorkRole postgres -TimeoutSeconds 15}
         catch{$refused=$_.Exception.GetBaseException().Message -ceq 'observed-client-closed'}
         Assert-Pair ($refused -and $script:delivered -eq $before) 'late native work'
     }finally{
@@ -214,6 +226,7 @@ function Test-HostCompletion([string]$Case,$Record,[bool]$ExpectSuccess){
         Assert-Pair ($proof.completionResultSha256 -is [string] -and
             $proof.completionResultSha256 -ceq (Get-ImmuDataHash $script:packet)) 'receipt hash'
         Assert-Pair ($decoded.nativeWorkDispatches -is [int64] -and $decoded.nativeWorkDispatches -eq 2) 'packet dispatches'
+        Assert-Pair ($decoded.nativeDispatchChecks.postgres -eq 0 -and $decoded.nativeDispatchChecks.audit -eq 2) 'packet role counts'
         $bundle=$decoded.nativeProbeBundle
         Assert-Pair ($bundle.sha256 -ceq $publication.Digest -and $bundle.archiveSha256 -ceq ('9'*64) -and
             $bundle.liveReadbackVerified -and $bundle.observedChecks -eq 2 -and $bundle.files -eq 3 -and
@@ -230,7 +243,7 @@ function Test-HostCompletion([string]$Case,$Record,[bool]$ExpectSuccess){
 
 $watch=[Diagnostics.Stopwatch]::StartNew()
 $cleaning=$false
-$probe=@('exec','-i',('a'*64),'pg_isready','-q','-U','postgres')
+$probe=@('exec',('a'*64),'pg_isready','-q','-U','postgres')
 $observer={throw 'no process expected'}
 $script:commit=@{revision=('1'*40);imageId='sha256:'+('2'*64);probeSha256=('3'*64);configurationSha256=('4'*64)}
 $binding=$commit.Clone()
@@ -243,7 +256,7 @@ $script:delivered=0
 $script:cancel=$false
 $cases='control','never-launched','zero','overcount','typed','closed','removed','clone','substitution',
     'fixture','path','hash','length','extra','absent','case','inspections','observations','requests','checks','service','lost-receipt',
-    'list-failed','hash-failed','wrong-order','list-replay','image-clone','other-target'
+    'list-failed','hash-failed','wrong-order','list-replay','image-clone','other-target','other-parent','wrong-role-totals','typed-role-total'
 $root=[IO.Directory]::CreateTempSubdirectory('fleetory-client-receipt-').FullName
 try {
     $path=Join-Path $root 'inert.bin'
@@ -288,7 +301,7 @@ try {
     Test-ControllerLoss -BeforeWork $false -Cancel $true -ClaimInterruption $true -Accept $true
     Test-ControllerLoss -BeforeWork $false -Cancel $true -ClaimInterruption $false -Accept $false
     Test-ControllerLoss -BeforeWork $false -Cancel $false -ClaimInterruption $true -Accept $false
-    Assert-Pair ($cases.Count -eq 28 -and $script:receipts -eq 1 -and $script:lostReceipts -eq 1 -and $script:frames -eq 2) 'receipt count'
+    Assert-Pair ($cases.Count -eq 31 -and $script:receipts -eq 1 -and $script:lostReceipts -eq 1 -and $script:frames -eq 2) 'receipt count'
 } finally {
     $owned=[IO.DirectoryInfo]::new($root)
     Assert-Pair ($owned.Parent.FullName -ceq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) -and
@@ -299,4 +312,4 @@ try {
     [IO.File]::Delete((Join-Path $root 'inert.bin'))
     $owned.Delete($false)
 }
-Write-Output 'RETAINED HOST RECEIPT PASS: 1 control, 26 refusals, 1 lost receipt, 3 replay refusals, 1 simulated receipt, 4 loss checks.'
+Write-Output 'RETAINED HOST RECEIPT PASS: 1 control, 29 refusals, 1 lost receipt, 3 replay refusals, 1 simulated receipt, 4 loss checks.'

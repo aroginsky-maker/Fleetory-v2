@@ -6,6 +6,7 @@ $pilot=Join-Path $PSScriptRoot '../../eng/pilot'
 . (Join-Path $pilot 'ImmuDataRoundtripPolicy.ps1')
 . (Join-Path $pilot 'historical/RetainedInFlightSql.ps1')
 . (Join-Path $pilot 'historical/RetainedNativeClient.ps1')
+. (Join-Path $PSScriptRoot 'RetainedDispatchFixture.ps1')
 
 function Assert-Pair([bool]$Condition,[string]$Category){
     if(-not $Condition){throw $Category}
@@ -26,15 +27,15 @@ function Invoke-NativeBytes([string]$Executable,[string[]]$Arguments,[byte[]]$In
         [IO.Directory]::GetFileSystemEntries($config).Length -eq 0) 'sink-config'
     $cli=@('--config',$config,'--host',$endpoint)+$workArgs
     Assert-Pair ([string]::Join([char]0,$Arguments) -ceq [string]::Join([char]0,$cli)) 'sink-cli'
-    Assert-Pair ($DockerClientEnvironment -and $TimeoutSeconds -eq 17 -and
+    Assert-Pair ($DockerClientEnvironment -and $TimeoutSeconds -eq 15 -and
         [object]::ReferenceEquals($ObserveProcess,$observer) -and
         [Convert]::ToHexString($InputBytes) -ceq '010203') 'sink-delivery'
     $script:delivered++
     @{ExitCode=0;Stdout='accepted';Stderr=''}
 }
 function New-Owner { @{Fixture=[guid]::NewGuid().ToString('D');Canaries=@()} }
-function Invoke-Work($state){
-    Invoke-Docker $workArgs -InputBytes ([byte[]](1,2,3)) -TimeoutSeconds 17 -ObserveProcess $observer
+function Invoke-Work($state,$Scope=$dispatch,[string]$Role='postgres',[int]$Limit=15,[string[]]$Vector=$workArgs){
+    Invoke-Docker $Vector -InputBytes ([byte[]](1,2,3)) -TimeoutSeconds $Limit -ObserveProcess $observer -WorkBinding $Scope -WorkRole $Role
 }
 function Check-Cleanup {
     Assert-Pair ([IO.Directory]::GetFileSystemEntries($root,'observed-client-*').Length -eq 0) 'config-leak'
@@ -46,14 +47,15 @@ function Refuse([string]$Case,[scriptblock]$Action){
     try { $null=& $Action } catch { $reason=$_.Exception.GetBaseException().Message }
     Check-Cleanup
     Assert-Pair ($script:attempts -eq $before) "$Case reached sink"
-    Assert-Pair ($reason -cmatch '^observed-client-[a-z-]+$') "$Case unexpected refusal: $reason"
+    Assert-Pair ($reason -cmatch '^(?:Audit data fixture refused: )?observed-client-[a-z-]+$') "$Case unexpected refusal: $reason"
 }
 
 $root=[IO.Directory]::CreateTempSubdirectory('client-pin-').FullName
 $watch=[Diagnostics.Stopwatch]::StartNew()
 $cleaning=$false
 $observer={throw 'observer must never run'}
-$workArgs=@('exec','-i',('a'*64),'pg_isready','-q','-U','postgres')
+$dispatch=$null
+$workArgs=@('exec','-i','-e','PGCLIENTENCODING=UTF8',('a'*64),'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres')
 $script:attempts=0
 $script:refusals=0
 $script:delivered=0
@@ -139,6 +141,7 @@ try {
             Refuse 'repeat replay' { Invoke-Work $owner }
             continue
         }
+        $dispatch=(New-DispatchFixture $owner).scope
         $before=$script:delivered
         $reply=Invoke-Work $owner
         Assert-Pair ($reply.Stdout -ceq 'accepted' -and $script:delivered -eq $before+1) 'first use'
@@ -147,7 +150,14 @@ try {
         if($case -eq 'success'){
             $copy=$owner.Clone()
             Refuse 'copied owner' { Invoke-Work $copy }
+            $first=Close-RetainedDispatch $owner $dispatch
+            Assert-Pair ($first.postgres -eq 1 -and $first.audit -eq 0) 'first target count'
+            $workArgs[4]='b'*64
+            $dispatch=(New-DispatchFixture $owner $workArgs[4]).scope
             $reply=Invoke-Work $owner
+            $second=Close-RetainedDispatch $owner $dispatch
+            Assert-Pair ($second.postgres -eq 1 -and $second.audit -eq 0) 'second target count'
+            $workArgs[4]='a'*64
             Assert-Pair ($reply.Stdout -ceq 'accepted' -and $script:delivered -eq $before+2 -and
                 [object]::ReferenceEquals($lease,$owner.DockerExecutableLease)) 'cached use'
             Check-Cleanup
@@ -163,7 +173,63 @@ try {
             Refuse $case { Invoke-Work $owner }
         }
     }
-    Assert-Pair ($script:attempts -eq 4 -and $script:delivered -eq 4) 'delivery count'
+    foreach($case in 'absent','unregistered-target','cloned','stale','timeout','role','moved','flags','changed-id','changed-session',
+        'double-open','double-close','close-copy','reused-id','reused-nonce','swapped-parent','cross-capture','no-observer'){
+        $owner=New-Owner
+        $owners.Add($owner)
+        Initialize-RetainedDockerClient $owner $pin
+        if($case -ceq 'unregistered-target'){
+            Refuse $case {Invoke-Work $owner}
+            Refuse 'register after unbound call' {New-DispatchFixture $owner}
+            continue
+        }
+        $pair=New-DispatchFixture $owner
+        $dispatch=$pair.scope
+        $copy=New-RetainedDispatchBinding $dispatch.postgres '' $dispatch.Coordinator $dispatch.Capture
+        $wrong=$workArgs.Clone()
+        $wrong[4]='c'*64
+        if($case -cin 'stale','double-close','reused-id','reused-nonce','swapped-parent','cross-capture'){
+            $null=Close-RetainedDispatch $owner $dispatch
+        }
+        Refuse $case {
+            switch($case){
+                'absent' {Invoke-Work $owner $null}
+                'cloned' {Invoke-Work $owner $copy}
+                'stale' {
+                    $null=New-DispatchFixture $owner $wrong[4]
+                    Invoke-Work $owner $dispatch -Vector $wrong
+                }
+                'timeout' {Invoke-Work $owner -Limit 16}
+                'role' {Invoke-Work $owner -Role audit}
+                'moved' {Invoke-Work $owner -Vector $wrong}
+                'flags' {Invoke-Work $owner -Vector (@('exec','-i')+$workArgs[1..($workArgs.Count-1)])}
+                'changed-id' {$pair.pg.store.Id='b'*64;Invoke-Work $owner}
+                'changed-session' {$pair.pg.context.Fixture=$owner.Fixture;Invoke-Work $owner}
+                'double-open' {New-DispatchFixture $owner $wrong[4]}
+                'double-close' {Close-RetainedDispatch $owner $dispatch}
+                'close-copy' {Close-RetainedDispatch $owner $copy}
+                'reused-id' {New-DispatchFixture $owner}
+                'reused-nonce' {
+                    $pg=$pair.pg
+                    Open-RetainedDispatch $owner $pg.context $pg.store $null $null $dispatch.Coordinator $owner.Fixture
+                }
+                'swapped-parent' {
+                    $pg=New-DispatchResource $wrong[4] 'retained-postgres-target'
+                    $child=New-DispatchResource ('b'*64) 'retained-coupled-audit'
+                    [Fleetory.Pilot.RetainedAuditNamespace]::Bind($child.context,${function:Invoke-Docker},$pair.pg.context,$pair.pg.store,@{})
+                    Open-RetainedDispatch $owner $pg.context $pg.store $child.context $child.store $pg.context.Fixture $owner.Fixture
+                }
+                'cross-capture' {
+                    $pg=New-DispatchResource $wrong[4] 'retained-postgres-target'
+                    Open-RetainedDispatch $owner $pg.context $pg.store $null $null $pg.context.Fixture $dispatch.Coordinator
+                }
+                'no-observer' {$state=$owner;Invoke-Docker $workArgs -WorkBinding $dispatch -WorkRole postgres}
+            }
+        }
+        Assert-Pair (-not $owner.ContainsKey('DockerExecutableLease')) 'refused work published lease'
+        Refuse 'refused scope replay' {Invoke-Work $owner}
+    }
+    Assert-Pair ($script:refusals -eq 65 -and $script:attempts -eq 4 -and $script:delivered -eq 4) "delivery count $script:refusals $script:attempts $script:delivered"
 }finally{
     foreach($registered in $owners){Close-RetainedDockerClient $registered}
     if($null -ne $substitute){$substitute.Dispose()}

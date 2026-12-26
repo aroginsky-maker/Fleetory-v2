@@ -101,13 +101,15 @@ function Test-RetainedAuditDispatch {
     function Assert-RetainedRestoreInput {}
     function Assert-RetainedConfigurationInput {}
     function Observe-RetainedNativeProcess {}
-    function Invoke-Docker($Arguments,$InputBytes,$TimeoutSeconds,[switch]$AllowFailure,[scriptblock]$ObserveProcess){
+    function Invoke-Docker($Arguments,$InputBytes,$TimeoutSeconds,[switch]$AllowFailure,[scriptblock]$ObserveProcess,$WorkBinding,$WorkRole){
+        if($WorkRole -cne 'audit' -or -not [object]::ReferenceEquals($WorkBinding,$meter.dispatch)){throw 'Dispatch scope lost.'}
         if($TimeoutSeconds -ne 15 -or $null -ne $InputBytes -or $null -eq $ObserveProcess){throw 'Unexpected audit transport.'}
         $meter.deliveries++
         return $Arguments[2]
     }
     $auditContext=$auditStore=$restorePins=$configuration=$null
     $meter=@{workInspections=0;nativeDispatches=0;confirmations=0;deliveries=0}
+    $meter.dispatch=New-RetainedDispatchBinding ('c'*64) $id ([guid]::NewGuid().ToString('D')) ([guid]::NewGuid().ToString('D'))
     $legacy=@('exec',$id,'sha256sum','/tool/ServerBackendProbe.dll')
     if((Invoke-RetainedAuditNative $legacy) -cne 'sha256sum'){throw 'Unbound hash reply lost.'}
     Refuse {Invoke-RetainedAuditNative $list}

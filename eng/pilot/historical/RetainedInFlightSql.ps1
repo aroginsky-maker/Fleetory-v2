@@ -1,8 +1,112 @@
 #requires -Version 7.3
 # Private functions run in the live retained owner's scope. No serialized process/resource claim is accepted.
+function New-RetainedDispatchBinding([string]$Postgres,[string]$Audit,[string]$CoordinatorNonce,[string]$CaptureNonce){
+    Assert-ImmuData ($Postgres -cmatch '^[a-f0-9]{64}\z' -and ($Audit.Length -eq 0 -or
+        ($Audit -cmatch '^[a-f0-9]{64}\z' -and $Postgres -cne $Audit))) 'observed-client-ids'
+    foreach($value in $CoordinatorNonce,$CaptureNonce){
+        Assert-ImmuData ($value -cmatch '^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\z' -and
+            $value -cne [Guid]::Empty.ToString('D')) 'observed-client-nonce'
+    }
+    Assert-ImmuData ($CoordinatorNonce -cne $CaptureNonce) 'observed-client-distinct-nonces'
+    $record=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $record.Add('postgres',$Postgres)
+    $record.Add('audit',$Audit)
+    $record.Add('Coordinator',$CoordinatorNonce)
+    $record.Add('Capture',$CaptureNonce)
+    return [Collections.ObjectModel.ReadOnlyDictionary[string,string]]::new($record)
+}
+function Test-RetainedVector([string[]]$Vector,$Catalog){
+    foreach($candidate in $Catalog){
+        if([Linq.Enumerable]::SequenceEqual[string]($Vector,[string[]]$candidate,[StringComparer]::Ordinal)){return $true}
+    }
+    return $false
+}
+function Assert-RetainedProbeFixture([byte[]]$Packet,[string]$Capture){
+    $document=$null
+    $valid=$false
+    try{
+        $document=[Text.Json.JsonDocument]::Parse([ReadOnlyMemory[byte]]::new($Packet))
+        $seen=0
+        foreach($item in $document.RootElement.EnumerateObject()){
+            if([StringComparer]::OrdinalIgnoreCase.Equals($item.Name,'fixture')){
+                $seen++
+                $valid=[StringComparer]::Ordinal.Equals($item.Name,'fixture') -and [StringComparer]::Ordinal.Equals($item.Value.GetString(),$Capture)
+            }
+        }
+        $valid=$valid -and $seen -eq 1
+    }catch{$valid=$false}finally{if($null -ne $document){$document.Dispose()}}
+    Assert-ImmuData $valid 'observed-client-probe-fixture'
+}
+function Get-RetainedDelaySql([string]$Marker){
+    return 'SELECT pg_sleep(10) /* '+$Marker+' */;'
+}
+# The catalog has already checked the tails and the full immudb, CLI and probe prefixes.
+function Assert-RetainedWorkInput([string[]]$Vector,[int]$Position,$Dispatch,[byte[]]$Packet){
+    $coordinatorNonce=$Dispatch.Coordinator
+    $program=$Vector[$Position]
+    $flags=@()
+    $hasInput=$false
+    switch -CaseSensitive ($program) {
+        'postgres' {$flags=@('-d')}
+        'psql' {
+            if($Vector[-2] -ceq '-c'){
+                $flags=@('-d','-e',('PGAPPNAME=fleetory-restore-lock-'+$coordinatorNonce))
+            }else{
+                $hasInput=$true
+                $var='PGCLIENTENCODING=UTF8'
+                Assert-ImmuData ($Vector[$Position+2] -ceq '-v') 'observed-client-sql-strict'
+                if($Position -eq 5 -and $Vector[3].StartsWith('PGAPPNAME=',[StringComparison]::Ordinal)){
+                    $marker='fleetory-inflight-'+$coordinatorNonce
+                    $var='PGAPPNAME='+$marker
+                    $bytes=[Text.Encoding]::UTF8.GetBytes((Get-RetainedDelaySql $marker))
+                    Assert-ImmuData ($Vector[-1] -ceq 'postgres' -and $null -ne $Packet -and
+                        [Linq.Enumerable]::SequenceEqual[byte]($Packet,$bytes)) 'observed-client-sql-marker'
+                }
+                $flags=@('-i','-e',$var)
+            }
+        }
+        'pg_restore' {
+            $hasInput=$true
+            $flags=@('-i')
+            if($Vector[$Position+1] -ceq '--data-only'){$flags+=@('-e',('PGAPPNAME=fleetory-restore-'+$coordinatorNonce))}
+        }
+        '/bin/sh' {$flags=@('-i');$hasInput=$true}
+        '/usr/local/bin/immuadmin' {
+            $flags=$null
+            $hasInput=$true
+            Assert-ImmuData (-not ($Vector -ccontains 'hot-backup')) 'observed-client-no-backup'
+        }
+        '/usr/sbin/immudb' {$flags=$null}
+        'dotnet' {
+            $flags=$null
+            $mode=$Vector[9]
+            $hasInput=$mode -cnotin @('audit-health','retained-runtime')
+            if($mode -cin @('audit-expectations','audit-history-expectations')){
+                Assert-ImmuData ($null -ne $Packet -and $Packet.Length -gt 0 -and $Vector[10] -ceq (Get-ImmuDataHash $Packet) -and
+                    $Vector[11] -ceq $Dispatch.Capture) 'observed-client-snapshot'
+            }elseif($hasInput){Assert-RetainedProbeFixture $Packet $Dispatch.Capture}
+        }
+        default {
+            Assert-ImmuData ($program -cin @('sha256sum','initdb','pg_isready','pg_ctl','/bin/cat','/bin/kill','/bin/mkdir')) 'observed-client-input-purpose'
+        }
+    }
+    Assert-ImmuData (($hasInput -and $null -ne $Packet -and $Packet.Length -gt 0) -or (-not $hasInput -and $null -eq $Packet)) 'observed-client-input'
+    if($null -ne $flags){
+        Assert-ImmuData ($Position -eq 2+$flags.Length) 'observed-client-prefix'
+        for($i=0;$i -lt $flags.Length;$i++){
+            Assert-ImmuData ([StringComparer]::Ordinal.Equals($flags[$i],$Vector[1+$i])) 'observed-client-flags'
+        }
+    }
+}
 function Assert-RetainedObservedWorkArguments([string[]]$Arguments,[string]$ExpectedIdentifier='',[ValidateSet('','postgres','audit')][string]$ExpectedRole='',
-    $ProbePlan=$null,[byte[]]$InputBytes=$null,[int]$ProbeChecks=0){
+    $ProbePlan=$null,[byte[]]$InputBytes=$null,[int]$ProbeChecks=0,$Dispatch=$null,[int]$TimeoutSeconds=0){
     Assert-ImmuData ($null -ne $Arguments -and $Arguments.Count -ge 3 -and $Arguments[0] -ceq 'exec') 'observed-client-exec-only'
+    if($null -ne $Dispatch){
+        Assert-ImmuData ($Dispatch -is [Collections.ObjectModel.ReadOnlyDictionary[string,string]] -and $TimeoutSeconds -eq 15 -and
+            $ExpectedRole -cin @('postgres','audit') -and $ExpectedIdentifier.Length -eq 64 -and
+            [StringComparer]::Ordinal.Equals($Dispatch[$ExpectedRole],$ExpectedIdentifier)) 'observed-client-dispatch'
+        foreach($item in $Arguments){Assert-ImmuData ($item -cmatch '^[ -~]+\z') 'observed-client-text'}
+    }
     $index=1;$environments=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     while($index -lt $Arguments.Count -and $Arguments[$index].StartsWith('-',[StringComparison]::Ordinal)){
         $option=$Arguments[$index];$index++
@@ -99,28 +203,20 @@ function Assert-RetainedObservedWorkArguments([string[]]$Arguments,[string]$Expe
                 }
             }
         }
-        $matched=$false
-        foreach($expected in $catalog){
-            if($tail.Count -eq $expected.Count -and ($tail -join "`0") -ceq ($expected -join "`0")){$matched=$true;break}
-        }
-        Assert-ImmuData $matched 'observed-client-postgres-purpose'
+        Assert-ImmuData (Test-RetainedVector $tail $catalog) 'observed-client-postgres-purpose'
     }
     if($program -cin @('/usr/sbin/immudb','/usr/local/bin/immuadmin')){
         $identifier=$Arguments[$index-1];$catalog=@()
         if($program -ceq '/usr/sbin/immudb'){$catalog+=,@(Get-RetainedAuditStartArguments $identifier)}else{
             foreach($mode in @('login','backup','verify','restore')){$catalog+=,@(Get-ImmuDataCliArguments $identifier $mode)}
         }
-        $matched=$false
-        foreach($expected in $catalog){
-            if($Arguments.Count -eq $expected.Count -and ($Arguments -join "`0") -ceq ($expected -join "`0")){$matched=$true;break}
-        }
-        Assert-ImmuData $matched 'observed-client-immudb-purpose'
+        Assert-ImmuData (Test-RetainedVector $Arguments $catalog) 'observed-client-immudb-purpose'
     }
     if($program -ceq 'dotnet'){
         $prefix=@('exec','-i','-e','SSL_CERT_FILE=/tmp/ca.pem','-e','SSL_CERT_DIR=/tmp/empty-ca-dir',
             $Arguments[$index-1],'dotnet','/tool/ServerBackendProbe.dll')
         Assert-ImmuData ($index -eq 7 -and $Arguments.Count -ge 10 -and
-            ($Arguments[0..8] -join "`0") -ceq ($prefix -join "`0")) 'observed-client-probe-prefix'
+            [Linq.Enumerable]::SequenceEqual[string]([string[]]$Arguments[0..8],[string[]]$prefix,[StringComparer]::Ordinal)) 'observed-client-probe-prefix'
         $mode=$Arguments[9]
         $plain=$mode -cin @('audit-health','history-users','observation-read','observation-history-read','retained-runtime','retained-readonly-host','pair-closed')
         $expectation=$mode -cin @('audit-expectations','audit-history-expectations')
@@ -137,19 +233,25 @@ function Assert-RetainedObservedWorkArguments([string[]]$Arguments,[string]$Expe
         $catalog+=,@('-XqAt','-U','postgres','-d','postgres')
         $catalog+=,@('-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d','fleetory','-c',
             'BEGIN; LOCK TABLE platform.audit_events IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(30); ROLLBACK;')
-        $matched=$false
-        foreach($expected in $catalog){
-            if($tail.Count -eq $expected.Count -and ($tail -join "`0") -ceq ($expected -join "`0")){$matched=$true;break}
-        }
-        Assert-ImmuData $matched 'observed-client-psql-purpose'
+        Assert-ImmuData (Test-RetainedVector $tail $catalog) 'observed-client-psql-purpose'
     }
-    # This is a command-shape boundary, never resource custody or full argv/runtime provenance.
-
+    if($null -ne $Dispatch){Assert-RetainedWorkInput $Arguments $index $Dispatch $InputBytes}
 }
 function Observe-RetainedNativeProcess([Diagnostics.Process]$Process,[Threading.CancellationToken]$Token){
     $meter.processObservationChecks++
     Confirm-RetainedLiveWork $Token
     if($meter.inflightPending){Interrupt-RetainedActiveNative $Process $Token}
+}
+function Assert-RetainedObserverScope($Dispatch,[string]$Identifier,[string]$SelectedFlow,$Meter){
+    Assert-ImmuData ($null -ne $Dispatch -and [StringComparer]::Ordinal.Equals($Dispatch.postgres,$Identifier)) 'observed-client-observer-target'
+    if($SelectedFlow -ceq 'inflight-restore-exit'){
+        Assert-ImmuData ([StringComparer]::Ordinal.Equals($Meter.inflightApplication,('fleetory-restore-'+$Dispatch.Coordinator)) -and
+            [StringComparer]::Ordinal.Equals($Meter.restoreLockApplication,('fleetory-restore-lock-'+$Dispatch.Coordinator))) 'observed-client-observer-restore'
+    }else{
+        $marker='fleetory-inflight-'+$Dispatch.Coordinator
+        Assert-ImmuData ($SelectedFlow -ceq 'inflight-sql-exit' -and [StringComparer]::Ordinal.Equals($Meter.inflightApplication,$marker) -and
+            [StringComparer]::Ordinal.Equals($Meter.inflightSql,(Get-RetainedDelaySql $marker))) 'observed-client-observer-sql'
+    }
 }
 function Interrupt-RetainedActiveNative([Diagnostics.Process]$Process,[Threading.CancellationToken]$Token){
     Assert-ImmuData ($Flow -cin @('inflight-sql-exit','inflight-restore-exit') -and $meter.inflightPending -and -not $meter.inflightObserved -and
@@ -163,6 +265,8 @@ function Interrupt-RetainedActiveNative([Diagnostics.Process]$Process,[Threading
     $other=Get-HistoricalNativeBirth $meter.inflightObserver
     Assert-ImmuData ($birth.kind -ceq $other.kind -and $birth.token -ceq $other.token) 'retained-inflight-client-birth'
     $meter.inflightBirth=$birth;$meter.inflightNativePid=$Process.Id
+    # The two-second observer cannot recursively start an observed process.
+    Assert-RetainedObserverScope $meter.dispatch $id $Flow $meter
     $observation=if($Flow -ceq 'inflight-restore-exit'){Get-RetainedRestoreObservation}else{
         @{Database='postgres';Sql=("SELECT count(*) FROM pg_stat_activity WHERE datname='postgres' AND usename='postgres' AND application_name='"+
             $meter.inflightApplication+"' AND state='active' AND wait_event_type='Timeout' AND wait_event='PgSleep' AND query='"+$meter.inflightSql+"';")}
@@ -197,7 +301,7 @@ function Invoke-RetainedInFlightSql{
     Assert-ImmuData ($Flow -ceq 'inflight-sql-exit' -and $null -ne $auditProof -and $meter.restores -eq 2) 'retained-inflight-restored-scope'
     $meter.inflightApplication='fleetory-inflight-'+$plan.nonce
     Assert-ImmuData ($meter.inflightApplication -cmatch '^fleetory-inflight-[a-f0-9-]{36}\z') 'retained-inflight-application'
-    $meter.inflightSql='SELECT pg_sleep(10) /* '+$meter.inflightApplication+' */;'
+    $meter.inflightSql=Get-RetainedDelaySql $meter.inflightApplication
     $id=[Fleetory.Pilot.AuditContainerCustody]::Id($context,$store,$client)
     $meter.inflightPending=$true;$meter.inflightWatch=[Diagnostics.Stopwatch]::StartNew()
     try{
