@@ -97,7 +97,36 @@ def _project_loader(pilot, relative, pins):
     return ProjectLoader('__main__', str(pilot / relative))
 
 
-def _execute(relative, arguments, *, pins=None):
+def _original_loader(pilot, target, sources):
+    """Bind both original modules to the immutable buffers verified by the launcher."""
+    from importlib.util import spec_from_loader
+
+    peer, policy = sources
+    name = 'historical.original_four_use'
+    if name in sys.modules or 'historical' in sys.modules:
+        raise ImportError('Original package already loaded')
+    policy_path = pilot / 'historical/original_four_use.py'
+
+    class OriginalLoader(external.SourceFileLoader):
+        def get_code(self, fullname):
+            if fullname == '__main__':
+                return self.source_to_code(peer, str(target))
+            if fullname == name:
+                return self.source_to_code(policy, str(policy_path))
+            raise ImportError('Unexpected original source')
+
+    class PolicyFinder:
+        @staticmethod
+        def find_spec(fullname, path=None, target=None):
+            if fullname == name:
+                return spec_from_loader(name, OriginalLoader(name, str(policy_path)))
+            return None
+
+    sys.meta_path.insert(0, PolicyFinder)
+    return OriginalLoader('__main__', str(target))
+
+
+def _execute(relative, arguments, *, pins=None, original=None):
     if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
         raise ValueError('Required interpreter isolation absent')
     # Install before pathlib or any project import. Frozen/builtin and external
@@ -108,13 +137,21 @@ def _execute(relative, arguments, *, pins=None):
     pilot = Path(__file__).resolve().parent.parent
     target = pilot / relative
     sys.argv = [str(target), *arguments]
-    if pins is None:
+    if original is not None:
+        if pins is not None or relative != 'historical/original_four_peer.py':
+            raise ValueError('Invalid original entry')
+        loader = _original_loader(pilot, target, original)
+        sys.path.insert(0, str(pilot))
+    elif pins is None:
         sys.path.insert(0, str(pilot))
         loader = external.SourceFileLoader('__main__', str(target))
     else:
         loader = _project_loader(pilot, relative, pins)
     entry = type(sys)('__main__')
     entry.__dict__.update(__file__=str(target), __package__=None, __spec__=None, __cached__=None)
+    if original is not None:
+        import hashlib
+        entry._loaded_policy_sha256 = hashlib.sha256(original[1]).hexdigest()
     sys.modules['__main__'] = entry
     entry.__loader__ = loader
     loader.exec_module(entry)

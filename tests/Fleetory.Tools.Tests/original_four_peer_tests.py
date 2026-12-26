@@ -37,10 +37,14 @@ class OriginalPeerTests(unittest.TestCase):
 
     def run_binding(self,value,callback=None,binding_pin=None,header_pin=None):
         frozen=base64.b64decode(value['binding'],validate=True)
-        with patch.object(entry.peer,'_receive',side_effect=[frozen,self.raw]),patch.object(entry.peer,'_serve_header',side_effect=callback) as serve:
-            entry.run(value['sha256'] if header_pin is None else header_pin,
-                      value['bindingSha256'] if binding_pin is None else binding_pin)
-            return serve
+        with patch.object(entry.peer,'_receive',side_effect=[frozen,self.raw]) as receive, \
+                patch.object(entry.peer,'_serve_header',side_effect=callback) as serve:
+            try:
+                entry.run(value['sha256'] if header_pin is None else header_pin,
+                          value['bindingSha256'] if binding_pin is None else binding_pin)
+                return serve
+            finally:
+                self.assertEqual(1 if binding_pin is not None else 2, receive.call_count)
 
     def factory_callback(self,parent=None,code_pin='7'*64,consume=False):
         def callback(raw,builder):
@@ -83,6 +87,32 @@ class OriginalPeerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):self.prepared(v)
                 prepare.assert_not_called()
 
+    def test_loaded_policy_digest_must_match_even_if_the_file_on_disk_is_correct(self):
+        value=self.prepared()
+        with patch.object(entry,'_LOADED_POLICY_SHA256','0'*64), \
+                patch.object(entry.peer,'prepare') as prepare, \
+                patch.object(entry.peer,'_receive',return_value=base64.b64decode(value['binding'])) as receive, \
+                patch.object(entry.peer,'_serve_header') as serve:
+            with self.assertRaises(ValueError):self.prepared()
+            prepare.assert_not_called()
+            with self.assertRaises(ValueError):entry.run(value['sha256'],value['bindingSha256'])
+            receive.assert_called_once_with()
+            serve.assert_not_called()
+
+    def test_policy_recheck_rejects_oversize_and_linked_copies_before_preparation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp).resolve(strict=True)/'original_four_use.py'
+            for fault in ('oversized','linked'):
+                data=b'x'*1048577 if fault=='oversized' else b'checked copy'
+                path.write_bytes(data)
+                if fault=='linked':path.with_name('alias.py').hardlink_to(path)
+                wanted=dict(self.wanted,policySha256=H(data))
+                with self.subTest(fault=fault),patch.object(entry.policy,'__file__',str(path)), \
+                        patch.object(entry,'_LOADED_POLICY_SHA256',H(data)), \
+                        patch.object(entry.peer,'prepare') as prepare:
+                    with self.assertRaises(entry.files.archive.ArchiveError):self.prepared(wanted)
+                    prepare.assert_not_called()
+
     def test_foreign_root_or_runtime_bindings_refused_in_preparation(self):
         for key,value in (('root',str(self.model.fixture.root/'foreign')),('revision','a'*40),('imageId','sha256:'+'a'*64),('probeSha256','a'*64),('configurationSha256','a'*64)):
             v=copy.deepcopy(self.wanted);v[key]=value
@@ -115,6 +145,10 @@ class OriginalBootstrapTests(unittest.TestCase):
     def invoke(self,*args,isolated=True):
         return subprocess.run([sys.executable,*(['-I','-S','-B'] if isolated else ['-B']),str(self.wrapper),*args],
                               cwd=self.model.root,capture_output=True,timeout=15)
+
+    def test_pinned_launcher_checks_sources_before_execution_and_preserves_input(self):
+        from purpose_source_cases import check_sources
+        check_sources(self)
 
     def test_new_fixed_entry_uses_source_despite_unchecked_cache(self):
         self.model.cached(kind='UNCHECKED_HASH');v=self.invoke()

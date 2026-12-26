@@ -64,11 +64,41 @@ original peer and both bootstrap files must agree with the catalog on disk.
 The policy also has to match the trusted caller's commitment. Independent
 approval and custody requirements remain open.
 
-The dedicated `original_four_source_bootstrap.py` loads the common bootstrap directly from source, then selects the single literal original peer entry. That peer requires two independent startup pins: its frozen expected-binding frame and the existing service header. The binding carries the exact four commitments, original-purpose plan, policy hash and source-code-plan hash. The source lease, actual parent image/birth and original-purpose consumed attempt are held during the exchange. The parent checks the bound original-plan hash. Capture/status/result/close frames, 108-second lifetime, 256-status limit and actual CWT peer ownership are unchanged.
+#### Executing the measured sources
+
+For this purpose the controller passes the same four SHA-256 values to both
+short preparation and the long-lived peer. It takes them from its measured
+source snapshot and checks the prepared catalog before transferring the
+interpreter lease. The child runs fixed text under `-I -S -B -c`. The path,
+four digests and operation are separate arguments. The launcher accepts
+`--prepare` or the two ordered header and binding options. It leaves stdin
+untouched for the existing private protocol.
+
+Before executing any project source, the child reads these files in order
+and verifies the exact bytes of each against the corresponding digest.
+Each file must be a regular, single-link file containing 1 through 1,048,576
+bytes. The launcher compares its path and open descriptor before and after
+reading. The policy recheck applies the same size and file type limits.
+
+1. `original_four_source_bootstrap.py` selects the original-purpose entry.
+2. `original_four_peer.py` runs the preparation or the private exchange.
+3. `original_four_use.py` supplies the policy for the four commitments.
+4. `retained_source_bootstrap.py` installs the source loaders.
+
+The loaders compile the verified buffers. Replacing a file after verification
+cannot change the code they compile. The peer checks the policy digest against
+both the loaded bytes and the on-disk file. It checks the binding before
+reading the header. The parent still checks the bound plan, the live child and
+the two frames. The 108-second lifetime and 256-status limit are unchanged.
+
+The direct wrapper CLI remains available for source-only checks. It receives
+no trusted digest set. The four-buffer guarantee applies only to launches
+through the controller. It does not authenticate the initial snapshot, the
+interpreter, its runtime, other imported modules or any protected data.
 
 `ExpectedBinding` must come from the trusted operator's independently checked protected records, rather than from a received selection as evidence of consent. Serialization and matching SHA-256 values establish byte commitments; they do not authenticate user permission, inventory origin, native results or resource custody. The current child inventory callback checks the live public source lease. The trusted native host must still bind and check the complete actual executable/command/resource inventory before original execution. An opaque native creator/client and complete create replies remain necessary for cleanup.
 
-Eight generated binding/bootstrap tests and three actual parent/child cases are mandatory on each OS. The latter transfer four generated packets, reject copied/replaced peer objects, observe actual child exit37 and reject source-namespace drift. Their execution-inventory digest is a generated placeholder, not original execution evidence. On Linux the public PowerShell fixture is privately copied without changing shared installation permissions. No native target is invoked by these three transport cases.
+Eleven generated binding/bootstrap tests and three actual parent/child cases are mandatory on each OS. The latter transfer four generated packets, reject copied/replaced peer objects, observe actual child exit 37 and reject source-namespace drift. Their execution-inventory digest is a generated placeholder, not original execution evidence. On Linux the public PowerShell fixture is privately copied without changing shared installation permissions. No native target is invoked by these three transport cases.
 
 This completes the separate private-channel entry, not the native target integration. The same generated PostgreSQL/immudb target must next exercise the new entry with a concrete host inventory before any already-consented original file is opened. Original credentials/PKI/provider/identity inputs are not added by this change.
 
@@ -149,8 +179,8 @@ from the catalog call through preparation and the long-lived peer. Only the
 host can select the preparation profile. The catalog always starts through
 `retained_source_bootstrap.py catalog`. The usual service then uses
 `retained_source_bootstrap.py peer --prepare`. The distinct purpose uses
-`original_four_source_bootstrap.py --prepare`. All three commands require
-`-I -S -B` and an explicit working directory.
+[the measured launcher](#executing-the-measured-sources) with `--prepare`.
+All three commands require `-I -S -B` and an explicit working directory.
 Each keeps its 20-second deadline. The input limits are 262144 and 184320 bytes
 respectively and each output is capped at 262144 bytes. A start check compares
 the registered process, bootstrap digest, command, working directory and input
@@ -205,9 +235,17 @@ refusals, 21 interrupted starts, 72 closed handles and ten stage refusals.
 A separate synthetic child receives only the binding after two pre-write
 refusals. Changing the header blocks the second write and restoring the
 bytes cannot reopen the transfer. The test verifies closure of all three
-pipes and the lease. A file can still change between source measurements.
-These checks leave runtime provenance and permission to use protected inputs
-open.
+pipes and the lease.
+
+The original-purpose tests also reject nine invalid pin profiles before
+launch. They mutate each of the 11 preparation arguments after start, check
+closure of all 33 pipes and verify zero frame writes for 14 peer argument
+substitutions. The launcher tests reject six faults per source and seven
+malformed operations before the wrapper runs. Four successful cases preserve
+arguments and binary input during preparation and exchange, including when
+the wrapper replaces the other three files before they execute. The isolation
+tests exercise the direct and measured entries with ambient Python settings.
+These tests use generated files only.
 
 #### Direct inventory and audit children
 

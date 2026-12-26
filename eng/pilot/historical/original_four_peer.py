@@ -7,8 +7,10 @@ import sys
 
 from historical import retained_service_peer as peer
 from historical import original_four_use as policy
+import recovery_files as files
 
 C,H,packet=policy.C,policy.H,policy.packet
+_LOADED_POLICY_SHA256=globals().get('_loaded_policy_sha256')
 BINDING='fleetory.original-four-peer-binding.v1'
 MAX_BINDING=32768
 EXPECTED_KEYS='root artifacts revision imageId probeSha256 configurationSha256 executionInventorySha256 policySha256'
@@ -24,7 +26,12 @@ def expected(value):
     result=policy.ExpectedOriginalFour(value['root'],tuple(artifacts),value['revision'],value['imageId'],
         value['probeSha256'],value['configurationSha256'],value['executionInventorySha256'],value['policySha256'])
     policy._expected(result)
-    packet.require(result.policy_sha256==H(Path(policy.__file__).read_bytes()))
+    if _LOADED_POLICY_SHA256 is not None:
+        packet.require(result.policy_sha256==_LOADED_POLICY_SHA256)
+    path=Path(policy.__file__)
+    with files.rooted(path.parent) as (root,descriptor):
+        digest,_,_=files.inspect_file(root,descriptor,path.name,1048576)
+    packet.require(result.policy_sha256==digest)
     return result
 
 

@@ -40,12 +40,19 @@ class PythonIsolationTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_original_preparation_ignores_ambient_bootstrap(self):
-        entry = str(PILOT / 'historical/original_four_source_bootstrap.py')
-        value = self.run_python(['-I', '-S', '-B', entry, '--prepare'], home=True)
-        self.assertEqual(1, value.returncode)
-        self.assertEqual(b'Original four peer refused; no input contents logged.\n',
-                         value.stderr.replace(b'\r\n', b'\n'))
-        self.assertFalse(self.marker.exists())
+        import hashlib
+        from purpose_source_cases import launcher_source, source_files
+
+        entry = PILOT / 'historical/original_four_source_bootstrap.py'
+        pins = [hashlib.sha256(path.read_bytes()).hexdigest() for path in source_files(entry)]
+        for label, args in [('direct', [str(entry)]), ('pinned', ['-c', launcher_source(), str(entry), *pins])]:
+            with self.subTest(profile=label):
+                value = self.run_python(['-I', '-S', '-B', *args, '--prepare'], home=True)
+                self.assertEqual(1, value.returncode)
+                self.assertEqual(b'', value.stdout)
+                self.assertEqual(b'Original four peer refused; no input contents logged.\n',
+                                 value.stderr.replace(b'\r\n', b'\n'))
+                self.assertFalse(self.marker.exists())
 
     def test_inventory_sql_works_without_cwd_site_or_pythonhome(self):
         value = self.run_python(['-I', '-S', '-B', str(PILOT/'historical/retained_source_bootstrap.py'), 'inventory', 'sql', '--database', 'fleetory'], home=True)
@@ -69,26 +76,29 @@ class PythonIsolationTests(unittest.TestCase):
         self.assertEqual(1, peer.count('Invoke-NativeBytes'))
         self.assertIn("Invoke-NativeBytes -Executable $Preparation.path -InputBytes $Body -TimeoutSeconds 20 "
                       "-OutputLimit 262144 -ExecutableLease $Preparation.lease -RetainedPreparation $Stage "
-                      "-BootstrapSha256 $bootstrapPin -RetainedRoot $directory", peer)
+                      "-BootstrapSha256 $bootstrapPin -RetainedRoot $directory @options", peer)
         self.assertEqual(3, peer.count('Invoke-RetainedPreparation $preparation '))
         for stage, body in (('catalog', '$codeBody'), ('prepare', '$body'), ('original-prepare', '$body')):
             self.assertEqual(1, peer.count(f"Invoke-RetainedPreparation $preparation '{stage}' {body}"))
         self.assertEqual(2, peer.count('$argv='))
-        for name, tail in ((wrapper, "'peer','--header-sha256',$HeaderSha256"),
-                           (original, "'--header-sha256',$HeaderSha256,'--binding-sha256',$binding")):
-            self.assertEqual(1, peer.count(f"$scriptPath=Join-Path $PSScriptRoot '{name}' "
-                                           f"$argv={prefix},$scriptPath,{tail})"))
+        self.assertIn(f"$scriptPath=Join-Path $PSScriptRoot '{wrapper}' "
+                      f"$argv={prefix},$scriptPath,'peer','--header-sha256',$HeaderSha256)", peer)
+        self.assertIn(f"$scriptPath=Join-Path $PSScriptRoot '{original}' "
+                      "$argv=@(Get-PilotPurposeArguments $scriptPath $pins)+@('--header-sha256',$HeaderSha256,"
+                      "'--binding-sha256',$binding)", peer)
+        self.assertIn("return " + prefix + ",'-c',$launcher,$ScriptFile)+$digests", native)
+        self.assertIn("return @(Get-PilotPurposeArguments $scriptFile $PurposePins)+@('--prepare')", native)
+        self.assertIn("$expected=Get-PilotPreparationArguments $Stage $BootstrapSha256 $PurposePins", native)
         self.assertIn("argv=$argv;original=$Preparation.original;", peer)
         self.assertIn("foreach($part in $Slot.launch.argv){$start.ArgumentList.Add($part)}", peer)
         self.assertIn("try{$Slot.pythonLease.Start($Child)}", peer)
         self.assertNotIn('[Diagnostics.Process]::Start(', peer)
         self.assertNotIn('[Environment]::CurrentDirectory=', peer)
-        self.assertIn("$Arguments=Get-PilotPreparationArguments $RetainedPreparation $BootstrapSha256", native)
+        self.assertIn("$Arguments=Get-PilotPreparationArguments $RetainedPreparation $BootstrapSha256 $PurposePins", native)
         self.assertIn("$scriptFile=if ($Stage -ceq 'original-prepare') { Join-Path $PSScriptRoot "
                       f"'historical/{original}' }} else {{ Join-Path $PSScriptRoot 'historical/{wrapper}' }}", native)
         self.assertIn("$fixed=" + prefix + ",$scriptFile) "
                       "if ($Stage -ceq 'catalog') { return $fixed+@('catalog') } "
-                      "if ($Stage -ceq 'original-prepare') { return $fixed+@('--prepare') } "
                       "return $fixed+@('peer','--prepare')", native)
         self.assertIn("foreach ($argument in $Arguments) { $null = $start.ArgumentList.Add($argument) }", native)
 

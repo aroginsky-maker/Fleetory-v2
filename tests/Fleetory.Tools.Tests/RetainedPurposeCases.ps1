@@ -146,7 +146,7 @@ Write-Output "RETAINED PURPOSE PASS $($faults.Count) refusals, both control fram
 # A synthetic ready pair exercises the real launch. Only the binding may
 # cross the pipe. A changed header must stop the exchange before admission.
 $ticket=New-RetainedPreparation $Interpreter $InterpreterPin $valid.purposePins['retained_source_bootstrap.py'] $valid.root `
-    -OriginalBootstrap $valid.purposePins['original_four_source_bootstrap.py']
+    -OriginalBootstrap $valid.purposePins['original_four_source_bootstrap.py'] -PurposePins $valid.purposePins
 $held=$ticket.lease
 $registration=$null
 try{
@@ -159,7 +159,13 @@ try{
     $slot=Get-RetainedServiceRegistration $registration
     Move-RetainedPreparedPeer $registration $slot $ticket $valid.root
     Assert-ImmuData ($ticket.stage -ceq 'transferred' -and [object]::ReferenceEquals($held,$slot.pythonLease) -and
-        $slot.launch.original -and $slot.holder.StartInfo.ArgumentList.Count -eq 8) 'purpose-started'
+        $slot.launch.original -and $slot.holder.StartInfo.ArgumentList.Count -eq 14) 'purpose-started'
+    $argv=$slot.holder.StartInfo.ArgumentList
+    $expected=@('-I','-S','-B','-c',$argv[4],(Join-Path $repo 'eng/pilot/historical/original_four_source_bootstrap.py'))
+    foreach($name in Get-RetainedPurposeNames){$expected+=$valid.purposePins[$name]}
+    $expected+=@('--header-sha256',$valid.sha256,'--binding-sha256',$valid.bindingSha256)
+    Assert-ImmuData ($argv[4].Length -gt 0 -and
+        [StringComparer]::Ordinal.Equals(($argv -join [char]0),($expected -join [char]0))) 'purpose-argv'
     $registration.childBirth=Get-HistoricalNativeBirth $slot.holder
     $slot.input=$registration.input=$slot.holder.StandardInput.BaseStream
     $slot.output=$registration.output=$slot.holder.StandardOutput.BaseStream
@@ -185,9 +191,20 @@ try{
     $wrong=$valid.Clone()
     $wrong.bindingBytes=[byte[]]@(1,2)
     Assert-PurposeWriteRefusal $wrong 'purpose-binding'
-    $slot.holder.StartInfo.ArgumentList[6]='--header-sha256'
-    try{Assert-PurposeWriteRefusal $valid 'generated-command'}finally{$slot.holder.StartInfo.ArgumentList[6]='--binding-sha256'}
+    $argv[12]='--header-sha256'
+    try{Assert-PurposeWriteRefusal $valid 'generated-command'}finally{$argv[12]='--binding-sha256'}
     Assert-ImmuData (-not $slot.launch.sent -and $writes.count -eq 0) 'purpose-no-write'
+    $argumentRefusals=0
+    foreach($index in 0..13){
+        $saved=$argv[$index]
+        try{
+            $argv[$index]='unexpected'
+            Assert-PurposeWriteRefusal $valid 'generated-command'
+            Assert-ImmuData (-not $slot.launch.sent -and $writes.count -eq 0) 'purpose-argument-no-write'
+            $argumentRefusals++
+        }finally{$argv[$index]=$saved}
+    }
+    Assert-ImmuData ($argumentRefusals -eq 14) 'purpose-argument-count'
     Assert-PurposeWriteRefusal $valid 'generated-frame'
     $valid.bytes[0]=$valid.bytes[0] -bxor 1
     Assert-PurposeWriteRefusal $valid 'generated-send'
@@ -198,3 +215,4 @@ try{
 Assert-HistoricalLeaseReleased $held
 Assert-ImmuData ($pipes.Count -eq 3 -and $pipes.IsClosed -notcontains $false -and $slot.errorDrain.IsCompletedSuccessfully) 'purpose-closed'
 Write-Output 'PURPOSE PIPE PASS 2 pre-write refusals, changed second frame and replay blocked, 3 pipes and lease released.'
+Write-Output 'PURPOSE ARGUMENTS PASS 14 substitutions refused, zero frame writes.'
