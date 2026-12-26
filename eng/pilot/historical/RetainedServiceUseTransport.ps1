@@ -125,7 +125,7 @@ function New-RetainedPreparation([string]$Python,[string]$Digest,[string]$Bootst
     Assert-ImmuData ($original -eq $PSBoundParameters.ContainsKey('PurposePins')) 'service-peer-original-bootstrap'
     $snapshot=$null
     if($original){
-        Assert-ImmuData ($PurposePins -is [hashtable] -and $PurposePins.Count -eq 4 -and
+        Assert-ImmuData ($PurposePins -is [hashtable] -and $PurposePins.psbase.Count -eq 46 -and
             [object]::Equals($OriginalBootstrap,$PurposePins['original_four_source_bootstrap.py']) -and
             [object]::Equals($Bootstrap,$PurposePins['retained_source_bootstrap.py'])) 'service-peer-original-bootstrap'
         $snapshot=$PurposePins.Clone()
@@ -194,7 +194,7 @@ function Move-RetainedPreparedPeer($Peer,$Slot,$Preparation,[string]$Root){
             (Get-ImmuDataHash $Preparation.control.bindingBytes) -ceq $binding -and
             $pins['original_four_source_bootstrap.py'] -ceq $Preparation.originalBootstrap -and
             $pins['retained_source_bootstrap.py'] -ceq $Preparation.bootstrap) 'service-peer-purpose-binding'
-        foreach($name in Get-RetainedPurposeNames){
+        foreach($name in (Get-RetainedPurposePaths).Keys){
             Assert-ImmuData ([object]::Equals($pins[$name],$Preparation.purposePins[$name])) 'service-peer-purpose-binding'
         }
         $BootstrapSha256=$Preparation.originalBootstrap
@@ -225,6 +225,7 @@ function Move-RetainedPreparedPeer($Peer,$Slot,$Preparation,[string]$Root){
         [StringComparer]::Ordinal.Equals($start.FileName,$path)) 'service-peer-generated-command'
     $start.WorkingDirectory=$Root
     foreach($part in $Slot.launch.argv){$start.ArgumentList.Add($part)}
+    if($Preparation.original){Assert-PilotPurposeCommand $start}
     $process=[Diagnostics.Process]::new()
     $process.StartInfo=$start
     Start-RetainedPeerProcess $Peer $Slot $process
@@ -377,10 +378,50 @@ function Assert-RetainedSourceSet($Catalog,$Observed,[string]$Names){
 function Get-RetainedPurposeNames{
     return 'original_four_source_bootstrap.py','original_four_peer.py','original_four_use.py','retained_source_bootstrap.py'
 }
+function Get-RetainedDependencyNames{
+    # Fixed ordinal order shared with bind_dependencies in the isolated child.
+    return @(
+        'audit_archive.py', 'audit_archive_input.py', 'audit_backend_binding.py',
+        'audit_cleanup_attempt.py', 'audit_cleanup_protocol.py', 'audit_control_identity.py',
+        'audit_expectation_source.py', 'audit_image_binding.py', 'audit_launch_bundle.py',
+        'audit_linked_binding.py', 'audit_native_preparation.py', 'audit_native_publication.py',
+        'audit_observation.py', 'audit_payload_binding.py', 'audit_probe_bundle.py',
+        'audit_probe_image.py', 'audit_probe_runtime.py', 'audit_process_fence.py',
+        'audit_process_posix.py', 'audit_process_windows.py', 'audit_publication_continuation.py',
+        'audit_publication_namespace.py', 'audit_retained_runtime.py', 'audit_supervisor_identity.py',
+        'audit_use_admission.py', 'audit_use_transaction.py', 'fresh_server_pair.py',
+        'historical/postgres_pair_capture.py', 'historical/retained_code_catalog.py',
+        'historical/retained_code_lease.py', 'historical/retained_private_session.py',
+        'historical/retained_service_inputs.py', 'historical/retained_service_payload.py',
+        'historical/retained_service_peer.py', 'historical/retained_service_use.py',
+        'historical_audit_observation.py', 'historical_audit_restore.py', 'recovery_composition.py',
+        'recovery_files.py', 'recovery_isolation.py', 'retained_input_selection.py',
+        'retained_pair_review.py'
+    )
+}
+function Get-RetainedPurposePaths{
+    $paths=[ordered]@{}
+    foreach($name in Get-RetainedPurposeNames){$paths.Add($name,'historical/'+$name)}
+    foreach($name in Get-RetainedDependencyNames){$paths.Add($name,$name)}
+    Assert-ImmuData ($paths.Count -eq 46) 'service-peer-purpose-source'
+    return $paths
+}
 function Assert-RetainedPurposeFiles($Pins){
-    foreach($name in Get-RetainedPurposeNames){
-        $file=Get-HistoricalInputFileHash (Join-Path $PSScriptRoot $name) 1048576
-        Assert-ImmuData ([StringComparer]::Ordinal.Equals($file.sha256,$Pins[$name])) 'service-peer-purpose-source'
+    $paths=Get-RetainedPurposePaths
+    if($Pins -isnot [hashtable] -or $Pins.psbase.Count -ne $paths.Count){
+        throw 'Retained preparation bootstrap refused.'
+    }
+    $exact=[Collections.Generic.HashSet[string]]::new([string[]]$Pins.psbase.Keys,[StringComparer]::Ordinal)
+    $pilot=Split-Path $PSScriptRoot -Parent
+    [long]$bytes=0
+    foreach($name in $paths.Keys){
+        if(-not $exact.Contains($name) -or $Pins[$name] -isnot [string] -or $Pins[$name] -cnotmatch '^[a-f0-9]{64}\z'){
+            throw 'Retained preparation bootstrap refused.'
+        }
+        $file=Get-HistoricalInputFileHash (Join-Path $pilot $paths[$name]) 1048576
+        $bytes+=$file.bytes
+        Assert-ImmuData ($file.bytes -gt 0 -and $bytes -le 8388608 -and
+            [StringComparer]::Ordinal.Equals($file.sha256,$Pins[$name])) 'service-peer-purpose-source'
     }
 }
 function Get-RetainedPreparationSources($Control,$Service,$Expected,[string]$CatalogRevision){
@@ -398,10 +439,12 @@ function Get-RetainedPreparationSources($Control,$Service,$Expected,[string]$Cat
         'audit_cleanup_attempt.py audit_control_identity.py audit_use_transaction.py audit_use_admission.py '+
         'audit_supervisor_identity.py audit_process_fence.py')
     $pins=@{}
-    foreach($name in Get-RetainedPurposeNames){
-        $file=Get-RetainedFields $catalog['eng/pilot/historical/'+$name] 'bytes sha256'
-        $pins[$name]=$file.sha256.GetString()
-        if($file.bytes.GetInt64() -ne (Get-ProviderOrdinaryItem (Join-Path $PSScriptRoot $name)).Length){throw [FormatException]::new()}
+    $paths=Get-RetainedPurposePaths
+    $pilot=Split-Path $PSScriptRoot -Parent
+    foreach($name in $paths.Keys){
+        $file=Get-RetainedFields $catalog['eng/pilot/'+$paths[$name]] 'bytes sha256'
+        $pins.Add($name,$file.sha256.GetString())
+        if($file.bytes.GetInt64() -ne (Get-ProviderOrdinaryItem (Join-Path $pilot $paths[$name])).Length){throw [FormatException]::new()}
     }
     Assert-RetainedText $Expected.policySha256.GetString() $pins['original_four_use.py']
     Assert-RetainedPurposeFiles $pins
@@ -477,7 +520,8 @@ function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[st
     $options=@{}
     if($original){
         $pins=@{}
-        foreach($name in Get-RetainedPurposeNames){$pins[$name]=$sourceSnapshot.sourcePins['eng/pilot/historical/'+$name].sha256}
+        $paths=Get-RetainedPurposePaths
+        foreach($name in $paths.Keys){$pins.Add($name,$sourceSnapshot.sourcePins['eng/pilot/'+$paths[$name]].sha256)}
         Assert-ImmuData ([StringComparer]::Ordinal.Equals($pins['original_four_use.py'],$OriginalExpected.policySha256)) 'service-peer-purpose-policy'
         Assert-RetainedPurposeFiles $pins
         $options.PurposePins=$pins

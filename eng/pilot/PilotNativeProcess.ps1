@@ -37,18 +37,22 @@ function Stop-PilotNativeExchange($Child, [object[]]$Transfers) {
     if (-not $terminated) { throw 'Native child or transfer termination unconfirmed.' }
 }
 
+function Assert-PilotPurposeCommand([Diagnostics.ProcessStartInfo]$Start) {
+    # Bound UTF-16 units before Start, including quoted executable, separators,
+    # worst-case doubling of quotes/backslashes in ArgumentList, and final NUL.
+    [long]$units=3+$Start.FileName.Length
+    foreach ($part in $Start.ArgumentList) { $units+=3+2L*$part.Length }
+    if ($units -gt 32767) { throw 'Retained purpose command too long.' }
+}
+
 function Get-PilotPurposeArguments([string]$ScriptFile, $Pins) {
     $expected=Join-Path $PSScriptRoot 'historical/original_four_source_bootstrap.py'
-    if (-not [StringComparer]::Ordinal.Equals($ScriptFile,$expected) -or $Pins -isnot [hashtable] -or $Pins.Count -ne 4) {
+    if (-not [StringComparer]::Ordinal.Equals($ScriptFile,$expected)) {
         throw 'Retained preparation bootstrap refused.'
     }
-    $digests=foreach ($name in Get-RetainedPurposeNames) {
-        if ($Pins.Keys -cnotcontains $name -or $Pins[$name] -isnot [string] -or $Pins[$name] -cnotmatch '^[a-f0-9]{64}\z') {
-            throw 'Retained preparation bootstrap refused.'
-        }
-        $Pins[$name]
-    }
     Assert-RetainedPurposeFiles $Pins
+    $digests=foreach ($name in Get-RetainedPurposeNames) { $Pins[$name] }
+    $dependencies=foreach ($name in Get-RetainedDependencyNames) { $Pins[$name] }
     # Fixed source text. Paths, digests and the existing operation flags stay
     # separate arguments. The launcher never consumes a protocol byte.
     $launcher=@'
@@ -92,6 +96,98 @@ def read_source(path, digest):
             raise ImportError('Source mismatch')
     return raw
 
+def bind_dependencies(directory, packed, initial_bytes):
+    from importlib.util import spec_from_loader
+    from pathlib import Path
+
+    files = [
+        'audit_archive.py', 'audit_archive_input.py', 'audit_backend_binding.py',
+        'audit_cleanup_attempt.py', 'audit_cleanup_protocol.py', 'audit_control_identity.py',
+        'audit_expectation_source.py', 'audit_image_binding.py', 'audit_launch_bundle.py',
+        'audit_linked_binding.py', 'audit_native_preparation.py', 'audit_native_publication.py',
+        'audit_observation.py', 'audit_payload_binding.py', 'audit_probe_bundle.py',
+        'audit_probe_image.py', 'audit_probe_runtime.py', 'audit_process_fence.py',
+        'audit_process_posix.py', 'audit_process_windows.py', 'audit_publication_continuation.py',
+        'audit_publication_namespace.py', 'audit_retained_runtime.py', 'audit_supervisor_identity.py',
+        'audit_use_admission.py', 'audit_use_transaction.py', 'fresh_server_pair.py',
+        'historical/postgres_pair_capture.py', 'historical/retained_code_catalog.py',
+        'historical/retained_code_lease.py', 'historical/retained_private_session.py',
+        'historical/retained_service_inputs.py', 'historical/retained_service_payload.py',
+        'historical/retained_service_peer.py', 'historical/retained_service_use.py',
+        'historical_audit_observation.py', 'historical_audit_restore.py', 'recovery_composition.py',
+        'recovery_files.py', 'recovery_isolation.py', 'retained_input_selection.py',
+        'retained_pair_review.py'
+    ]
+    if (len(files) != 42 or len(packed) != 64 * len(files)
+            or any(c not in '0123456789abcdef' for c in packed)):
+        raise ValueError('Invalid dependency pins')
+
+    pilot = Path(directory).parent.resolve(strict=True)
+    original_path = tuple(sys.path)
+    if any(not p or Path(p).resolve().is_relative_to(pilot) for p in original_path):
+        raise ImportError('Unexpected interpreter path')
+    reserved = {'historical', 'original_four_source_bootstrap', 'original_four_peer',
+                'original_four_use', 'retained_source_bootstrap'}
+    reserved.update(Path(relative).stem for relative in files)
+    reserved = {name.casefold() for name in reserved}
+    for name, module in tuple(sys.modules.items()):
+        origin = getattr(module, '__file__', None)
+        if (name.split('.')[0].casefold() in reserved or
+                (origin and Path(origin).resolve().is_relative_to(pilot))):
+            raise ImportError('Unexpected existing project module')
+
+    sources = {}
+    size = initial_bytes
+    for index, relative in enumerate(files):
+        name = relative[:-3].replace('/', '.')
+        if name in sources:
+            raise ImportError('Duplicate dependency')
+        path = str(pilot / relative)
+        data = read_source(path, packed[index*64:(index+1)*64])
+        size += len(data)
+        if size > 8388608:
+            raise ImportError('Source set exceeds budget')
+        sources[name] = (path, data)
+
+    class MeasuredSource(external.SourceFileLoader):
+        def get_code(self, fullname):
+            path, raw = sources[fullname]
+            return self.source_to_code(raw, path)
+
+        def get_data(self, path):
+            source, raw = sources[self.name]
+            if path != source:
+                raise ImportError('Unexpected source path')
+            return raw
+
+    class RuntimePath(list):
+        # The retained bootstrap and peer each insert the pilot root.
+        # Keep their imports on the measured finder instead.
+        def insert(self, index, path):
+            if Path(path).resolve() != pilot:
+                raise ImportError('Unexpected interpreter path')
+
+    class Finder:
+        @staticmethod
+        def find_spec(fullname, path=None, target=None):
+            if fullname == 'historical':
+                return spec_from_loader(fullname, None, is_package=True)
+            if fullname in sources:
+                loader = MeasuredSource(fullname, sources[fullname][0])
+                return spec_from_loader(fullname, loader)
+            if fullname.split('.')[0].casefold() in reserved:
+                raise ImportError('Unlisted project module')
+            paths = original_path if path is None else tuple(
+                p for p in path if p and not Path(p).resolve().is_relative_to(pilot))
+            spec = external.PathFinder.find_spec(fullname, paths, target)
+            if spec and spec.origin and Path(spec.origin).resolve().is_relative_to(pilot):
+                raise ImportError('Unexpected project alias')
+            return spec
+
+    sys.path = RuntimePath(original_path)
+    sys.meta_path[sys.meta_path.index(external.PathFinder)] = Finder
+
+
 def launch():
     if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
         raise ImportError('Isolation required')
@@ -99,7 +195,8 @@ def launch():
     external.SourcelessFileLoader.get_code = refuse_cache
     import os
     target, *digests = sys.argv[1:6]
-    args = sys.argv[6:]
+    packed = sys.argv[6]
+    args = sys.argv[7:]
     if args != ['--prepare'] and not peer_operation(args):
         raise ValueError('Unknown operation')
     directory, entry = os.path.split(target)
@@ -108,6 +205,7 @@ def launch():
     names = (entry, 'original_four_peer.py', 'original_four_use.py', 'retained_source_bootstrap.py')
     buffers = [read_source(os.path.join(directory, name), digest)
                for name, digest in zip(names, digests, strict=True)]
+    bind_dependencies(directory, packed, sum(map(len, buffers)))
     sys.argv = [target, *args]
     module = type(sys)('original_four_source_bootstrap')
     module.__file__ = target
@@ -122,7 +220,7 @@ except Exception:
     sys.stderr.write('Original four source bootstrap refused; no contents logged.\n')
     sys.exit(1)
 '@
-    return @('-I','-S','-B','-c',$launcher,$ScriptFile)+$digests
+    return @('-I','-S','-B','-c',$launcher,$ScriptFile)+$digests+@($dependencies -join '')
 }
 
 function Get-PilotPreparationArguments([string]$Stage, [string]$BootstrapSha256, $PurposePins) {
@@ -211,6 +309,7 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
         $null = $start.Environment.Remove($name)
     }
     foreach ($argument in $Arguments) { $null = $start.ArgumentList.Add($argument) }
+    if ($RetainedPreparation -ceq 'original-prepare') { Assert-PilotPurposeCommand $start }
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     $stdout = [Fleetory.Tests.PilotCaptureStream]::new($OutputLimit)

@@ -3,6 +3,17 @@
 param([string]$Exe,[string]$Hash,[string]$Source)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+# Synthetic bounds include the space, quotes, final NUL and possible escaping.
+$limit=[Diagnostics.ProcessStartInfo]::new('x')
+$limit.ArgumentList.Add(('"'*16380))
+Assert-PilotPurposeCommand $limit
+$limit.FileName+='x'
+try{
+    Assert-PilotPurposeCommand $limit
+    throw 'Excessive command accepted.'
+}catch{
+    if($_.Exception.Message -cne 'Retained purpose command too long.'){throw}
+}
 $control=[Text.Encoding]::UTF8.GetBytes('{}')
 $lease=[Fleetory.Pilot.NativeExecutableLease]::new($exe,$hash)
 $script:proofs=[Collections.Generic.List[object]]::new()
@@ -18,14 +29,17 @@ function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha25
         $argv=$Child.StartInfo.ArgumentList
         $expected=@('-I','-S','-B','-c',$argv[4],(Join-Path $repo 'eng/pilot/historical/original_four_source_bootstrap.py'))
         foreach($name in Get-RetainedPurposeNames){$expected+=$script:pins[$name]}
+        $packed=foreach($name in Get-RetainedDependencyNames){$script:pins[$name]}
+        $expected+=($packed -join '')
+        Assert-ImmuData ($expected[10] -cmatch '\A[0-9a-f]{2688}\z') 'prepare-dependency-pins'
         $expected+='--prepare'
-        Assert-ImmuData ($argv.Count -eq 11 -and $argv[4].Length -gt 0 -and
+        Assert-ImmuData ($argv.Count -eq 12 -and $argv[4].Length -gt 0 -and
             [StringComparer]::Ordinal.Equals(($argv -join [char]0),($expected -join [char]0))) 'prepare-purpose-argv'
     }
     if($script:fault -match '^purpose-([0-9]+)$'){
         $index=[int]$Matches[1]
         $script:purposeProofs.Add($handles)
-        $argv[$index]='unexpected'
+        $argv[$index]=if($index -eq 10){$argv[10].Substring(0,2624)+('0'*64)}else{'unexpected'}
         & $assertBound $Child $Lease $Root $Stage $BootstrapSha256 $Pipe $PurposePins
         throw 'Changed purpose argument accepted before input.'
     }
@@ -91,23 +105,24 @@ function Test-PreparePins($Catalog,$Prepare,$Purpose){
     $options=$Purpose.Clone()
     $options.Remove('PurposePins')
     Test-PrepareRefused $options $reason
-    $key='original_four_peer.py'
-    foreach($change in 'missing','extra','case','non-string','newline','wrong'){
-        $copy=$Purpose.PurposePins.Clone()
-        $failure=$reason
-        switch($change){
-            'missing' {$copy.Remove($key)}
-            'extra' {$copy['other.py']=$copy[$key]}
-            'case' {$copy.Remove($key);$copy[$key.ToUpperInvariant()]=$Purpose.PurposePins[$key]}
-            'non-string' {$copy[$key]=@($copy[$key])}
-            'newline' {$copy[$key]+="`n"}
-            'wrong' {
-                $copy[$key]='0'*64
-                $failure='Audit data fixture refused: service-peer-purpose-source'
+    foreach($key in 'original_four_peer.py','historical/retained_service_use.py'){
+        foreach($change in 'missing','extra','case','non-string','newline','wrong'){
+            $copy=$Purpose.PurposePins.Clone()
+            $failure=$reason
+            switch($change){
+                'missing' {$copy.Remove($key)}
+                'extra' {$copy['other.py']=$copy[$key]}
+                'case' {$copy.Remove($key);$copy[$key.ToUpperInvariant()]=$Purpose.PurposePins[$key]}
+                'non-string' {$copy[$key]=@($copy[$key])}
+                'newline' {$copy[$key]+="`n"}
+                'wrong' {
+                    $copy[$key]='0'*64
+                    $failure='Audit data fixture refused: service-peer-purpose-source'
+                }
             }
+            $options.PurposePins=$copy
+            Test-PrepareRefused $options $failure
         }
-        $options.PurposePins=$copy
-        Test-PrepareRefused $options $failure
     }
 }
 try{
@@ -121,6 +136,10 @@ try{
     foreach($name in Get-RetainedPurposeNames){
         $pins[$name]=(Get-HistoricalInputFileHash (Join-Path $repo ('eng/pilot/historical/'+$name)) 1048576).sha256
     }
+    foreach($name in Get-RetainedDependencyNames){
+        $pins[$name]=(Get-HistoricalInputFileHash (Join-Path $repo ('eng/pilot/'+$name)) 1048576).sha256
+    }
+    Assert-ImmuData ($pins.Count -eq 46) 'prepare-pin-count'
     $purpose.BootstrapSha256=$pins['original_four_source_bootstrap.py']
     $purpose.PurposePins=$pins
     $ambient=[Environment]::CurrentDirectory
@@ -137,7 +156,7 @@ try{
     Assert-ImmuData ($script:refused -eq 69) 'original-profile-count'
     Test-PreparePins $catalog $prepare $purpose
     # Keep the original profile counters independent of these per-argument checks.
-    foreach($index in 0..10){
+    foreach($index in 0..11){
         $script:fault="purpose-$index"
         try{
             $null=Invoke-NativeBytes @purpose
@@ -155,8 +174,8 @@ Assert-HistoricalLeaseReleased $lease
 foreach($group in $script:proofs){
     Assert-ImmuData ($group.handles.IsClosed -notcontains $false) 'prepare-closed'
 }
-Assert-ImmuData ($script:proofs.Count -eq 24 -and $script:refused -eq 78) 'prepare-proof-counts'
-Assert-ImmuData ($script:purposeProofs.Count -eq 11) 'prepare-purpose-count'
+Assert-ImmuData ($script:proofs.Count -eq 24 -and $script:refused -eq 84) 'prepare-proof-counts'
+Assert-ImmuData ($script:purposeProofs.Count -eq 12) 'prepare-purpose-count'
 foreach($handles in $script:purposeProofs){
     Assert-ImmuData ($handles.IsClosed -notcontains $false) 'prepare-purpose-closed'
 }
@@ -226,5 +245,5 @@ try{
 }finally{${function:Get-HistoricalNativeBirth}=$measureBirth}
 Write-Output 'PREPARATION CONTEXT PASS 3 context refusals before transfer, rejected parent handle closed.'
 Write-Output 'PREPARATION PROFILE PASS 3 invalid controls, 48 profile refusals, 21 interrupted starts, 72 closed pipes, 10 stage refusals.'
-Write-Output 'PREPARATION PINS PASS 9 invalid profiles refused before start.'
-Write-Output 'PREPARATION ARGUMENTS PASS 11 substitutions refused before input, 33 closed pipes.'
+Write-Output 'PREPARATION PINS PASS 15 invalid profiles refused before start.'
+Write-Output 'PREPARATION ARGUMENTS PASS 12 substitutions refused before input, 36 closed pipes.'

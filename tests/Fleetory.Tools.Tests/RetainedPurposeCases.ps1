@@ -24,9 +24,16 @@ try{$birth=Get-HistoricalNativeBirth $self}finally{$self.Dispose()}
 $identity=[ordered]@{birthKind=$birth.kind;birthToken=$birth.token;
     executableSha256=(Get-HistoricalInputFileHash ([Environment]::ProcessPath) 67108864).sha256;pid=$PID}
 $actual=@{}
-foreach($name in 'original_four_use.py','original_four_peer.py','original_four_source_bootstrap.py','retained_source_bootstrap.py'){
+foreach($name in Get-RetainedPurposeNames){
     $actual['historical/'+$name]=Get-HistoricalInputFileHash (Join-Path $repo ('eng/pilot/historical/'+$name)) 1048576
 }
+$dependencies=@(Get-RetainedDependencyNames)
+foreach($name in $dependencies){
+    $actual[$name]=Get-HistoricalInputFileHash (Join-Path $repo ('eng/pilot/'+$name)) 1048576
+}
+Assert-ImmuData ($dependencies.Count -eq 42 -and $actual.Count -eq 46) 'purpose-dependency-count'
+$transport='historical/RetainedServiceUseTransport.ps1'
+$actual[$transport]=Get-HistoricalInputFileHash (Join-Path $repo ('eng/pilot/'+$transport)) 1048576
 $operatorRevision='8'*40
 function New-PurposeCase([string]$Fault){
     $parent=[ordered]@{}
@@ -54,15 +61,20 @@ function New-PurposeCase([string]$Fault){
         $call.metadata[$name]=[Convert]::ToBase64String($packet)
         $service.pins[$name]=Get-ImmuDataHash $packet
     }
-    foreach($name in $serviceNames+$peerNames){
-        $pin=Get-ImmuDataHash (Get-PurposeCaseBytes $name)
-        $catalog.sourcePins['eng/pilot/'+$name]=@{bytes=1;sha256=$pin}
-        if($name -cin $peerNames){$control.sources[$name]=$pin}else{$service.sourcePins[$name]=$pin}
-    }
     foreach($name in $actual.Keys){$catalog.sourcePins['eng/pilot/'+$name]=$actual[$name].Clone()}
+    foreach($name in $serviceNames){$service.sourcePins[$name]=$actual[$name].sha256}
+    foreach($name in $peerNames){$control.sources[$name]=$actual[$name].sha256}
     $common='historical/retained_source_bootstrap.py'
-    $control.sources[$common]=$actual[$common].sha256
+    $dependency='eng/pilot/audit_archive.py'
     switch($Fault){
+        'service-catalog' {$service.sourcePins[$serviceNames[0]]=$catalog.sourcePins['eng/pilot/'+$serviceNames[0]].sha256=$zero}
+        'dependency-missing' {$catalog.sourcePins.Remove($dependency)}
+        'dependency-case' {
+            $catalog.sourcePins.Remove($dependency)
+            $catalog.sourcePins[$dependency.ToUpperInvariant()]=$actual['audit_archive.py'].Clone()
+        }
+        'dependency-digest' {$catalog.sourcePins[$dependency].sha256=$zero}
+        'dependency-size' {$catalog.sourcePins[$dependency].bytes++}
         'operator' {$catalog.revision=$expected.revision}
         'policy-pin' {$expected.policySha256=$zero}
         'policy-file' {$expected.policySha256=$catalog.sourcePins['eng/pilot/historical/original_four_use.py'].sha256=$zero}
@@ -134,6 +146,7 @@ $valid=New-PurposeCase 'valid'
 Assert-ImmuData ($valid.nonce -ceq $nonce -and (Get-ImmuDataHash $valid.bytes) -ceq $valid.sha256 -and
     (Get-ImmuDataHash $valid.bindingBytes) -ceq $valid.bindingSha256) 'verified-purpose-control'
 $faults='birth','kind','pid','pid-type','executable','operator','policy-pin','policy-file','peer-file','peer-size','bootstrap','common',
+    'dependency-missing','dependency-case','dependency-digest','dependency-size','service-catalog',
     'python','service-root','revision','image','probe','configuration','metadata-pin','metadata','service-source',
     'peer-source','code','mode','unknown','identity','policy','purpose','purpose-root','nonce','inventory','artifact',
     'artifact-type','artifact-commitment','type','source-plan','service-plan','outer-plan','binding','encoding','size','missing','duplicate'
@@ -141,6 +154,10 @@ foreach($fault in $faults){
     $reason=''
     try{$null=New-PurposeCase $fault}catch{$reason=$_.Exception.Message}
     Assert-ImmuData ($reason -ceq 'Audit data fixture refused: original-peer-preparation') "purpose-case-$fault"
+}
+Assert-ImmuData ($valid.purposePins.Count -eq 46) 'verified-purpose-pin-count'
+foreach($name in $dependencies){
+    Assert-ImmuData ($valid.purposePins[$name] -ceq $actual[$name].sha256) 'verified-purpose-dependency'
 }
 Write-Output "RETAINED PURPOSE PASS $($faults.Count) refusals, both control frames preserved."
 # A synthetic ready pair exercises the real launch. Only the binding may
@@ -155,14 +172,27 @@ try{
     $ticket.planSha256=$valid.planSha256
     $ticket.headerSha256=$valid.sha256
     $ticket.bindingSha256=$valid.bindingSha256
-    $registration=Register-RetainedServicePeer $valid @{nonce=$nonce} @{sha256=$valid.codePlanSha256;files=20} @{} 'normal'
+    $registration=Register-RetainedServicePeer $valid @{nonce=$nonce} @{sha256=$valid.codePlanSha256;files=$actual.Count} @{} 'normal'
     $slot=Get-RetainedServiceRegistration $registration
+    $dependency=$dependencies[-1]
+    $ticket.purposePins[$dependency]=$zero
+    try{
+        Move-RetainedPreparedPeer $registration $slot $ticket $valid.root
+        throw 'Changed preparation dependency accepted.'
+    }catch{
+        if($_.Exception.Message -cne 'Audit data fixture refused: service-peer-purpose-binding'){throw}
+    }finally{$ticket.purposePins[$dependency]=$valid.purposePins[$dependency]}
+    Assert-ImmuData ($ticket.stage -ceq 'ready' -and [object]::ReferenceEquals($held,$ticket.lease) -and
+        $null -eq $slot.pythonLease -and $null -eq $slot.holder) 'purpose-transfer-refused'
     Move-RetainedPreparedPeer $registration $slot $ticket $valid.root
     Assert-ImmuData ($ticket.stage -ceq 'transferred' -and [object]::ReferenceEquals($held,$slot.pythonLease) -and
-        $slot.launch.original -and $slot.holder.StartInfo.ArgumentList.Count -eq 14) 'purpose-started'
+        $slot.launch.original -and $slot.holder.StartInfo.ArgumentList.Count -eq 15) 'purpose-started'
     $argv=$slot.holder.StartInfo.ArgumentList
     $expected=@('-I','-S','-B','-c',$argv[4],(Join-Path $repo 'eng/pilot/historical/original_four_source_bootstrap.py'))
     foreach($name in Get-RetainedPurposeNames){$expected+=$valid.purposePins[$name]}
+    $packed=foreach($name in $dependencies){$actual[$name].sha256}
+    $expected+=($packed -join '')
+    Assert-ImmuData ($expected[10] -cmatch '\A[0-9a-f]{2688}\z') 'purpose-packed-pins'
     $expected+=@('--header-sha256',$valid.sha256,'--binding-sha256',$valid.bindingSha256)
     Assert-ImmuData ($argv[4].Length -gt 0 -and
         [StringComparer]::Ordinal.Equals(($argv -join [char]0),($expected -join [char]0))) 'purpose-argv'
@@ -188,23 +218,26 @@ try{
         }
         throw 'Unexpected original-purpose frame accepted.'
     }
+    $savedDependency=$valid.purposePins[$dependency]
+    $valid.purposePins[$dependency]=$zero
+    try{Assert-PurposeWriteRefusal $valid 'purpose-source'}finally{$valid.purposePins[$dependency]=$savedDependency}
     $wrong=$valid.Clone()
     $wrong.bindingBytes=[byte[]]@(1,2)
     Assert-PurposeWriteRefusal $wrong 'purpose-binding'
-    $argv[12]='--header-sha256'
-    try{Assert-PurposeWriteRefusal $valid 'generated-command'}finally{$argv[12]='--binding-sha256'}
+    $argv[13]='--header-sha256'
+    try{Assert-PurposeWriteRefusal $valid 'generated-command'}finally{$argv[13]='--binding-sha256'}
     Assert-ImmuData (-not $slot.launch.sent -and $writes.count -eq 0) 'purpose-no-write'
     $argumentRefusals=0
-    foreach($index in 0..13){
+    foreach($index in 0..14){
         $saved=$argv[$index]
         try{
-            $argv[$index]='unexpected'
+            $argv[$index]=if($index -eq 10){('0'*64)+$saved.Substring(64)}else{'unexpected'}
             Assert-PurposeWriteRefusal $valid 'generated-command'
             Assert-ImmuData (-not $slot.launch.sent -and $writes.count -eq 0) 'purpose-argument-no-write'
             $argumentRefusals++
         }finally{$argv[$index]=$saved}
     }
-    Assert-ImmuData ($argumentRefusals -eq 14) 'purpose-argument-count'
+    Assert-ImmuData ($argumentRefusals -eq 15) 'purpose-argument-count'
     Assert-PurposeWriteRefusal $valid 'generated-frame'
     $valid.bytes[0]=$valid.bytes[0] -bxor 1
     Assert-PurposeWriteRefusal $valid 'generated-send'
@@ -214,5 +247,5 @@ try{
 }
 Assert-HistoricalLeaseReleased $held
 Assert-ImmuData ($pipes.Count -eq 3 -and $pipes.IsClosed -notcontains $false -and $slot.errorDrain.IsCompletedSuccessfully) 'purpose-closed'
-Write-Output 'PURPOSE PIPE PASS 2 pre-write refusals, changed second frame and replay blocked, 3 pipes and lease released.'
-Write-Output 'PURPOSE ARGUMENTS PASS 14 substitutions refused, zero frame writes.'
+Write-Output 'PURPOSE PIPE PASS 3 pre-write refusals, changed second frame and replay blocked, 3 pipes and lease released.'
+Write-Output 'PURPOSE ARGUMENTS PASS 15 substitutions refused, zero frame writes.'

@@ -40,12 +40,12 @@ class PythonIsolationTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_original_preparation_ignores_ambient_bootstrap(self):
-        import hashlib
-        from purpose_source_cases import launcher_source, source_files
+        from purpose_source_cases import launcher_source, source_pins
 
         entry = PILOT / 'historical/original_four_source_bootstrap.py'
-        pins = [hashlib.sha256(path.read_bytes()).hexdigest() for path in source_files(entry)]
-        for label, args in [('direct', [str(entry)]), ('pinned', ['-c', launcher_source(), str(entry), *pins])]:
+        launcher = launcher_source()
+        pins = source_pins(entry, launcher)
+        for label, args in [('direct', [str(entry)]), ('pinned', ['-c', launcher, str(entry), *pins])]:
             with self.subTest(profile=label):
                 value = self.run_python(['-I', '-S', '-B', *args, '--prepare'], home=True)
                 self.assertEqual(1, value.returncode)
@@ -86,7 +86,7 @@ class PythonIsolationTests(unittest.TestCase):
         self.assertIn(f"$scriptPath=Join-Path $PSScriptRoot '{original}' "
                       "$argv=@(Get-PilotPurposeArguments $scriptPath $pins)+@('--header-sha256',$HeaderSha256,"
                       "'--binding-sha256',$binding)", peer)
-        self.assertIn("return " + prefix + ",'-c',$launcher,$ScriptFile)+$digests", native)
+        self.assertIn("return " + prefix + ",'-c',$launcher,$ScriptFile)+$digests+@($dependencies -join '')", native)
         self.assertIn("return @(Get-PilotPurposeArguments $scriptFile $PurposePins)+@('--prepare')", native)
         self.assertIn("$expected=Get-PilotPreparationArguments $Stage $BootstrapSha256 $PurposePins", native)
         self.assertIn("argv=$argv;original=$Preparation.original;", peer)

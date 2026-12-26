@@ -66,35 +66,42 @@ approval and custody requirements remain open.
 
 #### Executing the measured sources
 
-For this purpose the controller passes the same four SHA-256 values to both
-short preparation and the long-lived peer. It takes them from its measured
-source snapshot and checks the prepared catalog before transferring the
-interpreter lease. The child runs fixed text under `-I -S -B -c`. The path,
-four digests and operation are separate arguments. The launcher accepts
-`--prepare` or the two ordered header and binding options. It leaves stdin
-untouched for the existing private protocol.
-
-Before executing any project source, the child reads these files in order
-and verifies the exact bytes of each against the corresponding digest.
-Each file must be a regular, single-link file containing 1 through 1,048,576
-bytes. The launcher compares its path and open descriptor before and after
-reading. The policy recheck applies the same size and file type limits.
+The controller takes 46 Python digests from one public source snapshot. It
+compares the returned catalog with that snapshot and the peer pins with the
+preparation pins before transferring the interpreter lease. The independently
+supplied policy digest must still match. Both children receive the same fixed
+launcher under `-I -S -B -c`, the wrapper path and four separate SHA-256 values
+in this order.
 
 1. `original_four_source_bootstrap.py` selects the original-purpose entry.
 2. `original_four_peer.py` runs the preparation or the private exchange.
 3. `original_four_use.py` supplies the policy for the four commitments.
 4. `retained_source_bootstrap.py` installs the source loaders.
 
-The loaders compile the verified buffers. Replacing a file after verification
-cannot change the code they compile. The peer checks the policy digest against
-both the loaded bytes and the on-disk file. It checks the binding before
-reading the header. The parent still checks the bound plan, the live child and
-the two frames. The 108-second lifetime and 256-status limit are unchanged.
+A fifth argument concatenates the other 42 lowercase hex digests in the
+fixed order in `Get-RetainedDependencyNames` and `bind_dependencies`. It must
+contain exactly 2,688 characters. The arguments end with `--prepare` or the
+ordered header and binding options. The controller bounds the quoted command
+including the executable and terminating NUL to 32,767 UTF-16 units before
+either start. The launcher leaves stdin untouched for the private protocol.
 
-The direct wrapper CLI remains available for source-only checks. It receives
-no trusted digest set. The four-buffer guarantee applies only to launches
-through the controller. It does not authenticate the initial snapshot, the
-interpreter, its runtime, other imported modules or any protected data.
+Before executing the wrapper, the child checks the paths, open file identities,
+sizes and hashes of all 46 buffers. Each must be a regular single-link file
+of 1 to 1,048,576 bytes. The aggregate limit is 8,388,608 bytes. This subset
+is already part of the public catalog, which retains its 448-file ceiling.
+The child creates the `historical` package without executing an initializer,
+rejects preloaded project modules and keeps the project off the ordinary import
+path. Deferred project imports compile the measured buffers. An unlisted
+project import fails. The peer still compares the policy with the loaded
+bytes and the file on disk. The parent rechecks sources and the live process
+before sending the preparation input and each of the two peer frames.
+The 108-second lifetime and 256-status limit are unchanged.
+
+This boundary covers the controller's original-purpose preparation and peer.
+It does not cover the earlier catalog process or direct wrapper CLI. The
+runtime profile JSON retains its separate digest check. These checks do not
+establish the origin of the snapshot, interpreter, standard library, native
+dependencies, original release or protected data.
 
 `ExpectedBinding` must come from the trusted operator's independently checked protected records, rather than from a received selection as evidence of consent. Serialization and matching SHA-256 values establish byte commitments; they do not authenticate user permission, inventory origin, native results or resource custody. The current child inventory callback checks the live public source lease. The trusted native host must still bind and check the complete actual executable/command/resource inventory before original execution. An opaque native creator/client and complete create replies remain necessary for cleanup.
 
@@ -231,21 +238,24 @@ also compare the first two frame digests in order on the registered pipe.
 
 `RetainedPreparationCases.ps1` exercises three invalid controls, 48 profile
 refusals, 21 interrupted starts, 72 closed handles and ten stage refusals.
-`RetainedPurposeCases.ps1` checks 43 malformed or inconsistent envelopes.
-A separate synthetic child receives only the binding after two pre-write
+`RetainedPurposeCases.ps1` checks 48 malformed or inconsistent envelopes.
+A separate synthetic child receives only the binding after three pre-write
 refusals. Changing the header blocks the second write and restoring the
 bytes cannot reopen the transfer. The test verifies closure of all three
 pipes and the lease.
 
-The original-purpose tests also reject nine invalid pin profiles before
-launch. They mutate each of the 11 preparation arguments after start, check
-closure of all 33 pipes and verify zero frame writes for 14 peer argument
-substitutions. The launcher tests reject six faults per source and seven
-malformed operations before the wrapper runs. Four successful cases preserve
-arguments and binary input during preparation and exchange, including when
-the wrapper replaces the other three files before they execute. The isolation
-tests exercise the direct and measured entries with ambient Python settings.
-These tests use generated files only.
+The original-purpose tests also reject 15 invalid pin profiles before
+launch. They mutate each of the 12 preparation arguments after start, check
+closure of all 36 pipes and verify zero frame writes for 15 peer argument
+substitutions. The launcher tests reject six faults per entry source, seven
+malformed operations, each of the 42 wrong dependency digests, seven invalid
+packed arguments, eight preloads, missing or changed dependency bytes and
+an over-budget set with matching digests. Four successful cases preserve
+arguments and binary input during preparation and exchange. Even when the
+wrapper overwrites the remaining 45 files, a deferred two-level import sees
+the measured value. Unlisted files and a package initializer stay unexecuted.
+Isolation tests also exercise the direct and measured entries with ambient
+Python settings. These tests use generated files only.
 
 #### Direct inventory and audit children
 
