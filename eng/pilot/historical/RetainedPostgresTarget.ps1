@@ -108,8 +108,6 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
             Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $identifier -ExpectedRole postgres `
                 -Dispatch $dispatch -TimeoutSeconds 15 -InputBytes $InputBytes
             Assert-RetainedRestoreInput $Arguments $InputBytes $restorePins
-            $sqlPolicy=if($null -ne $meter['workContext']){$meter.workContext.policy}
-            Assert-RetainedSqlPacket $Arguments $InputBytes $SqlPurpose $sqlPolicy
             Assert-RetainedConfigurationInput postgres $Arguments $InputBytes $configuration
         }catch{
             if($null -ne $dispatch){Block-RetainedDispatch $state $dispatch}
@@ -132,15 +130,26 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     }
     function Pg-Sql([ValidateSet('postgres','fleetory','fleetory_signer')][string]$Database,[string]$Purpose,
         [string]$Sql='',[byte[]]$InventoryPacket=$null){
-        if($Purpose.StartsWith('inventory-',[StringComparison]::Ordinal)){
-            Assert-ImmuData ($Sql.Length -eq 0 -and $null -ne $InventoryPacket) 'retained-inventory-raw'
-            $packet=$InventoryPacket
-        }else{
-            Assert-ImmuData ($null -eq $InventoryPacket -and $Sql.Length -gt 0) 'retained-control-sql'
-            $packet=[Text.Encoding]::UTF8.GetBytes($Sql)
+        # Bind ordinary SQL at its only producer, before either live work confirmation.
+        $dispatch=$meter['dispatch']
+        try{
+            Assert-ImmuData ($null -ne $dispatch -and $null -ne $meter['workContext']) 'retained-sql-allocation'
+            if($Purpose.StartsWith('inventory-',[StringComparison]::Ordinal)){
+                Assert-ImmuData ($Sql.Length -eq 0 -and $null -ne $InventoryPacket) 'retained-inventory-raw'
+                $packet=$InventoryPacket
+            }else{
+                Assert-ImmuData ($null -eq $InventoryPacket -and $Sql.Length -gt 0) 'retained-control-sql'
+                $packet=[Text.Encoding]::UTF8.GetBytes($Sql)
+            }
+            $identifier=[Fleetory.Pilot.AuditContainerCustody]::Id($context,$store,$client)
+            $command=@('exec','-i','-e','PGCLIENTENCODING=UTF8',$identifier,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d',$Database)
+            Assert-RetainedSqlPacket $command $packet $Purpose $meter.workContext.policy
+        }catch{
+            if($null -ne $dispatch){Block-RetainedDispatch $state $dispatch}
+            throw
         }
-        $identifier=[Fleetory.Pilot.AuditContainerCustody]::Id($context,$store,$client);$meter.sql++
-        return Invoke-RetainedPgNative @('exec','-i','-e','PGCLIENTENCODING=UTF8',$identifier,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d',$Database) $packet -SqlPurpose $Purpose
+        $meter.sql++
+        return Invoke-RetainedPgNative $command $packet -SqlPurpose $Purpose
     }
     function Invoke-RetainedAuditNative([string[]]$Arguments,[byte[]]$InputBytes=$null,[switch]$AllowFailure){
         Confirm-RetainedLiveWork

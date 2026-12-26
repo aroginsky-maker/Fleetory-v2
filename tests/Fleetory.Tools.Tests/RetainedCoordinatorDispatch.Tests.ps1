@@ -110,6 +110,8 @@ function Test-Dispatch([string]$Fault,[string]$Expected){
                 $proof.resourceChecks -eq 6 -and $proof.observerConfirmations -eq 6) 'bad control'
             return
         }
+        $sqlCommand=@('exec','-i','-e','PGCLIENTENCODING=UTF8',$pgId,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres')
+        $payload=[Text.Encoding]::UTF8.GetBytes($createSql)
         $direct=@{WorkBinding=$pair.scope;WorkRole='postgres';WorkContext=$pair.work;ObserveProcess=$callback;TimeoutSeconds=15}
         if($fault -ceq 'replay'){$null=Invoke-RetainedPgNative $pgCommand}
         if($fault -ceq 'wrong-observer'){
@@ -126,6 +128,22 @@ function Test-Dispatch([string]$Fault,[string]$Expected){
                 'sql-byte' {$null=Pg-Sql postgres create-fleetory $createSql}
                 'sql-policy' {$null=Pg-Sql postgres create-fleetory $createSql}
                 'sql-swap' {$null=Pg-Sql postgres create-fleetory_signer $createSql}
+                'sql-origin-empty' {$null=Pg-Sql postgres create-fleetory}
+                'sql-origin-inventory' {$null=Pg-Sql fleetory inventory-fleetory $createSql}
+                'sql-origin-context' {
+                    $meter.workContext=$null
+                    $null=Pg-Sql postgres create-fleetory $createSql
+                }
+                'sql-direct-purpose' {$null=Invoke-RetainedPgNative $sqlCommand $payload}
+                'sql-direct-context' {
+                    Confirm-DispatchFixture $state $pair
+                    $direct.WorkContext=$null
+                    $null=Invoke-Docker $sqlCommand $payload @direct -SqlPurpose create-fleetory
+                }
+                'sql-direct-swap' {
+                    Confirm-DispatchFixture $state $pair
+                    $null=Invoke-Docker $sqlCommand $payload @direct -SqlPurpose create-fleetory_signer
+                }
                 'early-poll' {Confirm-RetainedLiveWork -Observation}
                 'wrong-observer' {$null=Invoke-Docker $pgCommand @direct}
                 'replay' {$null=Invoke-Docker $pgCommand @direct}
@@ -133,8 +151,17 @@ function Test-Dispatch([string]$Fault,[string]$Expected){
             }
         }catch{$reason=$_.Exception.GetBaseException().Message}
         Assert-Pair ($reason -cmatch $Expected) "$fault expected $Expected, got $reason"
+        $origin=$fault -ceq 'sql-swap' -or $fault.StartsWith('sql-origin-',[StringComparison]::Ordinal)
+        if($origin){
+            Assert-Pair ($counts.frames -eq 0 -and $meter.workInspections -eq 0 -and
+                $meter.nativeDispatches -eq 0 -and $meter.sql -eq 0) "$fault confirmed work"
+        }
+        $direct.WorkContext=$pair.work
         $rejected=$false
-        try{$null=Invoke-Docker $pgCommand @direct}catch{$rejected=$true}
+        try{$null=Invoke-Docker $pgCommand @direct}catch{
+            $rejected=$true
+            if($origin){Assert-Pair ($_.Exception.GetBaseException().Message -ceq 'observed-client-closed') "$fault left the owner live"}
+        }
         $calls=[int]($fault -cin 'replay','silent')
         Assert-Pair ($rejected -and $counts.sinks -eq $calls -and
             $state.ContainsKey('DockerExecutableLease') -eq ($calls -gt 0)) "$fault unexpected delivery"
@@ -162,10 +189,12 @@ try{
         'pg-id'='live-id$';'audit-id'='live-id$';projection='ticket-admission$';nul='^Unexpected retained work-status reply'
         'audit-swap'='owned-target$';'pg-swap'='owned-target$'
         'sql-byte'='sql-packet$';'sql-policy'='live-controller$';'sql-swap'='sql-packet$'
+        'sql-origin-empty'='retained-control-sql$';'sql-origin-inventory'='retained-inventory-raw$';'sql-origin-context'='retained-sql-allocation$'
+        'sql-direct-purpose'='sql-purpose$';'sql-direct-context'='live-controller$';'sql-direct-swap'='sql-packet$'
         replay='ticket-pair$';silent='no-poll$'
     }
     foreach($item in $faults.GetEnumerator()){Test-Dispatch $item.Key $item.Value}
-    Assert-Pair ($faults.Count -eq 22) 'case count'
+    Assert-Pair ($faults.Count -eq 28) 'case count'
 }finally{
     $owned=[IO.DirectoryInfo]::new($root)
     Assert-Pair ($owned.Parent.FullName -ceq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) -and
@@ -174,4 +203,4 @@ try{
     [IO.File]::Delete($inert)
     $owned.Delete($false)
 }
-Write-Output 'RETAINED COORDINATOR DISPATCH PASS: 2 roles, 6 polls, 22 refusals, 22 replay refusals, 2 preserved pre-allocation refusals.'
+Write-Output 'RETAINED COORDINATOR DISPATCH PASS: 2 roles, 6 polls, 28 refusals, 28 replay refusals, 2 preserved pre-allocation refusals, 4 SQL origin refusals before work.'
