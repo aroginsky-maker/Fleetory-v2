@@ -6,7 +6,9 @@ $pilot=Join-Path $PSScriptRoot '../../eng/pilot'
 . (Join-Path $pilot 'HistoricalRecoveryCoordinator.ps1')
 . (Join-Path $pilot 'historical/RetainedServiceUseTransport.ps1')
 
+# The holder is simulated. Object and stream ownership still use the real registry.
 function Assert-RetainedServicePeer($Peer){
+    Assert-RetainedServicePeerObject $Peer
     $Peer.cancel.Token.ThrowIfCancellationRequested()
 }
 
@@ -23,6 +25,7 @@ function Test-Completion([string]$Case,[string]$Receipt,[string]$Closed,[string]
     $inputStream=[IO.MemoryStream]::new()
     $outputStream=[IO.MemoryStream]::new()
     $cancel=[Threading.CancellationTokenSource]::new()
+    $peer=$null
     try {
         $holder=[pscustomobject]@{ExitCode=0;Fault=$Fault;Cancel=$cancel;Waits=0}
         $holder | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
@@ -38,6 +41,15 @@ function Test-Completion([string]$Case,[string]$Receipt,[string]$Closed,[string]
             nonce=$valid.nonce;planSha256=$valid.planSha256;codePlanSha256=$valid.codePlanSha256
             codeFiles=$valid.codeFiles;statusChecks=$valid.statusChecks
         }
+        if($Case -ceq 'control'){
+            $reason=''
+            try{Send-RetainedServiceMessage $peer @{kind='close'}}catch{$reason=$_.Exception.GetBaseException().Message}
+            Assert-ImmuData ($reason -ceq 'Audit data fixture refused: service-peer-unregistered' -and
+                $inputStream.Length -eq 0) 'unregistered frame must not reach the wire'
+        }
+        $registered=$peer.Clone()
+        $registered.inputClosed=$false
+        $script:RetainedServicePeers.Add($peer,$registered)
         foreach($json in $Receipt,$Closed){
             Send-IndependentFrame $outputStream ([Text.Encoding]::UTF8.GetBytes($json)) $cancel.Token
         }
@@ -77,6 +89,10 @@ function Test-Completion([string]$Case,[string]$Receipt,[string]$Closed,[string]
                 $wire.Dispose()
             }
         }
+        $sentClose=$holder.Waits -ne 0 -or $Refusal -ceq 'closed'
+        Assert-ImmuData ($registered.inputClosed -eq $sentClose -and
+            [object]::ReferenceEquals($peer.input,$registered.input) -and
+            $inputStream.CanWrite -ne $sentClose) "$Case registered EOF"
         if($Fault -ceq 'oversize'){
             Assert-ImmuData ($sent.Length -eq 0 -and -not $peer.result) 'oversize sent data'
             return
@@ -97,6 +113,7 @@ function Test-Completion([string]$Case,[string]$Receipt,[string]$Closed,[string]
             $inputStream.ToArray().Length -eq $sent.Length -and $outputStream.Position -eq $position) "$Case replay"
         $script:replays++
     } finally {
+        if($null -ne $peer){$null=$script:RetainedServicePeers.Remove($peer)}
         $inputStream.Dispose()
         $outputStream.Dispose()
         $cancel.Dispose()

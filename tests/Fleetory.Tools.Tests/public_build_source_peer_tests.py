@@ -148,12 +148,14 @@ class PeerTests(unittest.TestCase):
             self.powershell(b'PASS 1 pinned SDK target postgres transactions',
                             pinned=True, driver='PinnedSourceSdk.Tests.ps1', delivery=payload)
         elif 'target' in payload:
-            # Keep the 45-second subprocess limit. Both children receive a
-            # separately pinned plan for the same eight distinct namespaces.
+            # Each child has the same ordered plan and its own 45-second limit.
             self.assertEqual((8, 8), (len(cases), len(roots)))
-            for part in ('1/2', '2/2'):
+            parts = 4 if label == 'target schema-cleanup' else 2
+            size = len(cases) // parts
+            for index in range(1, parts + 1):
+                part = f'{index}/{parts}'
                 payload['target']['part'] = part
-                self.powershell(f'PASS 4 pinned SDK {label} part {part} transactions'.encode('ascii'),
+                self.powershell(f'PASS {size} pinned SDK {label} part {part} transactions'.encode('ascii'),
                                 pinned=True, driver='PinnedSourceSdk.Tests.ps1', delivery=payload)
         else:
             self.powershell(f'PASS {len(cases)} pinned SDK {label} transactions'.encode('ascii'),

@@ -81,6 +81,11 @@ On startup the owner registers the child and its input stream before checking th
 
 The PostgreSQL target clears each decoded packet array on return or exception, including partial decoding and cleanup failure. Observer disposal still runs if resource removal fails. These guarantees apply to those array objects while PowerShell can run its cleanup blocks. They do not cover encoded strings, other copies or abrupt process loss.
 
+The receipt tests register the simulated holder and original stream references
+through the last replay check. An unregistered send must leave the wire empty.
+Each of the 53 cases checks input ownership and whether EOF was sent at the
+expected stage.
+
 The input-pin suite uses generated data and simulated failures to check the two startup windows, substituted handles, bounded cleanup and six packet failure paths. The packet tests keep references to all 21 decoded arrays across the cases and check every byte after exit. The separate generated transport prototype runs a real PowerShell parent and Python child, checks normal completion, rejects a child that exited with code 37 and refuses a code namespace change before native work. All three paths require closed readers on return.
 
 Inventory uses the generator's raw stdout including both terminal line breaks. Windows requires CRLF and exactly 50,247 bytes for Fleetory or 17,277 bytes for signer. Linux requires LF and 50,180 or 17,250 bytes respectively. Recheck all four outputs from the reviewed generator when the schema changes. Never accept the other platform's digest as a fallback.
@@ -582,9 +587,10 @@ the `none` entry. A malformed or ambiguous inspection blocks start and SQL
 delivery. The original create claim still requires cleanup and an absence
 check. The portable tests exercise both the standalone owner and the
 [verified target path](RetainedBuildRuntimePolicy.md#same-image-schema-handoff).
-Each of the seven target groups uses two processes with four cases each.
-Both parts receive the full ordered plan with the same eight nonces.
-The parent checks both part receipts and all eight retained directories.
+The schema cleanup group runs four pairs of cases. The other six groups of
+eight run two batches of four. Each child receives a separate pin for its
+part and the full ordered plan with the same eight nonces. The parent checks
+every part receipt and all eight retained directories.
 Each process keeps its 45-second timeout. Worker deadlines and CI job
 limits are unchanged.
 

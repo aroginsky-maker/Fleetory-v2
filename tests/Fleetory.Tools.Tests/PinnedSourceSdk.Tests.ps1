@@ -157,15 +157,18 @@ if($DeliverySha256){
             # Each part uses the original eight names and nonces. Reject any
             # mismatch before launching a child or claiming a resource.
             $part=$trialPayload.target.part
-            if($part -isnot [string] -or $part -cnotin @('1/2','2/2') -or
+            $parts=if($trialPayload.target.group -ceq 'schema-cleanup'){@('1/4','2/4','3/4','4/4')}
+                else{@('1/2','2/2')}
+            if($part -isnot [string] -or $part -cnotin $parts -or
                $names.Count -ne 8 -or $cases.Count -ne 8 -or
                ($names -join "`0") -cne ($cases.Keys -join "`0")){
                 throw 'Generated target partition refused.'
             }
-            $offset=if($part -ceq '1/2'){0}else{4}
+            [int]$partSize=8 / $parts.Count
+            $offset=[array]::IndexOf($parts,$part) * $partSize
             $selected=[ordered]@{}
-            foreach($name in $names[$offset..($offset+3)]){$selected[$name]=$cases[$name]}
-            if($selected.Count -ne 4){throw 'Generated target partition incomplete.'}
+            foreach($name in $names[$offset..($offset+$partSize-1)]){$selected[$name]=$cases[$name]}
+            if($selected.Count -ne $partSize){throw 'Generated target partition incomplete.'}
             $cases=$selected
         }
     }else{$cases=Get-DeliveryCases $throughUse}
