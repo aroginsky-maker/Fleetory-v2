@@ -68,6 +68,20 @@ def _mode(value):
     return value
 
 
+def _source_pins(references):
+    by_path = {reference.path: reference for reference in references}
+    pins = {}
+    for name in (*use.SOURCES, *EXTRA):
+        path = 'eng/pilot/' + name
+        packet.require(path in by_path)
+        reference = by_path[path]
+        with (REPO/path).open('rb') as stream:
+            data = stream.read(reference.size + 1)
+        packet.require(len(data) == reference.size and H(data) == reference.sha256)
+        pins[name] = reference.sha256
+    return pins
+
+
 def prepare(raw):
     value = packet.strict_json(raw, MAX_CONTROL)
     packet.keys(value, 'metadata nonce revision imageId probeSha256 configurationSha256 mode codePlan codePlanSha256')
@@ -76,10 +90,11 @@ def prepare(raw):
     code_plan = packet.decode(value['codePlan'], code_catalog.lease.MAX_PLAN)
     code_info = code_catalog.lease._plan(code_plan, value['codePlanSha256'], code_catalog.names(REPO))
     packet.require(code_info[1] == value['nonce'])
+    pins = _source_pins(code_info[3])
     root = Path.cwd().resolve(strict=True)
     plan = dict(schema=use.SCHEMA, purpose=use.PURPOSE, nonce=value['nonce'], revision=value['revision'],
                 root=str(root), pins={n:H(v) for n,v in metadata.items()},
-                sourcePins={n:H((REPO/'eng/pilot'/n).read_bytes()) for n in use.SOURCES},
+                sourcePins={n:pins[n] for n in use.SOURCES},
                 pythonSha256=H(Path(sys.executable).resolve().read_bytes()),
                 **{n:value[n] for n in ('imageId','probeSha256','configurationSha256')})
     frozen = C(plan)
@@ -99,7 +114,7 @@ def prepare(raw):
             raise PreparationRefused('parent-identity') from None
     header = dict(schema=HEADER, plan=base64.b64encode(frozen).decode('ascii'), planSha256=H(frozen),
                   metadata=value['metadata'], parent=parent, mode=_mode(value['mode']),
-                  sources={n:H((REPO/'eng/pilot'/n).read_bytes()) for n in EXTRA},
+                  sources={n:pins[n] for n in EXTRA},
                   codePlan=value['codePlan'], codePlanSha256=value['codePlanSha256'])
     data = C(header)
     packet.require(len(data) <= MAX_CONTROL)

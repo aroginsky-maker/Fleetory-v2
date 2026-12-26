@@ -86,6 +86,77 @@ try{
     $workerHashes[9]=$newDigest
     Check ($updatedWorkers.comparisonSourcePins -ceq ($workerHashes -join ','))
     Check ($updatedWorkers.sha256 -cne $workerSnapshot.sha256 -and $updatedWorkers.revision -ceq $workerSnapshot.revision)
+    # The capture peer and the target must agree on the original ten digests.
+    . (Join-Path $PSScriptRoot '../../eng/pilot/HistoricalRecoveryInFlight.ps1')
+    . (Join-Path $PSScriptRoot '../../eng/pilot/historical/RetainedServiceUseTransport.ps1')
+    function New-TestCatalog($Plan){
+        $body=[Text.Encoding]::UTF8.GetBytes(($Plan|ConvertTo-Json -Depth 6 -Compress))
+        return @{files=$Plan.sourcePins.Count;plan=[Convert]::ToBase64String($body);sha256=(Get-ImmuDataHash $body)}
+    }
+    function Denied([scriptblock]$Action,[string]$Reason){
+        $message=''
+        try{$null=& $Action}catch{$message=$_.Exception.Message}
+        Check ($message -ceq ('Audit data fixture refused: service-peer-'+$Reason))
+    }
+    $nonce=[Guid]::NewGuid().ToString('D')
+    $catalog=@{schema='fleetory.retained-code-lease-plan.v1';nonce=$nonce;revision=$workerSnapshot.revision;sourcePins=[ordered]@{}}
+    foreach($name in ($workers[9..0]+@('eng/Probe.cs'))){$catalog.sourcePins[$name]=$workerSnapshot.sourcePins[$name].Clone()}
+    $code=New-TestCatalog $catalog
+    $binding=New-RetainedComparisonBinding $workerSnapshot $code $nonce $repo 'python'
+    Check ($binding.pins -ceq $workerSnapshot.comparisonSourcePins)
+    Check ($binding.pins -cne $updatedWorkers.comparisonSourcePins)
+    Denied {New-RetainedComparisonBinding $workerSnapshot $code 'wrong' $repo 'python'} 'catalog-context'
+    $bad=$code.Clone();$bad.sha256='0'*64
+    Denied {New-RetainedComparisonBinding $workerSnapshot $bad $nonce $repo 'python'} 'catalog-hash'
+    $bad=$code.Clone();$bad.files++
+    Denied {New-RetainedComparisonBinding $workerSnapshot $bad $nonce $repo 'python'} 'catalog-context'
+    $bad=$workerSnapshot.Clone();$bad.revision='a'*40
+    Denied {New-RetainedComparisonBinding $bad $code $nonce $repo 'python'} 'catalog-context'
+    $bad=$workerSnapshot.Clone();$bad.comparisonSourcePins=$updatedWorkers.comparisonSourcePins
+    Denied {New-RetainedComparisonBinding $bad $code $nonce $repo 'python'} 'catalog-order'
+    foreach($name in $workers){
+        $value=$catalog.sourcePins[$name]
+        $catalog.sourcePins.Remove($name)
+        Denied {New-RetainedComparisonBinding $workerSnapshot (New-TestCatalog $catalog) $nonce $repo 'python'} 'catalog-worker'
+        $catalog.sourcePins[$name.ToUpperInvariant()]=$value
+        Denied {New-RetainedComparisonBinding $workerSnapshot (New-TestCatalog $catalog) $nonce $repo 'python'} 'catalog-source'
+        $catalog.sourcePins.Remove($name.ToUpperInvariant())
+        foreach($field in @('bytes','sha256')){
+            $wrong=$value.Clone()
+            if($field -ceq 'bytes'){$wrong.bytes++}else{$wrong.sha256='f'*64}
+            $catalog.sourcePins[$name]=$wrong
+            Denied {New-RetainedComparisonBinding $workerSnapshot (New-TestCatalog $catalog) $nonce $repo 'python'} 'catalog-source'
+        }
+        $catalog.sourcePins[$name]=$value
+    }
+    # Inert live handles exercise the private object table without a service or a payload.
+    $self=[Diagnostics.Process]::GetCurrentProcess();$token=[Threading.CancellationTokenSource]::new()
+    $birth=Get-HistoricalNativeBirth $self
+    $peer=@{owner=$self;holder=$self;ownerBirth=$birth;childBirth=$birth;cancel=$token;errorStream=$null;
+        nonce=$nonce;codePlanSha256=$code.sha256;payloadSha256=$null;result=$false;closed=$false}
+    $sealed=@{owner=$self;holder=$self;cancel=$token;errorStream=$null;comparison=$binding}
+    $script:RetainedServicePeers.Add($peer,$sealed)
+    try{
+        Denied {Get-RetainedServiceComparisonPins $peer $repo 'python' $nonce} 'comparison-stage'
+        $peer.payloadSha256='a'*64
+        $peer.pins=$updatedWorkers.comparisonSourcePins
+        $captured=Get-RetainedServiceComparisonPins $peer $repo 'python' $nonce
+        Check ($captured -ceq $workerSnapshot.comparisonSourcePins)
+        Refused {Assert-HistoricalComparisonPins $repo $captured}
+        Denied {Get-RetainedServiceComparisonPins ($peer.Clone()) $repo 'python' $nonce} 'unregistered'
+        Denied {Get-RetainedServiceComparisonPins $peer $repo 'Python' $nonce} 'comparison-context'
+        Denied {Get-RetainedServiceComparisonPins $peer ($repo+'x') 'python' $nonce} 'comparison-context'
+        Denied {Get-RetainedServiceComparisonPins $peer $repo 'python' 'wrong'} 'comparison-context'
+        foreach($field in @('nonce','codePlanSha256','result','closed')){
+            $old=$peer[$field];$stage=$old -is [bool]
+            $peer[$field]=if($stage){$true}else{'wrong'}
+            $reason=if($stage){'comparison-stage'}else{'comparison-context'}
+            try{Denied {Get-RetainedServiceComparisonPins $peer $repo 'python' $nonce} $reason}finally{$peer[$field]=$old}
+        }
+        $token.Cancel()
+        Refused {Get-RetainedServiceComparisonPins $peer $repo 'python' $nonce}
+    }finally{$null=$script:RetainedServicePeers.Remove($peer);$token.Dispose();$self.Dispose()}
+    Denied {Get-RetainedServiceComparisonPins $peer $repo 'python' $nonce} 'unregistered'
     $probeFiles=@('ServerBackendProbe.dll','ServerBackendProbe.deps.json','ServerBackendProbe.runtimeconfig.json','dependency.dll','probe.pdb','nested/resource.dll')
     foreach($name in $probeFiles){Write-Fixture $name ('published '+$name) $bundle}
     $bundlePin=Get-HistoricalProbeBundle $bundle

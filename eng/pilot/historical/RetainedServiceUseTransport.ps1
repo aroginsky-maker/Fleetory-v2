@@ -22,17 +22,60 @@ function Send-RetainedServiceMessage($Peer,$Message){
 function Read-RetainedServiceMessage($Peer){
     return (Read-IndependentFrame $Peer.output $Peer.cancel.Token 32768)|ConvertFrom-Json -AsHashtable -Depth 12
 }
+# Link the worker list to the catalog actually dispatched. The operator revision
+# belongs to the code snapshot; the application evidence has its own revision.
+function New-RetainedComparisonBinding($Snapshot,$Code,[string]$Nonce,[string]$Repository,[string]$Python){
+    Assert-ImmuData ($Code.plan -is [string] -and $Code.plan.Length -le 174764 -and
+        $Code.sha256 -is [string] -and $Code.sha256 -cmatch '^[a-f0-9]{64}\z') 'service-peer-catalog-frame'
+    $bytes=[Convert]::FromBase64String($Code.plan)
+    Assert-ImmuData ($bytes.Length -gt 0 -and $bytes.Length -le 131072 -and
+        (Get-ImmuDataHash $bytes) -ceq $Code.sha256) 'service-peer-catalog-hash'
+    $plan=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)|ConvertFrom-Json -AsHashtable -Depth 5
+    Assert-ImmuData ($plan.Count -eq 4 -and $plan.schema -is [string] -and $plan.schema -ceq 'fleetory.retained-code-lease-plan.v1' -and
+        [StringComparer]::Ordinal.Equals($plan.revision,$Snapshot.revision) -and
+        [StringComparer]::Ordinal.Equals($plan.nonce,$Nonce) -and $plan.sourcePins -is [Collections.IDictionary] -and
+        $plan.sourcePins.Count -eq $Code.files -and $plan.sourcePins.Count -le 448) 'service-peer-catalog-context'
+    $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $exact=[Collections.Generic.HashSet[string]]::new([string[]]$Snapshot.sourcePins.Keys,[StringComparer]::Ordinal)
+    foreach($name in $plan.sourcePins.Keys){
+        $file=$plan.sourcePins[$name]
+        Assert-ImmuData ($names.Add($name) -and $exact.Contains($name) -and $file.Count -eq 2 -and
+            $file.bytes -is [long] -and $file.bytes -gt 0 -and $file.bytes -eq $Snapshot.sourcePins[$name].bytes -and
+            [StringComparer]::Ordinal.Equals($file.sha256,$Snapshot.sourcePins[$name].sha256)) 'service-peer-catalog-source'
+    }
+    $pins=foreach($name in Get-HistoricalComparisonSources){
+        Assert-ImmuData ($names.Contains($name)) 'service-peer-catalog-worker'
+        $plan.sourcePins[$name].sha256
+    }
+    $joined=$pins -join ','
+    Assert-ImmuData ([StringComparer]::Ordinal.Equals($joined,$Snapshot.comparisonSourcePins)) 'service-peer-catalog-order'
+    return @{repository=$Repository;python=$Python;nonce=$Nonce;codePlanSha256=$Code.sha256;pins=$joined}
+}
+function Get-RetainedServiceComparisonPins($Peer,[string]$Repository,[string]$Python,[string]$Nonce){
+    Assert-RetainedServicePeer $Peer
+    $sealed=$null
+    Assert-ImmuData ($script:RetainedServicePeers.TryGetValue($Peer,[ref]$sealed) -and
+        $null -ne $Peer.payloadSha256 -and -not $Peer.result -and -not $Peer.closed) 'service-peer-comparison-stage'
+    $binding=$sealed.comparison
+    Assert-ImmuData ([StringComparer]::Ordinal.Equals($binding.repository,$Repository) -and
+        [StringComparer]::Ordinal.Equals($binding.python,$Python) -and
+        [StringComparer]::Ordinal.Equals($binding.nonce,$Nonce) -and
+        [StringComparer]::Ordinal.Equals($binding.nonce,$Peer.nonce) -and
+        [StringComparer]::Ordinal.Equals($binding.codePlanSha256,$Peer.codePlanSha256)) 'service-peer-comparison-context'
+    return $binding.pins
+}
 function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[string]$InputRoot,[hashtable]$Metadata,[hashtable]$Commitments,
     [ValidateSet('normal','exit-after-release','exit-on-request','expire-after-restore')][string]$Mode='normal',
     [hashtable]$OriginalExpected=$null){
     $expected=Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent
     Assert-ImmuData ($Repository -ceq $expected -and $Metadata.Count -eq 5) 'service-peer-repository'
     . (Join-Path $PSScriptRoot '../HistoricalAuditInputPins.ps1')
-    $sourceSnapshot=Get-HistoricalAuditCodeSnapshot $Repository -IncludeSourcePins
+    $sourceSnapshot=Get-HistoricalAuditCodeSnapshot $Repository -IncludeSourcePins -IncludeComparisonWorkerPins
     $codeBody=[Text.Encoding]::UTF8.GetBytes((@{snapshot=$sourceSnapshot;nonce=$Commitments.nonce}|ConvertTo-Json -Depth 10 -Compress))
     $codeReply=Invoke-NativeBytes $Python @('-I','-S','-B',(Join-Path $PSScriptRoot 'retained_source_bootstrap.py'),'catalog') $codeBody 20
     Assert-ImmuData ($codeReply.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($codeReply.Stderr)) 'service-peer-code-catalog'
     $code=$codeReply.Stdout|ConvertFrom-Json -AsHashtable
+    $comparison=New-RetainedComparisonBinding $sourceSnapshot $code $Commitments.nonce $Repository $Python
     $request=@{metadata=@{};nonce=$Commitments.nonce;revision=$Commitments.revision;imageId=$Commitments.imageId;
         probeSha256=$Commitments.probeSha256;configurationSha256=$Commitments.configurationSha256;mode=$Mode;codePlan=$code.plan;codePlanSha256=$code.sha256}
     foreach($name in @('selection','manifest','checkpoint','ci','local')){
@@ -65,7 +108,7 @@ function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[st
     $peer=@{holder=$null;owner=$self;ownerBirth=$selfBirth;childBirth=$null;originalClock=$originalClock;cancel=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(108));
         input=$null;output=$null;nonce=$Commitments.nonce;headerSha256=$header.sha256;planSha256=$null;payloadSha256=$null;
         mode=$Mode;codePlanSha256=$code.sha256;codeFiles=$code.files;statusChecks=0;result=$false;closed=$false;errorStream=[Fleetory.Tests.PilotCaptureStream]::new(4096);errorDrain=$null}
-    $sealed=@{owner=$peer.owner;holder=$null;cancel=$peer.cancel;errorStream=$peer.errorStream}
+    $sealed=@{comparison=$comparison;owner=$peer.owner;holder=$null;cancel=$peer.cancel;errorStream=$peer.errorStream}
     $script:RetainedServicePeers.Add($peer,$sealed)
     try{
         $start=New-HistoricalChildStart $Python

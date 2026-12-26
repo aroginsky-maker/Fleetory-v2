@@ -19,7 +19,12 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     }
     $plan=@{nonce=[Guid]::NewGuid().ToString('D')}
     $comparisonPython=$Python;$comparisonPythonHash=Get-ImmuDataHash ([IO.File]::ReadAllBytes($Python))
-    $codeSnapshot=@{comparisonSourcePins=(Get-HistoricalComparisonPins $Repository)}
+    $admitted=$null -ne $AuditStage -and $AuditStage.ContainsKey('AdmissionPeer')
+    Assert-ImmuData ($admitted -eq ($null -ne $AuditStage -and $AuditStage.ContainsKey('ExpectedConfigurationSha256'))) 'retained-service-admission-pair'
+    $comparisonPins=if($admitted){
+        Get-RetainedServiceComparisonPins $AuditStage.AdmissionPeer $Repository $Python $Payload.capture.nonce
+    }else{Get-HistoricalComparisonPins $Repository}
+    $codeSnapshot=@{comparisonSourcePins=$comparisonPins}
     $copy=@{};$captureJson=$Payload.capture|ConvertTo-Json -Depth 12 -Compress
     $capturePin=Get-ImmuDataHash ([Text.Encoding]::UTF8.GetBytes($captureJson))
     Assert-ImmuData ($Payload.schema -ceq 'fleetory.retained-service-private-payload.v1' -and $Payload.executionAuthorized -eq $false -and
