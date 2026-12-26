@@ -18,7 +18,8 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         Assert-ImmuData ($configurationPin -ceq $AuditStage.ExpectedConfigurationSha256) 'retained-service-configuration-commitment'
     }
     $plan=@{nonce=[Guid]::NewGuid().ToString('D')}
-    $comparisonPython=$Python;$comparisonPythonHash=Get-ImmuDataHash ([IO.File]::ReadAllBytes($Python))
+    $comparisonPython=$Python
+    $comparisonPythonHash=(Get-HistoricalInputFileHash $comparisonPython 67108864).sha256
     $admitted=$null -ne $AuditStage -and $AuditStage.ContainsKey('AdmissionPeer')
     Assert-ImmuData ($admitted -eq ($null -ne $AuditStage -and $AuditStage.ContainsKey('ExpectedConfigurationSha256'))) 'retained-service-admission-pair'
     $comparisonPins=if($admitted){
@@ -203,7 +204,13 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         function Invoke-RetainedDataTool([string]$Mode,[string[]]$Operation=@(),[byte[]]$Packet=$null){
             $vector=Get-RetainedDirectArguments $pilot $directPins $Mode $Operation
             Confirm-RetainedDataTool
-            return Invoke-NativeBytes $comparisonPython $vector $Packet 10 -ObserveBeforeInput -ObserveProcess {Confirm-RetainedDataTool}
+            $lease=[Fleetory.Pilot.NativeExecutableLease]::new($comparisonPython,$comparisonPythonHash)
+            $failure=$null
+            try{
+                $result=Invoke-NativeBytes $comparisonPython $vector $Packet 10 -ObserveBeforeInput -ObserveProcess {Confirm-RetainedDataTool} -DirectPython -ExecutableLease $lease
+            }catch{$failure=$_.Exception;throw}
+            finally{Close-PilotNativeResources @($lease) $failure}
+            return $result
         }
         function Invoke-RetainedHistoricalBuild($Body){
             $bytes=[Text.Encoding]::UTF8.GetBytes(($Body|ConvertTo-Json -Depth 10 -Compress))

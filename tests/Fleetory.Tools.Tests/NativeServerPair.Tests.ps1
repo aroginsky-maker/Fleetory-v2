@@ -19,6 +19,7 @@ foreach($helper in @('PilotNativeProcess.ps1','../../eng/pilot/ProviderRecoveryT
 $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . (Join-Path $repo 'eng/pilot/NativePairFailure.ps1')
 if(-not $Python){$Python=(Get-Command $(if($IsLinux){'python3'}else{'python'})).Source}
+if($Profile -clike 'v2-retained*'){$Python=Resolve-FixturePython $Python}
 $fixture=[Guid]::NewGuid().ToString('D');$root=Join-Path $repo ('artifacts/native-pair-'+$fixture)
 $state=@{Fixture=$fixture;Root=$root;Image=('fleetory-native-pair-'+$fixture.Replace('-','')+':fixture');ImageId=$null;PgImageId=$null;ProbeHash=$null;
     Sides=[Collections.Generic.List[object]]::new();Audits=[Collections.Generic.List[object]]::new();Canaries=[Collections.Generic.List[string]]::new();Tls=$null;GatewayTls=@{};SigningPem=$null}

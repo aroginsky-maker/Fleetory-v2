@@ -106,6 +106,8 @@ def invoke():
         raise ValueError('Isolation required')
     external.SourceFileLoader.get_code = code
     external.SourcelessFileLoader.get_code = refuse
+    if sys.stdin.buffer.read(1) != bytes([1]):
+        raise ValueError('Direct admission missing')
     import hashlib
     file, manifest, mode = sys.argv[1:4]
     if not 0 < len(manifest) <= 2048:

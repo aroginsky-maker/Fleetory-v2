@@ -4,7 +4,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $pilot=Join-Path $repository 'eng/pilot'
-. (Join-Path $pilot 'PilotNativeProcess.ps1')
+. (Join-Path $pilot 'PilotNativeExecutableLease.ps1')
+. (Join-Path $PSScriptRoot 'PilotNativeProcess.ps1')
 . (Join-Path $pilot 'ProviderRecoveryPolicy.ps1')
 . (Join-Path $pilot 'HistoricalAuditInputPins.ps1')
 . (Join-Path $pilot 'ImmuDataRoundtripPolicy.ps1')
@@ -77,13 +78,35 @@ foreach($name in 'Confirm-RetainedDataTool','Invoke-RetainedDataTool','Read-Reta
     if($fn.Count -ne 1){throw 'Expected one inventory helper.'}
     . ([scriptblock]::Create($fn[0].Extent.Text))
 }
-function Test-Transfer([string]$Db,[byte[]]$Source){
-    function Invoke-NativeBytes($Executable,$Arguments,$InputBytes,$TimeoutSeconds,[switch]$ObserveBeforeInput,$ObserveProcess){
+function Assert-DisposedTransfer($Transfer){
+    if($Transfer.Lease -isnot [Fleetory.Pilot.NativeExecutableLease]){throw 'Missing inventory lease.'}
+    try{$Transfer.Lease.RequireOpen()}
+    catch [InvalidOperationException]{
+        if($_.Exception.GetBaseException().Message -cne 'Native executable lease refused.'){throw}
+        return
+    }
+    throw 'Inventory lease still open.'
+}
+function Test-Transfer([string]$Db,[byte[]]$Source,[switch]$RejectObserver,[switch]$WrongPin){
+    $transfer=@{Lease=$null}
+    if($WrongPin){$comparisonPythonHash='0'*64}
+    function Invoke-NativeBytes($Executable,$Arguments,$InputBytes,$TimeoutSeconds,[switch]$ObserveBeforeInput,$ObserveProcess,
+        [switch]$DirectPython,$ExecutableLease,[switch]$DockerClientEnvironment,[switch]$ClassicDockerEnvironment){
+        if($WrongPin -or $null -ne $transfer.Lease -or -not $DirectPython -or $DockerClientEnvironment -or
+           $ClassicDockerEnvironment -or $ExecutableLease -isnot [Fleetory.Pilot.NativeExecutableLease]){
+            throw 'Unexpected inventory launch profile.'
+        }
+        $transfer.Lease=$ExecutableLease
+        $ExecutableLease.ValidateRequest($comparisonPython)
+        if($ExecutableLease.Describe().Item2 -cne $comparisonPythonHash){throw 'Unexpected inventory pin.'}
         if($Executable -cne $comparisonPython -or $TimeoutSeconds -ne 10 -or $null -ne $InputBytes -or
            -not $ObserveBeforeInput -or $ObserveProcess -isnot [scriptblock] -or $Arguments.Count -ne 11 -or
            ($Arguments[0..3] -join ' ') -cne '-I -S -B -c' -or
            ($Arguments[7..10] -join ' ') -cne ('inventory sql --database '+$Db)){throw 'Unexpected inventory launch.'}
-        & $ObserveProcess
+        if($RejectObserver){$peer.expiredLiveCleanup=$true}
+        try{& $ObserveProcess}
+        finally{if($RejectObserver){$peer.expiredLiveCleanup=$false}}
+        if($RejectObserver){throw 'Observer accepted expired work.'}
         return @{ExitCode=0;Stderr='';Stdout='changed text';StdoutBytes=$Source}
     }
     function Pg-Sql([string]$Database,[string]$Purpose,[byte[]]$InventoryPacket){
@@ -94,13 +117,24 @@ function Test-Transfer([string]$Db,[byte[]]$Source){
     }
     try{$null=Read-RetainedInventory $Db}
     catch [OperationCanceledException]{
-        if($_.Exception.Message -cne 'Generated transfer boundary'){throw}
+        if($RejectObserver -or $WrongPin -or $_.Exception.Message -cne 'Generated transfer boundary'){throw}
+        Assert-DisposedTransfer $transfer
         return
+    }
+    catch{
+        $reason=$_.Exception.GetBaseException().Message
+        if($WrongPin -and $null -eq $transfer.Lease -and $reason -ceq 'Native executable lease refused.'){return}
+        if($RejectObserver -and $reason -ceq 'Audit data fixture refused: direct-work-window'){
+            Assert-DisposedTransfer $transfer
+            return
+        }
+        throw
     }
     throw 'Inventory transfer skipped'
 }
 # The generated standalone profile needs no service peer or Docker access.
-$comparisonPython=$Python
+$comparisonPython=Resolve-FixturePython $Python
+$comparisonPythonHash=(Get-FileHash -LiteralPath $comparisonPython -Algorithm SHA256).Hash.ToLowerInvariant()
 $directPins=Get-StandaloneDirectPins $repository (Get-HistoricalComparisonPins $repository)
 $admitted=$false
 $externalController=$null
@@ -109,6 +143,8 @@ $self=[Diagnostics.Process]::GetCurrentProcess()
 $cancel=[Threading.CancellationTokenSource]::new()
 $peer=@{holder=$self;cancel=$cancel;workAdmitted=$true;workRequests=1;expiredLiveCleanup=$false;workStatusRequests=17}
 try{
+    Test-Transfer 'fleetory' $null -WrongPin
+    Test-Transfer 'fleetory' $null -RejectObserver
     foreach($db in 'fleetory','fleetory_signer'){
         $result=Invoke-RetainedDataTool 'inventory' @('sql','--database',$db)
         if($result.ExitCode -ne 0 -or $result.StderrBytes.Length){throw 'Inventory generator failed'}
@@ -141,6 +177,8 @@ try{
     $cancel.Dispose()
     $self.Dispose()
 }
+& (Join-Path $PSScriptRoot 'RetainedDirectPython.Tests.ps1') -Python $comparisonPython
+Write-Output 'RETAINED DIRECT LEASE PASS: 2 disposed transfers, wrong pin and observer refusal.'
 Write-Output 'RETAINED INVENTORY BRIDGE PASS: 2 pinned launches, byte identity, no status frames, expired work refused.'
 $failed=$false
 try{Assert-RetainedSqlPacket @('exec',$binding.postgres,'pg_isready','-q','-U','postgres') $null roles $full}

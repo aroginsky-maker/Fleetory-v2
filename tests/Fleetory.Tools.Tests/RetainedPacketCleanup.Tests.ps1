@@ -28,6 +28,10 @@
         function Assert-ImmuData([bool]$Condition, [string]$Category) {
             if (-not $Condition) { throw "Audit data fixture refused: $Category" }
         }
+        function Get-HistoricalInputFileHash($Path,$Limit){
+            if($Path -cne $empty -or $Limit -ne 67108864){throw 'Unexpected comparison runtime.'}
+            return @{sha256=Get-ImmuDataHash ([byte[]]::new(0))}
+        }
         function Get-HistoricalComparisonPins { 'fixture' }
         function Get-StandaloneDirectPins($Root, $Comparison) {
             if ($Root -cne $fixture.FullName -or $Comparison -cne 'fixture') { throw 'Unexpected standalone context.' }

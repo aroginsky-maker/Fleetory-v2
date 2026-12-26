@@ -102,7 +102,7 @@ try{
         Check ($vector.Count -eq 8+$case.ops.Count -and ($vector[0..3] -join ' ') -ceq '-I -S -B -c')
         Check ($vector[5] -ceq (Join-Path $repo $direct[0]) -and $vector[7] -ceq $case.mode)
         $digest=Get-ImmuDataHash ([Text.Encoding]::UTF8.GetBytes($vector[4].Replace("`r`n","`n")))
-        Check ($digest -ceq 'a8b7e300433001da30133ba3c003975782c25afe4ab8b264a06a241be8293cb9')
+        Check ($digest -ceq '502b5e3cd5ebf53b64744eb5c5d919619c764736a730fc615fdf825af7bd927d')
         $parts=$vector[6].Split(',')
         Check ($parts.Length -eq $case.indexes.Count)
         for($j=0;$j -lt $case.indexes.Count;$j++){

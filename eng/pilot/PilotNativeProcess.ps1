@@ -37,13 +37,18 @@ function Stop-PilotNativeExchange($Child, [object[]]$Transfers) {
     if (-not $terminated) { throw 'Native child or transfer termination unconfirmed.' }
 }
 
-function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]] $InputBytes = $null, [int] $TimeoutSeconds = 90, [scriptblock] $ObserveProcess = $null, [switch] $ClassicDockerEnvironment, [switch] $DockerClientEnvironment, [object] $ExecutableLease = $null, [int] $OutputLimit = 67108864, [switch] $ObserveBeforeInput) {
+function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]] $InputBytes = $null, [int] $TimeoutSeconds = 90, [scriptblock] $ObserveProcess = $null, [switch] $ClassicDockerEnvironment, [switch] $DockerClientEnvironment, [object] $ExecutableLease = $null, [int] $OutputLimit = 67108864, [switch] $ObserveBeforeInput, [switch] $DirectPython) {
     if ($ObserveBeforeInput -and $null -eq $ObserveProcess) { throw 'Pre-input check requires an observer.' }
     if($OutputLimit -lt 1 -or $OutputLimit -gt 67108864){throw 'Native output limit outside original bound.'}
     if ($ClassicDockerEnvironment -and $DockerClientEnvironment) { throw 'Native Docker environment modes are mutually exclusive.' }
+    if ($DirectPython -and ($ClassicDockerEnvironment -or $DockerClientEnvironment -or $null -eq $ExecutableLease -or
+        -not $ObserveBeforeInput -or $TimeoutSeconds -gt 10 -or $null -eq $Arguments -or $Arguments.Length -lt 8 -or
+        $Arguments[0] -cne '-I' -or $Arguments[1] -cne '-S' -or $Arguments[2] -cne '-B' -or $Arguments[3] -cne '-c')) {
+        throw 'Direct Python profile refused.'
+    }
     $start = [Diagnostics.ProcessStartInfo]::new()
     if ($null -ne $ExecutableLease) {
-        if ((-not $DockerClientEnvironment -and -not $ClassicDockerEnvironment) -or $ExecutableLease -isnot [Fleetory.Pilot.NativeExecutableLease]) { throw 'Native executable lease profile refused.' }
+        if ((-not $DockerClientEnvironment -and -not $ClassicDockerEnvironment -and -not $DirectPython) -or $ExecutableLease -isnot [Fleetory.Pilot.NativeExecutableLease]) { throw 'Native executable lease profile refused.' }
         $ExecutableLease.ValidateRequest($Executable)
         $start.FileName = $ExecutableLease.GetLaunchPath()
     } else { $start.FileName = $Executable }
@@ -54,7 +59,7 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
     $start.RedirectStandardInput = $true
     if ($TimeoutSeconds -lt 1 -or $TimeoutSeconds -gt 120) { throw 'Native process timeout is outside bounds.' }
     if ($null -ne $InputBytes -and $InputBytes.Length -gt 67108864) { throw 'Native process input is outside bounds.' }
-    if ($ClassicDockerEnvironment -or $DockerClientEnvironment) {
+    if ($ClassicDockerEnvironment -or $DockerClientEnvironment -or $DirectPython) {
         $start.Environment.Clear()
         if ($IsWindows) { $start.Environment['SystemRoot'] = [Environment]::GetEnvironmentVariable('SystemRoot') }
         if ($ClassicDockerEnvironment) { $start.Environment['DOCKER_BUILDKIT'] = '0' }
@@ -92,6 +97,15 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
         if ($ObserveBeforeInput) {
             $null = & $ObserveProcess $process $observationCancel.Token
             $observationCancel.Token.ThrowIfCancellationRequested()
+            if ($DirectPython) {
+                [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($process)
+                $observationCancel.Token.ThrowIfCancellationRequested()
+                # Release the waiting interpreter only after the live process check.
+                # FileStream can otherwise send a buffered WriteByte after WriteAsync.
+                $stdinStream.WriteByte(1)
+                $stdinStream.Flush()
+                $observationCancel.Token.ThrowIfCancellationRequested()
+            }
         }
         if ($null -ne $InputBytes -and $InputBytes.Length -gt 0) {
             $writeTask = $stdinStream.WriteAsync($InputBytes,0,$InputBytes.Length)

@@ -106,8 +106,12 @@ namespace Fleetory.Pilot {
             Check();
             Require(Path.IsPathFullyQualified(requested) && String.Equals(Path.GetFullPath(requested),path,Comparison));
         }
+        private static bool Associated(Process process) {
+            try { _=process.Id;return true; }
+            catch(InvalidOperationException) { return false; }
+        }
         public void Start(Process process) {
-            Require(process!=null && !process.StartInfo.UseShellExecute && String.Equals(process.StartInfo.FileName,GetLaunchPath(),Comparison));
+            Require(process!=null && !Associated(process) && !process.StartInfo.UseShellExecute && String.Equals(process.StartInfo.FileName,GetLaunchPath(),Comparison));
             bool launched=false;string stage="start";
             try {
                 Require(process.Start());launched=true;
@@ -123,8 +127,46 @@ namespace Fleetory.Pilot {
                 Started.Add(process,this);
             } catch(Exception failure) {
                 failure.Data["NativeExecutableLeaseStage"]=stage;
-                if(launched) {try {if(!process.HasExited) process.Kill(true);} catch {} try {process.WaitForExit(2000);} catch {}}
+                // Start can fail while initializing redirected streams after associating the child.
+                if(launched || Associated(process)) CleanupFailedStart(process,failure);
                 throw;
+            }
+        }
+
+        private static void CleanupFailedStart(Process process,Exception failure) {
+            var failures=new List<Exception> { failure };
+            Exception killFailure=null;
+            try {
+                if(!process.HasExited) process.Kill(true);
+            } catch(Exception error) {
+                // A concurrent exit can race the kill. Confirm it on the original Process.
+                killFailure=error;
+            }
+            try {
+                if(!process.WaitForExit(2000))
+                    throw new TimeoutException("Native executable lease child exit unconfirmed.");
+            } catch(Exception error) {
+                if(killFailure!=null) failures.Add(killFailure);
+                failures.Add(error);
+            }
+
+            var start=process.StartInfo;
+            if(start.RedirectStandardInput) {
+                try { process.StandardInput.Dispose(); }
+                catch(Exception error) { failures.Add(error); }
+            }
+            if(start.RedirectStandardOutput) {
+                try { process.StandardOutput.Dispose(); }
+                catch(Exception error) { failures.Add(error); }
+            }
+            if(start.RedirectStandardError) {
+                try { process.StandardError.Dispose(); }
+                catch(Exception error) { failures.Add(error); }
+            }
+            if(failures.Count>1) {
+                var aggregate=new AggregateException("Native executable lease start and cleanup failed.",failures);
+                aggregate.Data["NativeExecutableLeaseStage"]=failure.Data["NativeExecutableLeaseStage"];
+                throw aggregate;
             }
         }
         public static void AssertStarted(Process process) {
@@ -135,9 +177,12 @@ namespace Fleetory.Pilot {
         }
         public void Dispose() {
             if(closed) return;
-            closed=true;file?.Dispose();
-            foreach(var handle in directories) handle.Dispose();
-            directories.Clear();
+            closed=true;
+            try { file?.Dispose(); }
+            finally {
+                foreach(var handle in directories) handle.Dispose();
+                directories.Clear();
+            }
         }
     }
 }

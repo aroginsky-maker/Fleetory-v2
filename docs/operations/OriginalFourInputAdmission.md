@@ -99,6 +99,22 @@ the target, then compiles from those same buffers. Inputs travel on stdin.
 The argument list carries only the program, path, source manifest and fixed
 operation selectors.
 
+The target measures the comparison interpreter once with a 64 MiB limit.
+Each direct child must match that digest through the native executable lease.
+The generated fixture resolves the selected interpreter symlink before measurement.
+The lease requires the resulting absolute path and checks the live image.
+This establishes continuity from a local measurement. Release provenance,
+the standard library and native dependencies still need separate evidence.
+
+The child waits for a single byte of value 1 before entering the bootstrap.
+The parent checks the observer, cancellation and the live lease before sending
+that byte. It flushes the byte before writing the original binary packet
+asynchronously, including for a request with no payload. The direct profile
+clears the environment except for Windows SystemRoot and excludes both Docker
+profiles. If start fails after association, cleanup confirms exit on the
+original process and closes each redirected stream. Unconfirmed cleanup is
+reported alongside the original failure and stage.
+
 The owner checks its existing work window and the original peer before launch,
 after starting the child and before writing stdin, at process observations and
 before accepting the reply. Each call retains a ten-second timeout. These
@@ -110,6 +126,10 @@ Run `RetainedSqlPackets.Tests.ps1 -Python <absolute-interpreter-path>` to
 check both inventory SQL streams against the fixed packet policy. The fixture
 loads the actual data-tool helpers, checks byte identity at the SQL boundary
 and refuses expired work without contacting PostgreSQL.
+It also runs `RetainedDirectPython.Tests.ps1` for binary ordering through
+1 MiB, profile mismatches, observer cancellation and premature exit.
+Two generated children exercise the partial-start cleanup routine directly,
+including a conflicting stream reader that must surface both failures.
 
 Run `historical_audit_observation_tests.py -k test_owner_refuses_each_changed_pin_before_ready`
 to exercise the owner with a generated nonce and no allocation. The control
@@ -122,7 +142,8 @@ Run `HistoricalAuditInputPins.Tests.ps1` once to include packet and peer cleanup
 `retained_source_bootstrap_tests.py` exercises replacement before entry and after
 verification. It resolves the temporary directory before building the expected
 paths, including when Windows uses a short directory name. A separate check
-passes a noncanonical path to the same bootstrap file and requires refusal. `retained_python_isolation_tests.py` checks the routing and ambient
+passes a noncanonical path to the same bootstrap file and requires refusal.
+`retained_python_isolation_tests.py` checks the routing and ambient
 environment. The rehearsals use generated inputs. Initial source provenance,
 the Python installation, native dependencies, code executed before admission,
 and full recovery still require separate evidence.

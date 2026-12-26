@@ -72,7 +72,8 @@ class PythonIsolationTests(unittest.TestCase):
         self.assertIn(prefix + ",(Join-Path $PSScriptRoot '" + wrapper + "'),'catalog')", peer)
         self.assertEqual(2, peer.count(prefix + ")+$entry+@("))
         self.assertIn("$vector=Get-RetainedDirectArguments $pilot $directPins $Mode $Operation", target)
-        self.assertIn("Invoke-NativeBytes $comparisonPython $vector $Packet 10 -ObserveBeforeInput", target)
+        self.assertIn("Invoke-NativeBytes $comparisonPython $vector $Packet 10 -ObserveBeforeInput "
+                      "-ObserveProcess {Confirm-RetainedDataTool} -DirectPython -ExecutableLease $lease", target)
         self.assertIn("Invoke-RetainedDataTool 'historical-observation' @('build') $bytes", target)
         for operation in ('sql', 'readback'):
             self.assertIn(f"Invoke-RetainedDataTool 'inventory' @('{operation}','--database',$database)", target)

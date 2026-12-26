@@ -155,13 +155,13 @@ print(json.dumps([__file__, sys.argv, VALUE]))
             return hashlib.sha256((self.pilot / name).read_bytes()).hexdigest()
         return ','.join(f'{name}={pin(name)}' for name in self.sources[mode])
 
-    def launch(self, mode, args, manifest):
+    def launch(self, mode, args, manifest, body=b'\x01'):
         return subprocess.run([sys.executable, '-I', '-S', '-B', '-c', self.launcher,
                                str(self.wrapper), manifest, mode, *args],
-                              cwd=self.root, capture_output=True, timeout=15)
+                              cwd=self.root, input=body, capture_output=True, timeout=15)
 
-    def refused(self, mode, args, manifest):
-        result = self.launch(mode, args, manifest)
+    def refused(self, mode, args, manifest, body=b'\x01'):
+        result = self.launch(mode, args, manifest, body=body)
         self.assertEqual(1, result.returncode)
         self.assertEqual(b'', result.stdout)
         self.assertEqual(b'Direct source entry refused.', result.stderr.strip())
@@ -174,6 +174,27 @@ print(json.dumps([__file__, sys.argv, VALUE]))
         self.assertEqual(b'entered', marker)
         target = str(self.pilot / TARGETS[mode])
         self.assertEqual([target, [target, *args], 'original'], json.loads(output))
+
+    def test_direct_refuses_missing_or_replaced_marker_before_bootstrap(self):
+        with self.wrapper.open('ab') as stream:
+            stream.write(b"\nprint('bootstrap entered', flush=True)\n")
+        manifest = self.manifest('observation')
+        for body in (b'', b'\x00\x01{}', b'\xff{}'):
+            with self.subTest(body=body):
+                self.refused('observation', (), manifest, body=body)
+        result = self.launch('observation', (), manifest)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'bootstrap entered', result.stdout.splitlines()[0])
+
+    def test_direct_consumes_only_marker_before_binary_payload(self):
+        (self.pilot / TARGETS['observation']).write_text(
+            'import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read())\n')
+        manifest = self.manifest('observation')
+        for packet in (b'', b'\x01\x00\r\n\xff' * 2048):
+            with self.subTest(size=len(packet)):
+                result = self.launch('observation', (), manifest, body=b'\x01' + packet)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(packet, result.stdout)
 
     def test_direct_modes(self):
         for mode, args in [('inventory', self.inventory_args), ('observation', ()),
