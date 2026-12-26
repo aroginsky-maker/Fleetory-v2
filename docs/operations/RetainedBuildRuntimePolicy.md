@@ -354,6 +354,15 @@ Each package ID has one version. The SDK 10.0.405 profile requires
 `microsoft.bcl.cryptography/10.0.16`. The package hash covers the actual
 archive bytes. An assets record or SHA-512 sidecar alone cannot establish it.
 
+Before measuring a selection or opening any input directory, the worker
+checks each final source and package path with the USTAR header encoder.
+A name longer than 100 ASCII bytes must split at a slash into a prefix of
+at most 155 bytes and a remaining name of at most 100 bytes. This includes
+the directory added by the build context. Package files have a flat layout
+under `packages/`. The existing 240-byte relative source path limit also
+applies. The worker refuses unrepresentable names without truncation or
+additional headers.
+
 The complete selection is checked before any input opens. The public profile
 allows at most 768 source entries and 8 MiB, 64 packages, 32 CRLs and a
 64 MiB context. The retained-source limit remains 448 files. The three roots

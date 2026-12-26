@@ -74,6 +74,7 @@ def _package_pins(packages):
 
 def _plans(sources, packages, crls):
     sp, pp = _source_pins(sources), _package_pins(packages)
+    policy.check_ustar_names(sp, pp)
     require(type(crls) is dict and 0 < len(crls) <= 32)
     now = dt.datetime.now(dt.timezone.utc)
     cp = {}

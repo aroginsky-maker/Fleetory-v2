@@ -16,6 +16,8 @@ PROJECT = 'eng/ServerBackendProbe/ServerBackendProbe.csproj'
 ROOTS = ('.config/dotnet-tools.json', '.editorconfig', 'Directory.Build.props', 'Directory.Packages.props', 'Directory.Solution.targets', 'Fleetory.sln', 'NuGet.Config', 'global.json')
 MAX_CONTEXT = 67108864
 MAX_MEMBERS = 1024
+SOURCE_PREFIX = 'source/'
+PACKAGE_PREFIX = 'packages/'
 DOCKERFILE = b'FROM ' + SDK.encode('ascii') + b'\nCOPY source/ /payload/source/\nCOPY packages/ /payload/packages/\nCOPY control/ /payload/control/\nUSER 65534:65534\nWORKDIR /work\nENTRYPOINT ["/usr/bin/timeout","--signal=TERM","--kill-after=5s","300s","/bin/sh","/payload/control/build.sh"]\n'
 
 def digest(value):
@@ -54,6 +56,13 @@ def require(value):
         raise ValueError('Closed SDK context refused')
 
 
+def check_ustar_names(sources, packages):
+    """Check the final ASCII paths with the same encoder used to write the context."""
+    for prefix, names in ((SOURCE_PREFIX, sources), (PACKAGE_PREFIX, packages)):
+        for name in names:
+            tarfile.TarInfo(prefix + name).tobuf(format=tarfile.USTAR_FORMAT, encoding='ascii', errors='strict')
+
+
 def pinned(data, pin, maximum):
     require(type(data) is bytes and 0 < len(data) <= maximum)
     require(type(pin) is dict and pin.keys() == {'bytes', 'sha256'})
@@ -72,11 +81,11 @@ def prepare(sources, source_pins, packages, package_pins, crls, crl_pins, now):
     for name, data in sources.items():
         _source_name(name)
         pinned(data, source_pins[name], 1048576)
-        members['source/' + name] = data
+        members[SOURCE_PREFIX + name] = data
     for name, data in packages.items():
         require(type(name) is str and re.fullmatch(r'[a-z0-9][a-z0-9_.+-]{0,180}\.nupkg', name) is not None)
         pinned(data, package_pins[name], MAX_CONTEXT)
-        members['packages/' + name] = data
+        members[PACKAGE_PREFIX + name] = data
     for name, data in crls.items():
         require(type(name) is str and re.fullmatch(r'[a-f0-9]{8}\.[a-f0-9]{8}\.crl', name) is not None)
         pin = crl_pins[name]

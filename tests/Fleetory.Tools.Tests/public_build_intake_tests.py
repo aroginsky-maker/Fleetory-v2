@@ -1,5 +1,7 @@
 from pathlib import Path
 import copy
+import io
+import tarfile
 import json
 import hashlib
 from dataclasses import replace
@@ -73,6 +75,84 @@ class IntakeTests(unittest.TestCase):
             with self.assertRaises((ValueError,intake.files.archive.ArchiveError)):
                 intake.capture(**{**inputs,**changes})
             opened.assert_not_called()
+
+    def ustar_cases(self, accepted):
+        limit = 100 if accepted else 101
+        for group in ('source', 'packages'):
+            sources, packages = self.sp.copy(), self.pp.copy()
+            if group == 'source':
+                name = 'a'*(limit-3) + '.cs'
+                path = 'src/' + name
+                sources[path] = pin(b'x')
+                self.assertEqual(path, intake.code._name(path))
+            else:
+                package = 'p'*(limit-8)
+                name = package + '.1.nupkg'
+                path = package + '/1/' + name
+                packages[name] = dict(pin(b'x'), path=path)
+                self.assertEqual([package, '1', name], list(intake.files.relative_parts(path)))
+            self.assertEqual(limit, len(name.encode('ascii')))
+            member = 'source/' + path if group == 'source' else 'packages/' + name
+            yield member, sources, packages
+
+        # The source policy caps the relative path at 240 bytes.
+        prefix = 'src/' + 'a'*71 + '/' + 'b'*(72 if accepted else 73)
+        name = 'c'*(88 if accepted else 80) + '.cs'
+        path = prefix + '/' + name
+        member = ('source/' + path).encode('ascii')
+        self.assertEqual(155 if accepted else 156, member.rindex(b'/'))
+        self.assertEqual(91 if accepted else 83, len(name.encode('ascii')))
+        self.assertEqual(240 if accepted else 233, len(path.encode('ascii')))
+        if not accepted:
+            self.assertEqual(240, len(member))
+            self.assertTrue(all(len(member)-i-1 > 100 for i, byte in enumerate(member)
+                                if byte == ord('/') and i <= 155))
+        self.assertEqual(path, intake.code._name(path))
+        yield 'source/' + path, {**self.sp, path: pin(b'x')}, self.pp.copy()
+        if accepted:
+            # The last slash is too late. An earlier slash still gives a legal split.
+            nested = prefix + '/d/' + 'c'*86 + '.cs'
+            member = 'source/' + nested
+            self.assertEqual((240, 157, 91), (len(nested), member.rindex('/'), len(member[156:])))
+            yield member, {**self.sp, nested: pin(b'x')}, self.pp.copy()
+
+    def test_unrepresentable_ustar_paths_refused_before_selection_or_open(self):
+        for label, sources, packages in self.ustar_cases(False):
+            with self.subTest(case=label):
+                checkout = tested_checkout(sources)
+                # Reproduce the original pin checks and digest without the new preflight.
+                sp, pp = intake._source_pins(sources), intake._package_pins(packages)
+                digest = intake._selection(checkout, sp, pp, self.cp)['selectionSha256']
+                with patch.object(policy, 'check_ustar_names', wraps=policy.check_ustar_names) as encode, \
+                     patch.object(intake, '_selection', wraps=intake._selection) as select, \
+                     patch.object(intake.control, 'DirectoryLease', side_effect=AssertionError) as opened:
+                    with self.assertRaises(ValueError):
+                        intake.describe_selection(checkout, sources, packages, self.cp)
+                    with self.assertRaises(ValueError):
+                        intake.capture(self.roots, sources, packages, self.cp, checkout=checkout,
+                                       expected_selection_sha256=digest)
+                    self.assertEqual(2, encode.call_count)
+                    select.assert_not_called()
+                    opened.assert_not_called()
+
+    def test_exact_ustar_field_limits_reach_open_and_round_trip(self):
+        for member, sources, packages in self.ustar_cases(True):
+            with self.subTest(case=member):
+                checkout = tested_checkout(sources)
+                digest = intake.describe_selection(checkout, sources, packages, self.cp)['selectionSha256']
+                with patch.object(intake.control, 'DirectoryLease', side_effect=StopIteration) as opened:
+                    with self.assertRaises(StopIteration):
+                        intake.capture(self.roots, sources, packages, self.cp, checkout=checkout,
+                                       expected_selection_sha256=digest)
+                    opened.assert_called_once()
+
+                files = {path: self.sources.get(path, b'x') for path in sources}
+                data = {n: b'x' for n in packages}
+                data.update({'p.1.nupkg': self.package, CRYPTO_NAME: self.crypto})
+                raw = policy.prepare(files, sources, data, {n: pin(v) for n, v in data.items()},
+                                     {n: self.crl for n in self.cp}, self.cp, dt.datetime.now(dt.timezone.utc))
+                with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as bundle:
+                    self.assertEqual(b'x', bundle.extractfile(member).read())
 
     def test_checkout_and_offline_snapshots_keep_distinct_global_bytes(self):
         report=self.capture().report()
