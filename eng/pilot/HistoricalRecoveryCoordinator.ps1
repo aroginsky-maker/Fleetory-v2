@@ -23,32 +23,86 @@ function Read-IndependentFrame([IO.Stream]$Stream,[Threading.CancellationToken]$
     $null=$Stream.ReadExactlyAsync([Memory[byte]]::new($bytes),$Token).AsTask().WaitAsync($Token).GetAwaiter().GetResult()
     return [Text.UTF8Encoding]::new($false,$true).GetString($bytes)
 }
+# An unconfirmed close must survive re-import and block another owner.
+if($null -eq (Get-Variable -Name RecoveryOwnerHandles -Scope Script -ErrorAction SilentlyContinue)){
+    $script:RecoveryOwnerHandles=[Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
+    $script:ClosingRecoveryOwners=[Collections.Generic.HashSet[object]]::new([Collections.Generic.ReferenceEqualityComparer]::Instance)
+}
+function Get-HistoricalRecoveryHandles($Peer,[switch]$Closing){
+    $owned=$null
+    Assert-ImmuData ($null -ne $Peer -and $script:RecoveryOwnerHandles.TryGetValue($Peer,[ref]$owned)) 'coordinator-unregistered'
+    if(-not $Closing){
+        Assert-ImmuData (-not $script:ClosingRecoveryOwners.Contains($Peer)) 'coordinator-closing'
+        foreach($key in 'holder','input','output','errorInput','ownerLease','cancel'){
+            Assert-ImmuData ([object]::ReferenceEquals($Peer[$key],$owned[$key])) 'coordinator-handle-changed'
+        }
+    }
+    return $owned
+}
+function Assert-HistoricalOwnerCommand($Start,[string]$Flow){
+    $expected=@('-I','-S','-B',(Join-Path $PSScriptRoot 'historical/retained_source_bootstrap.py'),
+        'historical-observation','--recovery-owner',$Flow,$plan.nonce,$comparisonPythonHash,$codeSnapshot.comparisonSourcePins)
+    Assert-ImmuData ($Start -is [Diagnostics.ProcessStartInfo] -and -not $Start.UseShellExecute -and
+        $Start.RedirectStandardInput -and $Start.RedirectStandardOutput -and $Start.RedirectStandardError -and
+        [string]::IsNullOrEmpty($Start.Arguments) -and $Start.ArgumentList.Count -eq $expected.Count -and
+        [StringComparer]::Ordinal.Equals($Start.FileName,$comparisonPython) -and
+        [StringComparer]::Ordinal.Equals($Start.WorkingDirectory,$PSScriptRoot)) 'coordinator-owner-command'
+    for($i=0;$i -lt $expected.Count;$i++){
+        Assert-ImmuData ([StringComparer]::Ordinal.Equals($Start.ArgumentList[$i],$expected[$i])) 'coordinator-owner-command'
+    }
+}
 # The surviving historical owner keeps every Docker operation in its own process.
 function Open-HistoricalRecoveryCoordinator([string]$Flow){
+    if($script:ClosingRecoveryOwners.Count){
+        Close-HistoricalRecoveryCoordinator (@($script:ClosingRecoveryOwners)[0])
+        Assert-ImmuData ($script:ClosingRecoveryOwners.Count -eq 0) 'coordinator-pending-close'
+    }
+    . (Join-Path $PSScriptRoot 'PilotNativeExecutableLease.ps1')
     $cancel=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(108))
-    $peer=@{flow=$Flow;holder=$null;cancel=$cancel;input=$null;output=$null;projection=$null;
+    $peer=@{flow=$Flow;holder=$null;cancel=$cancel;input=$null;output=$null;projection=$null;ownerLease=$null;errorInput=$null;
         lease=$null;allocationRequests=0;workRequests=0;workAdmitted=$false;expiredLiveCleanup=$false;allocationReplayRefused=$false;
         workStatusRequests=0;workStatusChecks=0}
+    $owned=@{holder=$null;cancel=$cancel;input=$null;output=$null;ownerLease=$null;errorInput=$null;started=$false;exitConfirmed=$false}
+    $script:RecoveryOwnerHandles.Add($peer,$owned)
     try{
-        $peer.holder=[Diagnostics.Process]::Start((New-IndependentControllerStart $Flow '--recovery-owner'))
-        Assert-ImmuData ($null -ne $peer.holder -and $peer.holder.Id -ne $PID) 'coordinator-supervisor'
-        $peer.input=$peer.holder.StandardInput.BaseStream
-        $peer.output=$peer.holder.StandardOutput.BaseStream
-        Assert-ImmuData ((Read-IndependentFrame $peer.output $cancel.Token 96) -ceq ('ready:'+$plan.nonce)) 'coordinator-ready'
+        $start=New-IndependentControllerStart $Flow '--recovery-owner'
+        Assert-HistoricalOwnerCommand $start $Flow
+        $peer.ownerLease=$owned.ownerLease=[Fleetory.Pilot.NativeExecutableLease]::new($comparisonPython,$comparisonPythonHash)
+        $start.FileName=$owned.ownerLease.GetLaunchPath($start.FileName)
+        $peer.holder=$owned.holder=[Diagnostics.Process]::new()
+        $owned.holder.StartInfo=$start
+        $cancel.Token.ThrowIfCancellationRequested()
+        $owned.ownerLease.Start($owned.holder)
+        $owned.started=$true
+        $peer.input=$owned.input=$owned.holder.StandardInput.BaseStream
+        $peer.output=$owned.output=$owned.holder.StandardOutput.BaseStream
+        $peer.errorInput=$owned.errorInput=$owned.holder.StandardError.BaseStream
+        Assert-ImmuData ($owned.holder.Id -ne $PID) 'coordinator-supervisor'
+        [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($owned.holder)
+        Assert-ImmuData ((Read-IndependentFrame $owned.output $cancel.Token 96) -ceq ('ready:'+$plan.nonce)) 'coordinator-ready'
+        [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($owned.holder)
+        $cancel.Token.ThrowIfCancellationRequested()
         return $peer
     }catch{
-        Close-HistoricalRecoveryCoordinator $peer
+        $failure=$_.Exception
+        try{Close-HistoricalRecoveryCoordinator $peer}
+        catch{throw [AggregateException]::new('Coordinator startup and close failed.',[Exception[]]@($failure,$_.Exception))}
         throw
     }
 }
 function Send-HistoricalCoordinatorFrame($Peer,[string]$Value){
-    Send-IndependentFrame $Peer.input ([Text.Encoding]::ASCII.GetBytes($Value)) $Peer.cancel.Token
+    $owned=Get-HistoricalRecoveryHandles $Peer
+    Send-IndependentFrame $owned.input ([Text.Encoding]::ASCII.GetBytes($Value)) $owned.cancel.Token
 }
 function Receive-HistoricalCoordinatorFrame($Peer,[string]$Expected){
-    Assert-ImmuData ((Read-IndependentFrame $Peer.output $Peer.cancel.Token 96) -ceq $Expected) 'coordinator-frame'
+    $owned=Get-HistoricalRecoveryHandles $Peer
+    Assert-ImmuData ((Read-IndependentFrame $owned.output $owned.cancel.Token 96) -ceq $Expected) 'coordinator-frame'
 }
 function Enter-HistoricalCoordinatorAllocation($Peer){
     Assert-ImmuData ($Peer.allocationRequests -eq 0) 'coordinator-allocation-replay'
+    $owned=Get-HistoricalRecoveryHandles $Peer
+    [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($owned.holder)
+    $owned.cancel.Token.ThrowIfCancellationRequested()
     Send-HistoricalCoordinatorFrame $Peer 'allocate'
     Receive-HistoricalCoordinatorFrame $Peer ('acquire:'+$plan.nonce)
     $Peer.allocationRequests++
@@ -78,14 +132,16 @@ function Finish-HistoricalRecoveryCoordinator($Peer,[ValidateSet('terminate','co
     return Receive-HistoricalCoordinatorCompletion $Peer $Outcome
 }
 function Receive-HistoricalCoordinatorCompletion($Peer,[ValidateSet('terminate','completed','refused','allocation-refused')][string]$Outcome,[string]$ResultFrame='',[Threading.CancellationToken]$Token=$Peer.cancel.Token){
-    if(-not $ResultFrame){$ResultFrame=Read-IndependentFrame $Peer.output $token 2048}
+    $owned=Get-HistoricalRecoveryHandles $Peer
+    if(-not $ResultFrame){$ResultFrame=Read-IndependentFrame $owned.output $token 2048}
     $result=$ResultFrame|ConvertFrom-Json -AsHashtable -Depth 4
-    $holder=$Peer.holder
+    $holder=$owned.holder
     $null=$holder.WaitForExitAsync($token).GetAwaiter().GetResult()
     $fence=if($IsLinux){'linux-process-group'}else{'windows-job-object'}
     Assert-ImmuData ($holder.ExitCode -eq 0) 'coordinator-evidence'
-    Assert-HistoricalWitnessEnd $Peer.output $token 'coordinator-evidence'
-    Assert-HistoricalWitnessEnd $holder.StandardError.BaseStream $token 'coordinator-evidence'
+    Assert-HistoricalWitnessEnd $owned.output $token 'coordinator-evidence'
+    $owned.ownerLease.Check()
+    Assert-HistoricalWitnessEnd $owned.errorInput $token 'coordinator-evidence'
     Assert-ImmuData ($result.Count -eq 13 -and $result.schema -ceq 'fleetory.historical-recovery-coordinator.v1' -and
         $result.nonce -ceq $plan.nonce -and $result.flow -ceq $Peer.flow -and $result.projection -ceq $Peer.projection -and
         $result.supervisorPid -eq $holder.Id -and $result.coordinatorPid -is [long] -and $result.coordinatorPid -gt 0 -and
@@ -122,13 +178,29 @@ function Complete-HistoricalCoordinatorCreateRefusal($Peer){
 
 function Close-HistoricalRecoveryCoordinator($Peer){
     if($null -eq $Peer){return}
-    try{
-        if($null -ne $Peer.holder){
-            try{$Peer.holder.StandardInput.Close()}catch{}
-            if(-not $Peer.holder.HasExited){$null=$Peer.holder.WaitForExit(3500)}
-            $Peer.holder.Dispose()
-        }
-    }finally{$Peer.cancel.Dispose()}
+    # Always close the originally registered resources, even if a public field was replaced.
+    $owned=Get-HistoricalRecoveryHandles $Peer -Closing
+    $null=$script:ClosingRecoveryOwners.Add($Peer)
+    if($null -ne $owned.input){$owned.input.Dispose();$owned.input=$null}
+    # Start can associate the child before image validation fails.
+    if($null -ne $owned.holder -and -not $owned.started){
+        try{$null=$owned.holder.get_Id();$owned.started=$true}
+        catch [InvalidOperationException]{$owned.started=$false}
+    }
+    if($owned.started -and -not $owned.exitConfirmed){
+        Assert-ImmuData ($owned.holder.HasExited -or $owned.holder.WaitForExit(3500)) 'coordinator-exit-unconfirmed'
+        $owned.exitConfirmed=$true
+    }
+    # A failed Dispose leaves only unfinished entries for the next close.
+    $failure=$null
+    foreach($key in 'output','errorInput','holder','ownerLease','cancel'){
+        if($null -eq $owned[$key]){continue}
+        try{$owned[$key].Dispose();$owned[$key]=$null}
+        catch{if($null -eq $failure){$failure=$_.Exception}}
+    }
+    if($null -ne $failure){throw $failure}
+    $null=$script:RecoveryOwnerHandles.Remove($Peer)
+    $null=$script:ClosingRecoveryOwners.Remove($Peer)
 }
 function Remove-ExpiredHistoricalCoordinatorResources($Peer){
     while($Peer.lease.Elapsed.TotalSeconds -lt 5){

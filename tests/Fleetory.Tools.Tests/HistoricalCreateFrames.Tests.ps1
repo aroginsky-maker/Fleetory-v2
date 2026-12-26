@@ -233,6 +233,7 @@ foreach($case in 'lf','crlf','lost','pid','nonce','stage','id','digest','prefix'
 'WITNESS CLOSE PASS 3 exact replies, 10 refusals, 13 blocked replays'
 
 function Test-CoordinatorCompletion([string]$Mode,[switch]$OverrideToken){
+    $peer=$null
     $plan=@{nonce='e4d722f9b3d548d59f5465d683e3e54b'}
     $life=[Threading.CancellationTokenSource]::new(5000)
     $other=[Threading.CancellationTokenSource]::new(3000)
@@ -251,8 +252,12 @@ function Test-CoordinatorCompletion([string]$Mode,[switch]$OverrideToken){
             if($this.Expire){$this.Deadline.Cancel()}
             return [Threading.Tasks.Task]::CompletedTask
         }
-        $peer=@{holder=$holder;cancel=$life;output=$output;flow='fixture';projection='fixture';allocationReplayRefused=$false;
+        $lease=[pscustomobject]@{Checks=0}
+        $lease | Add-Member ScriptMethod Check {$this.Checks++}
+        $peer=@{holder=$holder;cancel=$life;output=$output;input=$null;ownerLease=$lease;errorInput=$diagnostics;
+            flow='fixture';projection='fixture';allocationReplayRefused=$false;
             allocationRequests=1;workRequests=1;workAdmitted=$true;expiredLiveCleanup=$false;workStatusRequests=0;workStatusChecks=0}
+        $script:RecoveryOwnerHandles.Add($peer,$peer.Clone())
         $proof=@{schema='fleetory.historical-recovery-coordinator.v1';nonce=$plan.nonce;flow=$peer.flow;projection=$peer.projection;
             supervisorPid=$holder.Id;coordinatorPid=740002;identityVerified=$true;membersAbsent=$true;exitObservedHeld=$true;
             fence=$(if($IsLinux){'linux-process-group'}else{'windows-job-object'});coordinatorExitCode=0;
@@ -273,6 +278,7 @@ function Test-CoordinatorCompletion([string]$Mode,[switch]$OverrideToken){
         }
         if($holder.Waits -ne 1 -or ($OverrideToken -and $life.IsCancellationRequested)){throw 'wrong coordinator deadline'}
         if($Mode -ceq 'valid'){
+            if($lease.Checks -ne 1){throw 'Coordinator lease check missing.'}
             if($null -eq $result -or $result.ownerPid -ne $PID -or $result.Count -ne 20){throw 'incorrect coordinator result'}
             foreach($key in 'allocationRequests','workRequests','workAdmitted','expiredLiveCleanup','workStatusRequests','workStatusChecks'){
                 if($result[$key] -cne $peer[$key]){throw 'changed coordinator counters'}
@@ -282,6 +288,7 @@ function Test-CoordinatorCompletion([string]$Mode,[switch]$OverrideToken){
             }
         }elseif($null -ne $result){throw 'unexpected coordinator evidence'}
     }finally{
+        if($null -ne $peer){$null=$script:RecoveryOwnerHandles.Remove($peer)}
         $output.Dispose()
         $diagnostics.Dispose()
         $other.Dispose()

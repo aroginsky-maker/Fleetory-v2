@@ -83,6 +83,25 @@ For retained service use, the PowerShell owner now selects the comparison hashes
 
 The owner keeps the ordered hashes with the registered peer. A target with admission must match that live peer, repository, Python path, catalog digest and capture nonce after capture and before the result. A copied peer or incomplete admission pair fails. Standalone generated targets still measure their own comparison set. The ten-entry coordinator order remains unchanged.
 
+#### Recovery owner before allocation
+
+The PowerShell host checks the fixed ten arguments and the selected working
+directory before starting the recovery owner. It uses the measured interpreter
+digest for a native executable lease, rechecks the live owner around the ready
+frame and again before allocation, and verifies the lease before accepting the
+completion proof. There is no extra protocol frame. The existing 108-second
+limit remains in force.
+
+A close uses the registered handles and waits up to 3.5 seconds for the
+original owner after closing input, including when native startup associated
+a child and then failed. An unconfirmed exit blocks another open in the same
+script scope until a retry confirms termination. Re-importing the helper
+in that scope preserves a pending close. After exit, a retry releases only
+resources whose disposal has yet to succeed. Run `HistoricalCoordinatorLease.Tests.ps1 -Python <canonical-path>`
+and `HistoricalCoordinatorClose.Tests.ps1` for the generated pre-allocation
+and cleanup controls. These do not establish independent custody, release
+origin or survival of the PowerShell host itself.
+
 #### Direct inventory and audit children
 
 For admitted runs the owner's registered peer also retains a separate ordered set

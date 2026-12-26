@@ -178,6 +178,8 @@ try{
     $self.Dispose()
 }
 & (Join-Path $PSScriptRoot 'RetainedDirectPython.Tests.ps1') -Python $comparisonPython
+& (Join-Path $PSScriptRoot 'HistoricalCoordinatorClose.Tests.ps1')
+& (Join-Path $PSScriptRoot 'HistoricalCoordinatorLease.Tests.ps1') -Python $comparisonPython
 Write-Output 'RETAINED DIRECT LEASE PASS: 2 disposed transfers, wrong pin and observer refusal.'
 Write-Output 'RETAINED INVENTORY BRIDGE PASS: 2 pinned launches, byte identity, no status frames, expired work refused.'
 $failed=$false
