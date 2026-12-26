@@ -739,12 +739,13 @@ the `none` entry. A malformed or ambiguous inspection blocks start and SQL
 delivery. The original create claim still requires cleanup and an absence
 check. The portable tests exercise both the standalone owner and the
 [verified target path](RetainedBuildRuntimePolicy.md#same-image-schema-handoff).
-The schema cleanup group runs four pairs of cases. The other six groups of
-eight run two batches of four. Each child receives a separate pin for its
-part and the full ordered plan with the same eight nonces. The parent checks
-every part receipt and all eight retained directories.
-Each process keeps its 45-second timeout. Worker deadlines and CI job
-limits are unchanged.
+The schema binding and schema cleanup groups each run four pairs of cases.
+The other five groups of eight run two batches of four. Each child receives
+a separate pin for its part and the full ordered plan with the same eight
+nonces. The parent checks each receipt and prints it immediately, so a
+timeout leaves the last completed part visible. It then checks all eight
+retained directories. Each process keeps its 45-second timeout. Worker
+deadlines and CI job limits are unchanged.
 
 The target window is 75 seconds. Each native operation has 15 seconds.
 Stdout is limited to 262144 bytes. The shared native runner retains its 64 MiB

@@ -96,7 +96,7 @@ class PeerTests(unittest.TestCase):
         self.assertEqual(0,proc.returncode,proc.stderr[:2048].decode('utf-8','replace'))
         self.assertEqual([marker],proc.stdout.splitlines())
         self.assertEqual(b'',proc.stderr)
-        print(marker.decode('ascii'))
+        print(marker.decode('ascii'), flush=True)
 
     def test_parent_pins_drive_the_actual_dotnet_source_transaction(self):
         self.powershell(b'PASS 7 generated Python to .NET source transactions')
@@ -150,7 +150,7 @@ class PeerTests(unittest.TestCase):
         elif 'target' in payload:
             # Each child has the same ordered plan and its own 45-second limit.
             self.assertEqual((8, 8), (len(cases), len(roots)))
-            parts = 4 if label == 'target schema-cleanup' else 2
+            parts = 4 if label in ('target schema', 'target schema-cleanup') else 2
             size = len(cases) // parts
             for index in range(1, parts + 1):
                 part = f'{index}/{parts}'

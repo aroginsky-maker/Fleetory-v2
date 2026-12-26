@@ -157,7 +157,7 @@ if($DeliverySha256){
             # Each part uses the original eight names and nonces. Reject any
             # mismatch before launching a child or claiming a resource.
             $part=$trialPayload.target.part
-            $parts=if($trialPayload.target.group -ceq 'schema-cleanup'){@('1/4','2/4','3/4','4/4')}
+            $parts=if($trialPayload.target.group -cin @('schema','schema-cleanup')){@('1/4','2/4','3/4','4/4')}
                 else{@('1/2','2/2')}
             if($part -isnot [string] -or $part -cnotin $parts -or
                $names.Count -ne 8 -or $cases.Count -ne 8 -or
