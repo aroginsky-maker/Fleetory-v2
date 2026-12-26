@@ -3,6 +3,8 @@ function Get-NativePairFailureCode([System.Management.Automation.ErrorRecord]$Re
     if ($null -ne $Record -and $null -ne $Record.InvocationInfo) {
         $file = [IO.Path]::GetFileName($Record.InvocationInfo.ScriptName)
         if ([string]::Equals($file, 'NativeServerPair.Tests.ps1', [StringComparison]::Ordinal)) { $source = 'pair' }
+        if ([string]::Equals($file, 'ImmuDataRoundtripPolicy.ps1', [StringComparison]::Ordinal)) { $source = 'audit-policy' }
+        if ([string]::Equals($file, 'NativePairFixture.ps1', [StringComparison]::Ordinal)) { $source = 'pair-fixture' }
         if ([string]::Equals($file, 'PilotNativeProcess.ps1', [StringComparison]::Ordinal)) { $source = 'pilot-process' }
         if ([string]::Equals($file, 'HistoricalRecoveryCoordinator.ps1', [StringComparison]::Ordinal)) { $source = 'coordinator' }
         if ([string]::Equals($file, 'RetainedInFlightRestore.ps1', [StringComparison]::Ordinal)) { $source = 'restore' }
@@ -46,16 +48,51 @@ function Get-PairLabel($Value, [string[]]$Allowed) {
 function Get-RetainedServiceRefusal([Management.Automation.ErrorRecord]$Record) {
     if ($null -eq $Record -or $null -eq $Record.Exception) { return 'unknown' }
     $message = $Record.Exception.Message
-    foreach ($category in @(
-        'retained-work-window', 'retained-work-window-after-status',
-        'service-peer-actual-owner', 'service-peer-live-stage',
-        'service-peer-live-reply', 'retained-pg-work-admission',
-        'coordinator-lease-live', 'retained-after-work-lease',
-        'service-peer-exit-before-original-expiry', 'service-peer-original-expiry-exit',
-        'retained-pg-ready', 'retained-pg-inventory',
-        'retained-host-native-result', 'retained-host-backend-retry-restart'
-    )) {
-        if ([StringComparer]::Ordinal.Equals($message, ('Audit data fixture refused: ' + $category))) {
+    # Both assertion helpers throw on line 3. Only fixed, prefix-specific
+    # messages identify a check. Never return any part of the input text.
+    $prefix = 'Native pair refused: '
+    if ($message.StartsWith($prefix, [StringComparison]::Ordinal)) {
+        $allowed = @(
+            'fixture-deadline', 'docker-operation',
+            'credential-canary', 'observed-client-dispatch-count',
+            'observed-client-terminal-scope', 'observed-client-terminal-controller',
+            'observed-client-terminal-proof', 'observed-client-status-count',
+            'observed-client-live-binding', 'observed-client-live-controller',
+            'observed-client-no-poll', 'observed-client-no-ambient-override'
+        )
+    } else {
+        $prefix = 'Audit data fixture refused: '
+        $allowed = @(
+            'retained-work-window', 'retained-work-window-after-status',
+            'service-peer-actual-owner', 'service-peer-live-stage',
+            'service-peer-live-reply', 'retained-pg-work-admission',
+            'coordinator-lease-live', 'retained-after-work-lease',
+            'service-peer-exit-before-original-expiry', 'service-peer-original-expiry-exit',
+            'retained-pg-ready', 'retained-pg-inventory',
+            'retained-host-native-result', 'retained-host-backend-retry-restart',
+            'observed-client-ticket-liveness', 'observed-client-ticket-window',
+            'observed-client-ticket-sequence', 'observed-client-ticket-response',
+            'retained-client-dispatches', 'retained-client-controller-checks',
+            'retained-after-work-controller-live', 'retained-after-work-cleanup',
+            'retained-pg-readback-sql', 'retained-pg-readback-parser',
+            'retained-pg-role-state', 'retained-pg-cleanup',
+            'retained-coupled-audit-ready', 'retained-coupled-cli-login',
+            'retained-coupled-probe-exit', 'retained-coupled-strict-refusal',
+            'retained-coupled-audit-comparison', 'retained-coupled-comparison-report',
+            'retained-historical-frame', 'retained-coupled-signed-point',
+            'retained-server-typed-refusal', 'retained-server-probe',
+            'retained-server-host-proof', 'retained-server-signed-state',
+            'retained-server-refused-ports', 'retained-postgres-outage-before-host',
+            'retained-audit-owned-daemon', 'retained-audit-outage-observed',
+            'retained-audit-outage-before-host', 'retained-audit-restart-ready',
+            'retained-runtime-role-proof', 'retained-host-own-image-removed',
+            'original-host-binding-fields', 'original-host-binding-drift',
+            'service-peer-closed', 'service-peer-exit',
+            'service-peer-result-stage', 'service-peer-exit-unverified'
+        )
+    }
+    foreach ($category in $allowed) {
+        if ([StringComparer]::Ordinal.Equals($message, ($prefix + $category))) {
             return $category
         }
     }

@@ -72,6 +72,8 @@ public static class LocalLeaseFault {
 '@
 $sources = [ordered]@{
     'NativeServerPair.Tests.ps1'='pair'
+    'ImmuDataRoundtripPolicy.ps1'='audit-policy'
+    'NativePairFixture.ps1'='pair-fixture'
     'PilotNativeProcess.ps1'='pilot-process'
     'HistoricalRecoveryCoordinator.ps1'='coordinator'
     'RetainedInFlightRestore.ps1'='restore'
@@ -139,38 +141,63 @@ function Assert-RetainedDiagnostic([string]$Message, [string]$Category, [string]
 }
 
 $prefix = 'Audit data fixture refused: '
+$pairPrefix = 'Native pair refused: '
 foreach ($category in @(
-        'retained-work-window',
-        'retained-work-window-after-status',
-        'service-peer-actual-owner',
-        'service-peer-live-stage',
-        'service-peer-live-reply',
-        'retained-pg-work-admission',
-        'coordinator-lease-live',
-        'retained-after-work-lease',
-        'service-peer-exit-before-original-expiry',
-        'service-peer-original-expiry-exit',
-        'retained-pg-ready',
-        'retained-pg-inventory',
-        'retained-host-native-result',
-        'retained-host-backend-retry-restart'
+    'retained-work-window', 'retained-work-window-after-status', 'service-peer-actual-owner',
+    'service-peer-live-stage', 'service-peer-live-reply', 'retained-pg-work-admission',
+    'coordinator-lease-live', 'retained-after-work-lease', 'service-peer-exit-before-original-expiry',
+    'service-peer-original-expiry-exit', 'retained-pg-ready', 'retained-pg-inventory',
+    'retained-host-native-result', 'retained-host-backend-retry-restart', 'observed-client-ticket-liveness',
+    'observed-client-ticket-window', 'observed-client-ticket-sequence', 'observed-client-ticket-response',
+    'retained-client-dispatches', 'retained-client-controller-checks', 'retained-after-work-controller-live',
+    'retained-after-work-cleanup', 'retained-pg-readback-sql', 'retained-pg-readback-parser',
+    'retained-pg-role-state', 'retained-pg-cleanup', 'retained-coupled-audit-ready',
+    'retained-coupled-cli-login', 'retained-coupled-probe-exit', 'retained-coupled-strict-refusal',
+    'retained-coupled-audit-comparison', 'retained-coupled-comparison-report', 'retained-historical-frame',
+    'retained-coupled-signed-point', 'retained-server-typed-refusal', 'retained-server-probe',
+    'retained-server-host-proof', 'retained-server-signed-state', 'retained-server-refused-ports',
+    'retained-postgres-outage-before-host', 'retained-audit-owned-daemon', 'retained-audit-outage-observed',
+    'retained-audit-outage-before-host', 'retained-audit-restart-ready', 'retained-runtime-role-proof',
+    'retained-host-own-image-removed', 'original-host-binding-fields', 'original-host-binding-drift',
+    'service-peer-closed', 'service-peer-exit', 'service-peer-result-stage',
+    'service-peer-exit-unverified'
 )) {
     Assert-RetainedDiagnostic ($prefix + $category) $category
+    Assert-RetainedDiagnostic ($pairPrefix + $category) 'unknown'
 }
-$exact = $prefix + 'retained-work-window'
-foreach ($message in @(
-    $canary, ($canary + $exact), ($exact + $canary), $exact.ToUpperInvariant(),
-    ($exact + ' '), ($exact + "`n"), ($exact + "`0"), ($exact + "`u{AD}")
+foreach ($category in @(
+    'fixture-deadline', 'docker-operation', 'credential-canary',
+    'observed-client-dispatch-count', 'observed-client-terminal-scope', 'observed-client-terminal-controller',
+    'observed-client-terminal-proof', 'observed-client-status-count', 'observed-client-live-binding',
+    'observed-client-live-controller', 'observed-client-no-poll', 'observed-client-no-ambient-override'
 )) {
-    Assert-RetainedDiagnostic $message 'unknown'
+    Assert-RetainedDiagnostic ($pairPrefix + $category) $category
+    Assert-RetainedDiagnostic ($prefix + $category) 'unknown'
 }
-Assert-RetainedDiagnostic $exact 'unknown' 'stores'
+foreach ($exact in (($prefix + 'retained-work-window'), ($pairPrefix + 'docker-operation'))) {
+    foreach ($message in @(
+        $canary, ($canary + $exact), ($exact + $canary), $exact.ToUpperInvariant(),
+        ($exact + ' '), ($exact + "`n"), ($exact + "`0"), ($exact + "`u{AD}")
+    )) {
+        Assert-RetainedDiagnostic $message 'unknown'
+    }
+    Assert-RetainedDiagnostic $exact 'unknown' 'stores'
+}
 
-try {
-    throw $exact
-} catch {
-    if ((Get-RetainedServiceRefusal $_) -cne 'retained-work-window') { throw 'Thrown refusal lost its category.' }
+# Exercise the two real throw sites without allocating a client or a store.
+. (Join-Path $PSScriptRoot '../../eng/pilot/ImmuDataRoundtripPolicy.ps1')
+. (Join-Path $PSScriptRoot 'NativePairFixture.ps1')
+foreach ($case in @(
+    @{check='Assert-ImmuData'; source='audit-policy'; label='retained-work-window'},
+    @{check='Assert-Pair'; source='pair-fixture'; label='docker-operation'}
+)) {
+    $failureRecord = $null
+    try { & $case.check $false $case.label } catch { $failureRecord = $_ }
+    Assert-Record $failureRecord "source=$($case.source); cause=powershell; lease=unknown"
+    if (-not [StringComparer]::Ordinal.Equals((Get-RetainedServiceRefusal $failureRecord), $case.label)) {
+        throw 'Thrown refusal lost its category.'
+    }
     $script:checks++
 }
-if ($script:checks -ne 73) { throw 'Unexpected diagnostic check count.' }
-Write-Output 'PASS NativePairFailure.Tests 73'
+if ($script:checks -ne 203) { throw 'Unexpected diagnostic check count.' }
+Write-Output 'PASS NativePairFailure.Tests 203'

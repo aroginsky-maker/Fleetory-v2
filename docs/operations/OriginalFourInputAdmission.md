@@ -30,10 +30,16 @@ callbacks both run even if they compare equal. The session rechecks the source o
 the envelope and the body, and before a live reply or final receipt. The
 bound frame takes its owner identity from the same fresh report.
 
-During the generated native service stage, the failure formatter can report
-one of fourteen fixed refusal labels. A label identifies a failed assertion.
-A combined work-window check can fail for multiple reasons. An unknown
-message stays unclassified and its text is never copied into the diagnostic.
+During the generated native service stage, the failure formatter distinguishes
+the audit policy and pair fixture even when both throw on the same line.
+It recognizes 52 fixed audit assertions and 12 fixed pair assertions by
+matching the entire message, including its source prefix, with ordinal
+comparison. A mismatched prefix, added character or unknown message yields
+`unknown`. Only labels from the fixed lists reach the log. The formatter
+never copies exception text, paths, packets or command arguments.
+A label identifies the failed check. A combined work-window check can fail
+for multiple reasons. The last client exit code can also reflect cleanup,
+so it cannot identify the failed operation on its own.
 The original 108-second admission and 75-second handoff budgets and 256
 status checks still apply.
 
@@ -86,7 +92,7 @@ through the last replay check. An unregistered send must leave the wire empty.
 Each of the 53 cases checks input ownership and whether EOF was sent at the
 expected stage.
 
-The input-pin suite uses generated data and simulated failures to check the two startup windows, substituted handles, bounded cleanup and six packet failure paths. The packet tests keep references to all 21 decoded arrays across the cases and check every byte after exit. The separate generated transport prototype runs a real PowerShell parent and Python child, checks normal completion, rejects a child that exited with code 37 and refuses a code namespace change before native work. All three paths require closed readers on return.
+The input-pin suite uses generated data and simulated failures to check the two startup windows, substituted handles, bounded cleanup and six packet failure paths. The packet tests keep references to all 21 decoded arrays across the cases and check every byte after exit. The separate generated transport prototype runs a real PowerShell parent and Python child, checks normal completion, rejects a child that exited with code 37 and refuses a code namespace change before native work. On each path the prototype captures the two distinct open OS handles behind stdout and stderr. It publishes success only after both handles report closed and the test has removed any generated canary. The Linux pipe can still report `CanRead` after disposal. Reaching EOF alone also leaves a handle open.
 
 Inventory uses the generator's raw stdout including both terminal line breaks. Windows requires CRLF and exactly 50,247 bytes for Fleetory or 17,277 bytes for signer. Linux requires LF and 50,180 or 17,250 bytes respectively. Recheck all four outputs from the reviewed generator when the schema changes. Never accept the other platform's digest as a fallback.
 
