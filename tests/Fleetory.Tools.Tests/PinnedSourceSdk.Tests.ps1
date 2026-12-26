@@ -37,12 +37,16 @@ function New-ObservedSource($Options,$Lease,$Age){
         [Func[bool]]{return $script:probe.Active},$start,$check)
 }
 
-$dispatch={param([string[]]$Arguments,[byte[]]$InputBytes)
-    $m=$script:probe
+function New-PinnedSdkModel($Fault,$Age,$ImageHex,$ContainerId){
+    return @{Fault=$Fault;Active=$true;Age=$Age;Image=('sha256:'+$ImageHex);ContainerId=$ContainerId
+        Session=[guid]::NewGuid().ToString('D');Created=0;Removed=0;Inspected=0;Started=0;Copied=0;Gone=$false;Released=$false
+        Trace=[Collections.Generic.List[string]]::new();Context=$null;Output=$null}
+}
+function Invoke-PinnedModelReply($m,[string[]]$Arguments,[byte[]]$InputBytes,$ExpectedPin){
     $op=$Arguments[0]
     if($op -ceq 'target-model'){return Invoke-TargetReply $Arguments[1] $InputBytes}
     if($op -ceq 'build'){
-        Assert-Model ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($InputBytes)).ToLowerInvariant() -ceq $ContextSha256) 'context bytes'
+        Assert-Model ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($InputBytes)).ToLowerInvariant() -ceq $ExpectedPin) 'context bytes'
         $m.Trace.Add('build')
         return New-ImageReply ($m.Image+"`n")
     }
@@ -56,7 +60,7 @@ $dispatch={param([string[]]$Arguments,[byte[]]$InputBytes)
         return New-ImageReply '' ('Error: no such image: '+$m.Image+"`n")
     }
     if($op -ceq 'create'){
-        $fixed=Get-PublicBuildSdkArguments $m.Image $m.Session $ContextSha256
+        $fixed=Get-PublicBuildSdkArguments $m.Image $m.Session $ExpectedPin
         Assert-Model (($fixed -join "`0") -ceq ($Arguments -join "`0")) 'SDK command'
     }else{
         Assert-Model ($Arguments[$(if($op -ceq 'rm'){2}else{1})] -ceq $m.ContainerId) 'foreign container'
@@ -80,6 +84,9 @@ $dispatch={param([string[]]$Arguments,[byte[]]$InputBytes)
     if($m.Fault -ceq 'late-start' -and $event -ceq 'created'){Start-Sleep -Milliseconds 2100}
     return $reply
 }
+$dispatch={param([string[]]$Arguments,[byte[]]$InputBytes)
+    Invoke-PinnedModelReply $script:probe $Arguments $InputBytes $ContextSha256
+}
 $bind={param($Context,$Client)
     $m=$script:probe
     Assert-Model ([object]::ReferenceEquals($Client,$dispatch)) 'replaced image client'
@@ -101,6 +108,7 @@ $use={param($Output,$Context,$Client,$Age,$StillAlive)
     Assert-Model ($Output.IsClosed() -and $m.Gone -and $m.Trace[-1] -ceq 'absent') 'delivery before absence'
     $m.Output=$Output
     $m.Trace.Add('use')
+    if($m.Fault -ceq 'other-output'){return Invoke-OtherSdkPublication $Output $Age $StillAlive}
     if($DeliverySha256){return Invoke-GeneratedPublication $Output $Context $Client $Age $StillAlive}
     if($m.Fault -ceq 'no-take'){return $true}
     if($m.Fault -ceq 'dispose-only'){$Output.Dispose();return $true}
@@ -176,9 +184,8 @@ if($DeliverySha256){
 foreach($fault in $cases.Keys){
     $success=$fault -cin @('normal','publish','target-ok','commands-ok','schema-ok')
     $clock=[Diagnostics.Stopwatch]::StartNew()
-    $script:probe=@{Fault=$fault;Active=$true;Age=$clock;Image=('sha256:'+('b'*64));ContainerId=('c'*64)
-        Session=[guid]::NewGuid().ToString('D');Created=0;Removed=0;Inspected=0;Started=0;Copied=0;Gone=$false;Released=$false
-        Native=@{Invoke=$dispatch;BindSdk=$bind};Trace=[Collections.Generic.List[string]]::new();Context=$null;Output=$null}
+    $script:probe=New-PinnedSdkModel $fault $clock ('b'*64) ('c'*64)
+    $probe.Native=@{Invoke=$dispatch;BindSdk=$bind}
     $lease=[Fleetory.Pilot.NativeExecutableLease]::new($PythonPath,$PythonSha256)
     $pipe=$null
     try{

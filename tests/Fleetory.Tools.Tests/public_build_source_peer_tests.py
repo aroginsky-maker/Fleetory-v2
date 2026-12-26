@@ -128,7 +128,7 @@ class PeerTests(unittest.TestCase):
         payload, expected = self.generated_delivery()
         recipe = 'FROM separately-approved-generated-fixture\n'
         payload.update(recipe=recipe, contextPin=generated_context_pin(recipe, expected))
-        cases = ('publish', 'other-scope', 'owner-copy', 'substitute-controller',
+        cases = ('publish', 'other-output', 'other-scope', 'owner-copy', 'substitute-controller',
                  'missing-readback', 'corrupt-copy', 'publication-loss')
         self.drive_delivery(payload, expected, cases, 'publication and readback')
 

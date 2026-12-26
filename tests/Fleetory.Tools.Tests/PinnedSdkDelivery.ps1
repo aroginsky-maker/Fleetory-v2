@@ -17,6 +17,7 @@ function Get-DeliveryCases($Prefix){
     $verified=$built+',verified,closed'
     return [ordered]@{
         'publish'=$verified
+        'other-output'=($verified+',other-closed')
         'other-scope'=$Prefix
         'owner-copy'=($opened+',closed')
         'substitute-controller'=($opened+',closed')
@@ -34,10 +35,51 @@ function Assert-DeliveryOutcome($Model,$Reason){
     $message=if($Model.Fault -ceq 'owner-copy'){'SDK publication private pipe refused.'}else{'Public SDK output handoff refused.'}
     Assert-Model ($Reason -ceq $message) "wrong publication refusal $Reason"
 }
+function Invoke-OtherSdkPublication($Primary,$Age,$StillAlive){
+    # A different, live owner on the same clock publishes the same four files.
+    # Keep the real source and its unconsumed output alive through the whole swap.
+    $sample=[Text.Encoding]::ASCII.GetBytes('independent generated image context')
+    $samplePin=Get-DeliveryDigest $sample
+    $second=New-PinnedSdkModel 'normal' $Age ('d'*64) ('e'*64)
+    $separate={param([string[]]$Arguments,[byte[]]$InputBytes)
+        Invoke-PinnedModelReply $second $Arguments $InputBytes $samplePin
+    }
+    $bindOther={param($Context,$Client)
+        Assert-Model ([object]::ReferenceEquals($Client,$separate)) 'second image client'
+        $second.Context=$Context
+        $second.Trace.Add('bind')
+        return $second.Session
+    }
+    $useOther={param($Context,$Client)
+        $native=@{Invoke=$Client;BindSdk=$bindOther}
+        $other=Invoke-PublicBuildSdkTransaction $native $Context $Client $StillAlive {}
+        try{
+            $other.BindPublicationScope($Age)
+            Assert-Model ($other.IsClosed() -and $other.GetByteCount() -eq $Primary.GetByteCount()) 'other output'
+            $second.Trace.Add('use')
+            $ack=Invoke-GeneratedPublication $other $Context $Client $Age $StillAlive
+            $other.RequireDelivered($Context,$Client)
+            Assert-PinnedRefusal {$other.RequireDelivered($script:probe.Context,$Client)} 'Public SDK output handoff refused.'
+            Assert-PinnedRefusal {$other.RequireDelivered($Context,$script:probe.Original)} 'Public SDK output handoff refused.'
+            return $ack
+        }finally{$other.Dispose()}
+    }
+    $result=Invoke-PublicBuildImageTransaction $sample $samplePin $separate $StillAlive $useOther
+    Assert-Model ($result.imageClosed -and $result.result -is [bool] -and $result.result -and $Primary.IsClosed()) 'other closure'
+    Assert-Model (($second.Trace -join ',') -ceq ($throughUse+',image-rm,image-absent')) 'other SDK trace'
+    $script:probe.Trace.Add('other-closed')
+    # A successful callback from the other publication cannot deliver the primary.
+    return $true
+}
 function Test-GeneratedReadback($Publication,$Output,$Context,$Client){
     $m=$script:probe
     $fixtureData=$script:trialPayload
     $Publication.RequireSource($Context,$Client)
+    if($m.Fault -ceq 'other-output'){
+        Assert-PinnedRefusal {$Publication.RequireSource($m.Context,$Client)} 'SDK publication private pipe refused.'
+        Assert-PinnedRefusal {$Publication.RequireSource($Context,$m.Original)} 'SDK publication private pipe refused.'
+        $Publication.RequireSource($Context,$Client)
+    }
     if($m.Fault -ceq 'owner-copy'){$Publication.RequireSource($Context.Clone(),$Client)}
     Assert-Model ((Get-DeliveryDigest $Publication.Manifest()) -ceq $fixtureData.manifestPin) 'manifest mismatch'
     if($fixtureData.Contains('commands')){Invoke-TargetCommands $Publication;return}

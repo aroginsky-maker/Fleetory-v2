@@ -520,17 +520,32 @@ owner throughout use and again at handoff. Cleanup can still release the
 peer after controller loss. The original 420-second scope, five-second
 readiness and 60-second publication deadline continue to apply.
 
-The twelfth source peer test drives seven transactions through both real
+The generated publication fixture sorts modules by their dotted names
+before encoding the frame. This keeps the digest stable for identical
+source bytes across filesystems with different path ordering. Duplicate
+module names abort the fixture. The source bytes remain unchanged, so
+different line endings still produce different digests.
+
+The source peer publication test drives eight transactions through both
 pinned Python processes with generated SDK and readback archives. It
 checks the manifest, deterministic context and receipt against the parent
 fixture. It rejects a new clock, a copied owner, loss of the original
 controller behind a replacement callback, omitted or corrupted readback,
 and loss after release. Context and readback cannot be repeated. A clock
-mismatch creates no publication. The other six cases preserve the owned
+mismatch creates no publication. The other seven cases preserve the owned
 namespace including on failure. The test checks all four files in each
-before its temporary parent tears down the fixture. Production namespaces
-remain preserved. These checks use simulated Docker replies and establish
-neither a real image readback nor release provenance.
+before its temporary parent tears down the fixture.
+
+In the output substitution case a second generated image and its SDK
+transaction share the original publication clock. Both outputs contain
+identical bytes. The publisher and the completed second output each
+reject the first owner's context and client independently. The second
+transaction verifies readback, receives release acknowledgement, exits
+and confirms image removal before its callback reports success. The
+first output is still unconsumed, so the worker rejects the handoff and
+confirms removal of the first image. These checks use simulated Docker
+replies. Production namespaces remain preserved. Real image readback and
+release provenance require separate evidence.
 
 ### Generated target image and stopped copy
 

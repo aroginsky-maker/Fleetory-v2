@@ -21,16 +21,24 @@ spec.loader.exec_module(policy)
 
 
 def code_frame():
+    return _encode_frame(PILOT.rglob('*.py'))
+
+
+def _encode_frame(paths):
     modules = {}
-    for path in sorted(PILOT.rglob('*.py')):
+    for path in paths:
         if '__pycache__' in path.parts or path.name in ('__init__.py', 'publication_bootstrap.py'):
             continue
-        raw = path.read_bytes()
         name = '.'.join(path.relative_to(PILOT).with_suffix('').parts)
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', name):
             continue
+        if name in modules:
+            raise ValueError('Duplicate publication module')
+        raw = path.read_bytes()
         modules[name] = dict(source=base64.b64encode(raw).decode(), sha256=hashlib.sha256(raw).hexdigest())
-    raw = json.dumps(dict(schema='fleetory.publication-code-frame.v1', modules=modules), separators=(',', ':')).encode()
+    # Native path ordering folds case on Windows. Commit to the module names.
+    frame = dict(schema='fleetory.publication-code-frame.v1', modules=dict(sorted(modules.items())))
+    raw = json.dumps(frame, separators=(',', ':')).encode()
     return raw, hashlib.sha256(raw).hexdigest()
 
 
@@ -69,6 +77,14 @@ class FrozenCodePeerTests(peer.PeerTests):
 
 
 class CodeFramePolicyTests(unittest.TestCase):
+    def test_publication_frame_is_independent_of_path_order(self):
+        paths = [PILOT / 'audit_archive.py', PILOT / 'PublicCleanupController.py']
+        raw, digest = _encode_frame(paths)
+        self.assertEqual(['PublicCleanupController', 'audit_archive'], list(json.loads(raw)['modules']))
+        self.assertEqual((raw, digest), _encode_frame(reversed(paths)))
+        with self.assertRaisesRegex(ValueError, 'Duplicate publication module'):
+            _encode_frame(paths + paths)
+
     def test_frozen_sources_require_trusted_frame_pin_and_per_module_pin(self):
         raw, digest = code_frame()
         admitted = policy.admitted_modules(raw, digest)
