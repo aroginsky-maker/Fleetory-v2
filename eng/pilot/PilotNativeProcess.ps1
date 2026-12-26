@@ -1,6 +1,21 @@
 #requires -Version 7.3
 # Bounded binary stdin/stdout; callers must keep credentials out of Arguments.
 . (Join-Path $PSScriptRoot 'PilotCaptureStream.ps1')
+function Close-PilotNativeResources([object[]]$Resources, [Exception]$OperationFailure) {
+    $failure = $null
+    foreach ($resource in $Resources) {
+        if ($null -eq $resource) { continue }
+        try { $resource.Dispose() }
+        catch { if ($null -eq $failure) { $failure = $_.Exception } }
+    }
+    if ($null -eq $failure) { return }
+    # A failed release must not look like the expected observer cancellation.
+    if ($null -ne $OperationFailure) {
+        throw [AggregateException]::new('Native operation and cleanup failed.', [Exception[]]@($OperationFailure, $failure))
+    }
+    throw $failure
+}
+
 function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]] $InputBytes = $null, [int] $TimeoutSeconds = 90, [scriptblock] $ObserveProcess = $null, [switch] $ClassicDockerEnvironment, [switch] $DockerClientEnvironment, [object] $ExecutableLease = $null, [int] $OutputLimit = 67108864) {
     if($OutputLimit -lt 1 -or $OutputLimit -gt 67108864){throw 'Native output limit outside original bound.'}
     if ($ClassicDockerEnvironment -and $DockerClientEnvironment) { throw 'Native Docker environment modes are mutually exclusive.' }
@@ -33,6 +48,10 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
     $stopwatch = [Diagnostics.Stopwatch]::StartNew()
     $observationCancel = if ($null -ne $ObserveProcess) { [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSeconds)) } else { $null }
     $processStarted = $false
+    $operationFailure = $null
+    $stdinStream = $null
+    $stdoutReader = $null
+    $stderrReader = $null
     $stdoutTask = $null
     $stderrTask = $null
     $writeTask = $null
@@ -40,10 +59,14 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
         if ($null -ne $ExecutableLease) { $ExecutableLease.Start($process) }
         elseif (-not $process.Start()) { throw 'Native process did not start.' }
         $processStarted = $true
-        $stdoutTask = $process.StandardOutput.BaseStream.CopyToAsync($stdout)
-        $stderrTask = $process.StandardError.BaseStream.CopyToAsync($stderr)
+        # Once exposed, both redirected readers belong to this caller.
+        $stdoutReader = $process.StandardOutput.BaseStream
+        $stderrReader = $process.StandardError.BaseStream
+        $stdoutTask = $stdoutReader.CopyToAsync($stdout)
+        $stderrTask = $stderrReader.CopyToAsync($stderr)
         if ($null -ne $InputBytes -and $InputBytes.Length -gt 0) {
-            $writeTask = $process.StandardInput.BaseStream.WriteAsync($InputBytes,0,$InputBytes.Length)
+            $stdinStream = $process.StandardInput.BaseStream
+            $writeTask = $stdinStream.WriteAsync($InputBytes,0,$InputBytes.Length)
             $inputClosed = $false
         } else {
             $process.StandardInput.Close()
@@ -83,18 +106,23 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
             Stderr = [Text.Encoding]::UTF8.GetString($stderr.ToArray())
         }
     }
+    catch {
+        $operationFailure = $_.Exception
+        throw
+    }
     finally {
-        if ($processStarted -and -not $process.HasExited) {
-            try { $process.Kill($true) } catch { }
-            try { $null = $process.WaitForExit(2000) } catch { }
+        try {
+            if ($processStarted -and -not $process.HasExited) {
+                try { $process.Kill($true) } catch { }
+                try { $null = $process.WaitForExit(2000) } catch { }
+            }
+            foreach ($task in @($stdoutTask,$stderrTask,$writeTask)) {
+                if ($null -ne $task -and -not $task.IsCompleted) { try { $null = $task.Wait(2000) } catch { } }
+            }
         }
-        foreach ($task in @($stdoutTask,$stderrTask,$writeTask)) {
-            if ($null -ne $task -and -not $task.IsCompleted) { try { $null = $task.Wait(2000) } catch { } }
+        finally {
+            $stopwatch.Stop()
+            Close-PilotNativeResources @($stdinStream, $stdoutReader, $stderrReader, $observationCancel, $stdout, $stderr, $process) $operationFailure
         }
-        if ($null -ne $observationCancel) { $observationCancel.Dispose() }
-        $stopwatch.Stop()
-        $stdout.Dispose()
-        $stderr.Dispose()
-        $process.Dispose()
     }
 }

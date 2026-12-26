@@ -77,7 +77,8 @@ class ControllerFailureTests(unittest.TestCase):
                 path.write_text(json.dumps(expected)+'\n', encoding='ascii')
                 return True
 
-            with patch.object(fixture.time, 'sleep', side_effect=AssertionError):
+            with (patch.object(fixture.time, 'sleep', side_effect=AssertionError),
+                  patch.object(fixture, 'owner_refusal', side_effect=AssertionError)):
                 self.assertEqual(fixture.wait_frame(path, 'owner', exit_with_frame, time.monotonic()+5), expected)
 
     def test_exited_owner_without_proof_refuses_immediately_without_output_contents(self):
@@ -90,6 +91,59 @@ class ControllerFailureTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, f'cleanup frame present={present}') as error:
                         fixture.wait_frame(path, 'owner', lambda: True, time.monotonic()+5)
                 self.assertNotIn(data['marker'], str(error.exception))
+
+    def test_only_complete_known_owner_refusals_are_public_after_missing_proof(self):
+        def line(label):
+            return (b'Native pair failed at retained-service-open; line=3; source=unknown; '
+                    b'cause=powershell; lease=unknown; refusal=' + label +
+                    b'; exit=-1; class=unclassified. No rows, packet, SQL or credential logged.\n')
+
+        known = b'controller-active-sql-client-cancelled'
+        good = line(known)
+        for label in fixture._OWNER_REFUSALS:
+            self.assertEqual(fixture.owner_refusal(io.BytesIO(line(label.encode()))), label)
+        with tempfile.TemporaryDirectory() as tmp:
+            proof = Path(tmp)/'proof'
+            proof.write_bytes(b'{"schema":"fleetory.native-pair-cleanup.v1"}\n')
+            with (Path(tmp)/'errors').open('x+b') as errors:
+                errors.write(good.replace(b'\n', b'\r\n') + b'private-marker')
+                with self.assertRaises(RuntimeError) as caught:
+                    fixture.wait_frame(proof, 'owner', lambda: True, time.monotonic()+5, errors=errors)
+            self.assertEqual(str(caught.exception), 'Observed process exited without required frame '
+                             '(cleanup frame present=True, refusal=controller-active-sql-client-cancelled)')
+            self.assertEqual(fixture.owner_refusal(errors), 'unknown')
+        for bad in (good[:-1], good+good, b'private-marker'+good, line(b'private-marker'),
+                    line(known+b'-suffix'), line(known.upper()), good+b'x'*8193,
+                    good.replace(b'cause=powershell', b'cause=private-marker'), good.replace(b'line=3', b'line=private-marker'),
+                    good.replace(b'retained-service-open', b'stores'), good.replace(b'source=unknown', b'source=private-marker')):
+            self.assertEqual(fixture.owner_refusal(io.BytesIO(bad)), 'unknown')
+
+    def test_controller_refusal_formatter_crosses_the_actual_error_pipe(self):
+        # The root must recognize real PowerShell throw sites on both runners.
+        command = '''
+$ErrorActionPreference='Stop'
+. ./eng/pilot/NativePairFailure.ps1
+. ./eng/pilot/ImmuDataRoundtripPolicy.ps1
+. ./tests/Fleetory.Tools.Tests/NativePairFixture.ps1
+foreach($name in ([Console]::In.ReadToEnd() | ConvertFrom-Json)){
+    try{
+        if($name.StartsWith('observed-client-',[StringComparison]::Ordinal)){Assert-Pair $false $name}
+        else{Assert-ImmuData $false $name}
+    }catch{
+        [Console]::Error.WriteLine((Format-NativePairFailure $_ 'retained-service-open' 1 'unclassified'))
+    }
+}
+'''
+        labels = fixture._OWNER_REFUSALS
+        rejected = ('private-marker', labels[0].upper(), labels[0]+'-private-marker')
+        reply = subprocess.run([shutil.which('pwsh'), '-NoProfile', '-NoLogo', '-NonInteractive', '-Command', command],
+                               input=json.dumps(labels+rejected).encode('ascii'), capture_output=True,
+                               timeout=15, check=False, cwd=fixture.REPO)
+        self.assertEqual(reply.returncode, 0)
+        self.assertFalse(reply.stdout)
+        self.assertFalse(b'private-marker' in reply.stderr.lower())
+        results = [fixture.owner_refusal(io.BytesIO(line)) for line in reply.stderr.splitlines(keepends=True)]
+        self.assertEqual(results, [*labels, *(['unknown']*len(rejected))])
 
     def test_expired_observation_never_reads_or_accepts_existing_frame(self):
         with patch.object(fixture, 'frames', side_effect=AssertionError):

@@ -88,7 +88,12 @@ function Get-RetainedServiceRefusal([Management.Automation.ErrorRecord]$Record) 
             'retained-runtime-role-proof', 'retained-host-own-image-removed',
             'original-host-binding-fields', 'original-host-binding-drift',
             'service-peer-closed', 'service-peer-exit',
-            'service-peer-result-stage', 'service-peer-exit-unverified'
+            'service-peer-result-stage', 'service-peer-exit-unverified',
+            'external-loss-before-native-client-exit', 'controller-original-work-window',
+            'controller-target-loss-observed', 'controller-active-sql-client-cancelled',
+            'controller-target-late-work-refused', 'controller-host-no-late-native-work',
+            'controller-host-active-sql-cancellation', 'controller-final-snapshot-requires-loss',
+            'controller-parent-birth', 'inflight-native-stat', 'inflight-native-live'
         )
     }
     foreach ($category in $allowed) {

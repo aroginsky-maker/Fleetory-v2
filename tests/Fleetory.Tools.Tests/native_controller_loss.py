@@ -85,7 +85,46 @@ def frames(path):
     return result
 
 
-def wait_frame(path, schema, has_exited, deadline):
+# Recognise only fixed markers on the original owner error stream. A
+# diagnostic must never become the proof, or publish any field from the log.
+_OWNER_LINE = re.compile(
+    rb'Native pair failed at retained-service-open; line=[0-9]{1,10}; '
+    rb'source=(?:audit-policy|pair-fixture|unknown); cause=powershell; lease=unknown; '
+    rb'refusal=([a-z-]{1,64}); exit=-?[0-9]{1,10}; class=[a-z-]{1,32}\. '
+    rb'No rows, packet, SQL or credential logged\.\r?\n'
+)
+_OWNER_REFUSALS = (
+    'external-loss-before-native-client-exit', 'controller-original-work-window',
+    'controller-target-loss-observed', 'controller-active-sql-client-cancelled',
+    'controller-target-late-work-refused', 'controller-host-no-late-native-work',
+    'controller-host-active-sql-cancellation', 'controller-final-snapshot-requires-loss',
+    'retained-work-window', 'retained-work-window-after-status', 'retained-pg-cleanup',
+    'service-peer-exit-unverified', 'service-peer-original-expiry-exit',
+    'controller-parent-birth', 'inflight-native-stat', 'inflight-native-live',
+    'retained-client-dispatches', 'retained-client-controller-checks', 'retained-host-native-result',
+    'retained-host-own-image-removed', 'observed-client-terminal-proof', 'observed-client-terminal-controller',
+)
+
+
+def owner_refusal(errors):
+    if errors is None:
+        return 'unknown'
+    try:
+        errors.seek(0)
+        raw = errors.read(8193)
+    except (OSError, ValueError):
+        return 'unknown'
+    if len(raw) > 8192 or raw.count(b'Native pair failed at ') != 1:
+        return 'unknown'
+    match = _OWNER_LINE.match(raw)
+    if match:
+        for label in _OWNER_REFUSALS:
+            if match[1] == label.encode('ascii'):
+                return label
+    return 'unknown'
+
+
+def wait_frame(path, schema, has_exited, deadline, *, errors=None):
     while time.monotonic() < deadline:
         found = frames(path).get(schema)
         if found is not None:
@@ -96,7 +135,8 @@ def wait_frame(path, schema, has_exited, deadline):
             if schema in terminal:
                 return terminal[schema]
             cleanup = 'fleetory.native-pair-cleanup.v1' in terminal
-            raise RuntimeError(f'Observed process exited without required frame (cleanup frame present={cleanup})')
+            raise RuntimeError('Observed process exited without required frame '
+                               f'(cleanup frame present={cleanup}, refusal={owner_refusal(errors)})')
         time.sleep(min(.1, max(0, deadline - time.monotonic())))
     raise TimeoutError('Bounded native owner observation expired')
 
@@ -235,7 +275,7 @@ def rehearse(runtime, case, record, deadline):
     try:
         control = subprocess.Popen([sys.executable,'-I','-S','-B','-c','import time;time.sleep(660)'],
             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        with output_path.open('xb') as output, (record/'stderr.log').open('xb') as errors:
+        with output_path.open('xb') as output, (record/'stderr.log').open('x+b') as errors:
             proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--controller',
                 '--powershell', str(runtime), '--case', case], stdin=subprocess.PIPE,
                 stdout=output, stderr=errors, cwd=REPO)
@@ -269,7 +309,8 @@ def rehearse(runtime, case, record, deadline):
                 proc.stdin.flush()
             # The killed controller cannot tell us when its surviving owner has finished.
             proof_schema = 'fleetory.native-original-four-service-use-stage.v1'
-            proof = wait_frame(output_path, proof_schema, observer.exited, min(deadline, time.monotonic() + 180))
+            proof = wait_frame(output_path, proof_schema, observer.exited,
+                               min(deadline, time.monotonic() + 180), errors=errors)
             if client_observer is not None:
                 client_observer.wait(remaining(deadline,10))
             observer.wait(remaining(deadline,10))

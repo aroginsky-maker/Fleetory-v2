@@ -1,5 +1,5 @@
 #requires -Version 7.3
-# Generated streams and process doubles only. No target, real credentials or private inputs.
+# Generated streams, doubles and disposable local children. No target, credentials or private inputs.
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $pilot=Join-Path $PSScriptRoot '../../eng/pilot'
@@ -111,4 +111,83 @@ try{Close-RetainedServiceUsePeer $peer}catch{$failure=$_.Exception.GetBaseExcept
 Confirm-Cleanup ($failure -is [IO.IOException] -and $failure.Message -ceq 'Generated drain failure.') 'drain error preserved'
 Confirm-ReleasedPeer $peer
 Confirm-Cleanup ($script:RetainedClosingPeers.Count -eq 0) 'empty pending set'
+
+# Capture the exact two native handles during the normal observation callback.
+# Output can reach EOF with both handles still open. Unix CanRead can stay true
+# even after disposal. Test the handles themselves, including during unwind.
+. (Join-Path $pilot 'PilotNativeProcess.ps1')
+function Get-ObservedPipeHandle([IO.Stream]$Reader){
+    if($Reader -is [IO.FileStream]){return $Reader.SafeFileHandle}
+    if($Reader -is [IO.Pipes.PipeStream]){return $Reader.SafePipeHandle}
+    throw 'Unexpected native reader.'
+}
+function Test-NativeReaderRelease([string]$Flow){
+    $seen=@{}
+    $inputBuffer=$null
+    $exe=Join-Path $PSHOME $(if($IsWindows){'pwsh.exe'}else{'pwsh'})
+    $observe={
+        param($child,$token)
+        $token.ThrowIfCancellationRequested()
+        if($seen.Count -or ($Flow -ne 'abort-live' -and -not $child.HasExited)){return}
+        $seen.exited=$child.HasExited
+        $seen.output=$child.StandardOutput.BaseStream
+        $seen.error=$child.StandardError.BaseStream
+        $seen.stdout=Get-ObservedPipeHandle $seen.output
+        $seen.stderr=Get-ObservedPipeHandle $seen.error
+        if($Flow -eq 'abort-live'){
+            $seen.writer=$child.StandardInput.BaseStream
+            $seen.stdin=Get-ObservedPipeHandle $seen.writer
+            if($seen.stdin.IsClosed){throw 'Expected blocked writer.'}
+            $seen.observer=[Diagnostics.Process]::GetProcessById($child.Id)
+            $null=$seen.observer.Handle
+        }
+        if($seen.stdout.IsClosed -or $seen.stderr.IsClosed -or
+            [object]::ReferenceEquals($seen.stdout,$seen.stderr)){throw 'Expected two open readers.'}
+        if($Flow -ne 'complete'){throw 'Generated observation refusal.'}
+    }
+    $body='[Console]::Out.Write("X");[Console]::Error.Write("Y")'
+    if($Flow -eq 'abort-live'){
+        # Keep the write pending, even on a runner with a large pipe buffer.
+        $inputBuffer=[byte[]]::new(2097152)
+        $body+=';Start-Sleep -Seconds 20'
+    }
+    $arguments=@('-NoProfile','-NoLogo','-NonInteractive','-Command',$body)
+    try{
+        $cause=''
+        try{$reply=Invoke-NativeBytes $exe $arguments $inputBuffer -TimeoutSeconds 8 -ObserveProcess $observe}
+        catch{$cause=$_.Exception.Message}
+        if($Flow -eq 'complete'){
+            if($cause -or $reply.ExitCode -ne 0 -or $reply.Stdout -cne 'X' -or $reply.Stderr -cne 'Y'){throw 'Native reply mismatch.'}
+        }elseif($cause -cne 'Generated observation refusal.'){throw 'Native refusal lost.'}
+        if(($Flow -eq 'abort-live') -eq $seen.exited){throw 'Unexpected native observation stage.'}
+        if(-not $seen.stdout.IsClosed -or -not $seen.stderr.IsClosed){throw 'Native readers retained.'}
+        if($Flow -eq 'abort-live' -and (-not $seen.stdin.IsClosed -or -not $seen.observer.HasExited)){
+            throw 'Blocked writer or original child retained.'
+        }
+    }finally{
+        if($null -ne $inputBuffer){[Array]::Clear($inputBuffer)}
+        if($seen.ContainsKey('observer')){$seen.observer.Dispose()}
+        foreach($key in 'writer','output','error'){
+            if($seen.ContainsKey($key)){$seen[$key].Dispose()}
+        }
+    }
+}
+foreach($flow in 'complete','abort-exited','abort-live'){Test-NativeReaderRelease $flow}
+foreach($both in $true,$false){
+    $broken=[pscustomobject]@{}
+    Add-Member -InputObject $broken -MemberType ScriptMethod -Name Dispose -Value {throw 'Generated release fault.'}
+    $later=[IO.MemoryStream]::new()
+    $initial=if($both){[OperationCanceledException]::new('Generated cancellation.')}else{$null}
+    $errorRecord=$null
+    try{Close-PilotNativeResources @($broken,$later) $initial}catch{$errorRecord=$_}
+    if($null -eq $errorRecord -or $later.CanRead){throw 'Release failed silently or stopped early.'}
+    $failure=$errorRecord.Exception
+    if($both){
+        if($failure -isnot [AggregateException] -or $failure.InnerExceptions.Count -ne 2 -or
+            -not [object]::ReferenceEquals($failure.InnerExceptions[0],$initial)){throw 'Original cancellation lost.'}
+        $failure=$failure.InnerExceptions[1]
+    }
+    if($failure.GetBaseException().Message -cne 'Generated release fault.'){throw 'Release fault lost.'}
+}
+Write-Output 'NATIVE PIPE CLOSE PASS: 3 child cases, 7 closed handles, 2 release faults.'
 Write-Output "RETAINED PEER CLEANUP PASS: $checks assertions, 2 start windows, 8 substituted handles refused."

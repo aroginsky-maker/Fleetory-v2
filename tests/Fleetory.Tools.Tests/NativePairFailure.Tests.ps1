@@ -160,7 +160,12 @@ foreach ($category in @(
     'retained-audit-outage-before-host', 'retained-audit-restart-ready', 'retained-runtime-role-proof',
     'retained-host-own-image-removed', 'original-host-binding-fields', 'original-host-binding-drift',
     'service-peer-closed', 'service-peer-exit', 'service-peer-result-stage',
-    'service-peer-exit-unverified'
+    'service-peer-exit-unverified',
+    'external-loss-before-native-client-exit', 'controller-original-work-window',
+    'controller-target-loss-observed', 'controller-active-sql-client-cancelled',
+    'controller-target-late-work-refused', 'controller-host-no-late-native-work',
+    'controller-host-active-sql-cancellation', 'controller-final-snapshot-requires-loss',
+    'controller-parent-birth', 'inflight-native-stat', 'inflight-native-live'
 )) {
     Assert-RetainedDiagnostic ($prefix + $category) $category
     Assert-RetainedDiagnostic ($pairPrefix + $category) 'unknown'
@@ -199,5 +204,5 @@ foreach ($case in @(
     }
     $script:checks++
 }
-if ($script:checks -ne 203) { throw 'Unexpected diagnostic check count.' }
-Write-Output 'PASS NativePairFailure.Tests 203'
+if ($script:checks -ne 225) { throw 'Unexpected diagnostic check count.' }
+Write-Output 'PASS NativePairFailure.Tests 225'

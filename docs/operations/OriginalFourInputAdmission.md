@@ -32,7 +32,7 @@ bound frame takes its owner identity from the same fresh report.
 
 During the generated native service stage, the failure formatter distinguishes
 the audit policy and pair fixture even when both throw on the same line.
-It recognizes 52 fixed audit assertions and 12 fixed pair assertions by
+It recognizes 63 fixed audit assertions and 12 fixed pair assertions by
 matching the entire message, including its source prefix, with ordinal
 comparison. A mismatched prefix, added character or unknown message yields
 `unknown`. Only labels from the fixed lists reach the log. The formatter
@@ -91,6 +91,17 @@ The receipt tests register the simulated holder and original stream references
 through the last replay check. An unregistered send must leave the wire empty.
 Each of the 53 cases checks input ownership and whether EOF was sent at the
 expected stage.
+
+The shared native runner retains both redirected readers and the input stream
+used by a pending write. It disposes them after the existing bounded waits,
+including when the observer refuses the result. A failed release still permits
+the remaining releases. If the operation and cleanup both fail, the caller gets
+both errors. An expected cancellation alone cannot account for this result.
+
+Three generated child cases cover regular return, refusal after exit and
+refusal during a blocked 2 MiB write. The checks require six output handles
+and the blocked input handle to close. The live refusal also requires the
+observed child to exit. These checks assume the owner itself survives.
 
 The input-pin suite uses generated data and simulated failures to check the two startup windows, substituted handles, bounded cleanup and six packet failure paths. The packet tests keep references to all 21 decoded arrays across the cases and check every byte after exit. The separate generated transport prototype runs a real PowerShell parent and Python child, checks normal completion, rejects a child that exited with code 37 and refuses a code namespace change before native work. On each path the prototype captures the two distinct open OS handles behind stdout and stderr. It publishes success only after both handles report closed and the test has removed any generated canary. The Linux pipe can still report `CanRead` after disposal. Reaching EOF alone also leaves a handle open.
 
@@ -165,8 +176,16 @@ stay refused in all three cases.
 
 After arming, the harness monitors the original read-only owner handle while
 waiting for evidence. It reads the bounded output once more on owner exit to
-catch a concurrent flush. A missing proof at exit fails immediately and the
-diagnostic says only whether a cleanup frame was seen. A live owner remains
+catch a concurrent flush. A missing proof at exit fails immediately. After
+arming, that failure reports cleanup-frame presence and one of 22 fixed
+refusal labels or `unknown`. Only this error path seeks the original stderr
+handle. It reads at most 8,193 bytes to enforce an 8 KiB limit. The first
+line must match the generated failure format. An ambiguous marker, unknown
+label, oversized log or read error yields `unknown`. The harness never
+prints bytes from this stream. A cleanup frame alone cannot establish
+cancellation, successful cleanup or the cause of the missing proof.
+
+A live owner remains
 subject to the existing 180-second proof window within the original worker
 deadline. Neither the frame nor a timeout grants permission to remove resources.
 A proof must still match the terminal output and pass all absence checks.
@@ -175,6 +194,11 @@ CI #460 reached the Linux death case and timed out waiting for the proof.
 Its log cannot establish the owner's final state or the cause. The controlled
 birth-read races reproduce missing proof on the previous implementation.
 They are separate evidence from that incident.
+
+In CI #500 the controller exited in the active SQL case. The harness saw
+a cleanup frame after owner exit, but no final proof. The independent
+absence checks did not run for that case. Its log does not establish a
+cause. The generated handle tests are separate from that incident.
 
 The existing 15-minute native job and fixture/native deadlines remain in force.
 Run the focused native checks with `python3 -B
