@@ -39,6 +39,12 @@ function Get-CommandCases($Prefix){
             'schema-output'=($start+$cleanup+$end)
         }
     }
+    if($script:trialPayload.target.group -ceq 'interruptions'){
+        return [ordered]@{
+            'lost-in-state'=($created+',copy-state,copy-rm,copy-gone'+$end)
+            'lost-in-copy'=($readback+$end)
+        }
+    }
     return [ordered]@{
         'commands-ok'=($readback+',consumer'+$end)
         'base-error'=($first+',closed')
@@ -56,6 +62,8 @@ function Initialize-CommandClient($Model,$Dispatch){
     $Model.DispatchModel=$Dispatch
     $Model.Expected=$data.commands.Clone()
     $Model.Expected['copy-create']=$data.creates[$Model.Fault]
+    $Model.ObservedLoss=0
+    $Model.PersistentRefusal=$false
     $Model.CommandLease=$null
     $Model.UnexpectedCommands=0
     if($data.Contains('schema')){
@@ -168,11 +176,22 @@ function Invoke-NativeBytes($Executable,[string[]]$Arguments,[byte[]]$InputBytes
             ($null -ne $InputBytes) -eq ($step -ceq 'probe-build')) 'target call bounds'
         $reply=Get-CommandReply $m $step $InputBytes
         if(-not $cleanup){
-            # Simulate loss during create, with connectivity back before return.
+            # The external controller can return before the in-flight call ends.
             if($step -ceq 'copy-create' -and $m.Fault -ceq 'commands-loss'){$m.Active=$false}
             if($step -ceq 'schema-create' -and $m.Fault -ceq 'schema-loss'){$m.Active=$false}
             if($step -ceq 'schema-start' -and $m.Fault -ceq 'schema-start-loss'){$m.Active=$false}
+            $interrupt=($step -ceq 'copy-state' -and $m.Fault -ceq 'lost-in-state') -or
+                ($step -ceq 'copy-bytes' -and $m.Fault -ceq 'lost-in-copy')
+            if($interrupt){
+                Assert-Model ($m.Active -and $m.ObservedLoss -eq 0) 'unexpected loss checkpoint'
+                $m.Active=$false
+                $m.ObservedLoss++
+            }
             try{& $ObserveProcess}finally{$m.Active=$true}
+            if($interrupt){
+                Assert-Model ($m.Active -and -not $script:pipe.IsAlive()) 'original source became reusable'
+                $m.PersistentRefusal=$true
+            }
         }
     }
     return @{ExitCode=$reply.Item1;StdoutBytes=$reply.Item2;StderrBytes=$reply.Item3}
@@ -240,6 +259,14 @@ function Invoke-TargetCommands($Publication){
 }
 function Assert-CommandOutcome($Model,$Reason){
     Assert-Model ($null -ne $Model.PeerExit -and $Model.PeerExit -eq 0) 'target peer exit'
+    if($Model.Fault -cin @('lost-in-state','lost-in-copy')){
+        Assert-Model ($Model.ObservedLoss -eq 1 -and $Model.PersistentRefusal -and
+            $Model.Active -and -not $script:pipe.IsAlive()) 'source loss was not permanent'
+        Assert-Model (-not $Model.Trace.Contains('consumer') -and $Model.UnexpectedCommands -eq 0) 'unexpected dispatch after interruption'
+        $remaining=if($Model.Fault -ceq 'lost-in-state'){1}else{0}
+        Assert-Model ($Model.Expected.Count -eq $remaining -and
+            ($remaining -eq 0 -or $Model.Expected.Contains('copy-bytes'))) 'interrupted target cleanup incomplete'
+    }
     if($Model.Trace.Contains('consumer')){
         Assert-Model ([Fleetory.Pilot.AuditImageCustody]::Closed($Model.Target,$Model.Native.Invoke)) 'live target after use'
     }
@@ -271,6 +298,7 @@ function Assert-CommandOutcome($Model,$Reason){
         'base-reused' {'Target image identity reused.'}
         'commands-reused-copy' {'Target copy identity reused.'}
         'commands-loss' {'Target owner lost.'}
+        {$_ -cin @('lost-in-state','lost-in-copy')} {'Public SDK output handoff refused.'}
         'commands-absence' {'Audit container live custody refused: reply.'}
         'commands-ack' {'Public SDK output handoff refused.'}
     }

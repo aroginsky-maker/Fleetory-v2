@@ -621,6 +621,15 @@ process replies. They compare the command vectors with the Python guardian
 and check base diagnostics, duplicate keys, reused identities, transient
 loss during creation, false absence and an invalid acknowledgement.
 
+Two further cases interrupt the controller callback during stopped container
+inspection and during byte retrieval. The external callback returns to a
+healthy state before the simulated native call completes. The original
+source stays revoked. An interruption during inspection prevents the copy
+request. An interruption during retrieval prevents delivery to the consumer.
+Both cases require the exact refusal, removal and absence checks in reverse
+order, and refusal of replay. This pair runs together under the existing
+45-second driver limit. It leaves the eight-case partitions unchanged.
+
 ### Same-image schema handoff
 
 The trusted worker may choose `UseSchema` in place of `UseTarget`. Both

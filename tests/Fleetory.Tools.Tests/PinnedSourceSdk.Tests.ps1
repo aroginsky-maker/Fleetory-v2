@@ -161,6 +161,14 @@ if($DeliverySha256){
                 $names[0] -cne 'postgres-sql-mismatch' -or -not $cases.Contains($names[0])){
                 throw 'Generated PostgreSQL scenario refused.'
             }
+        }elseif($trialPayload.target.group -ceq 'interruptions'){
+            $pair=@('lost-in-state','lost-in-copy')
+            if(-not $commands -or $trialPayload.target.Contains('part') -or
+                $names.Count -ne 2 -or $cases.Count -ne 2 -or
+                -not [Linq.Enumerable]::SequenceEqual([string[]]$names,[string[]]$pair,[StringComparer]::Ordinal) -or
+                -not [Linq.Enumerable]::SequenceEqual([string[]]$cases.Keys,[string[]]$pair,[StringComparer]::Ordinal)){
+                throw 'Generated target interruptions refused.'
+            }
         }else{
             # Each part uses the original eight names and nonces. Reject any
             # mismatch before launching a child or claiming a resource.
@@ -245,6 +253,7 @@ foreach($fault in $cases.Keys){
 }
 if($DeliverySha256){
     $label=if(-not $trialPayload.Contains('target')){'publication and readback'}
+        elseif($trialPayload.target.group -ceq 'interruptions'){'target interruptions'}
         elseif($trialPayload.target.group -ceq 'postgres'){'target postgres'}
         else{'target '+$trialPayload.target.group+' part '+$trialPayload.target.part}
     Write-Output "PASS $($cases.Count) pinned SDK $label transactions"

@@ -134,7 +134,8 @@ class PeerTests(unittest.TestCase):
 
     def drive_delivery(self, payload, expected, cases, label):
         payload['nonces'] = {case: uuid.uuid4().hex for case in cases}
-        if label in ('target commands', 'target schema', 'target schema-cleanup', 'target postgres'):
+        if label in ('target commands', 'target schema', 'target schema-cleanup', 'target postgres',
+                     'target interruptions'):
             self.command_fixture(payload)
         roots = {}
         for case, nonce in payload['nonces'].items():
@@ -146,6 +147,12 @@ class PeerTests(unittest.TestCase):
         if label == 'target postgres':
             self.assertEqual(('postgres-sql-mismatch',), cases)
             self.powershell(b'PASS 1 pinned SDK target postgres transactions',
+                            pinned=True, driver='PinnedSourceSdk.Tests.ps1', delivery=payload)
+        elif label == 'target interruptions':
+            self.assertEqual(('lost-in-state', 'lost-in-copy'), cases)
+            self.assertEqual(cases, tuple(payload['nonces']))
+            self.assertNotIn('part', payload['target'])
+            self.powershell(b'PASS 2 pinned SDK target interruptions transactions',
                             pinned=True, driver='PinnedSourceSdk.Tests.ps1', delivery=payload)
         elif 'target' in payload:
             # Each child has the same ordered plan and its own 45-second limit.
@@ -294,6 +301,9 @@ class PeerTests(unittest.TestCase):
 
     def test_target_generated_postgres(self):
         self.target_group('postgres', ('postgres-sql-mismatch',))
+
+    def test_target_command_interruptions(self):
+        self.target_group('interruptions', ('lost-in-state', 'lost-in-copy'))
 
     def test_target_command_binding(self):
         self.target_group('commands', ('commands-ok', 'base-error', 'base-duplicate', 'base-reused',
