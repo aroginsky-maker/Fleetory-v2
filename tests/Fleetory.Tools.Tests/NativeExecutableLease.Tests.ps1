@@ -118,6 +118,9 @@ try{
 & (Join-Path $PSScriptRoot 'RetainedClientCommitment.Tests.ps1')
 & (Join-Path $PSScriptRoot 'RetainedCoordinatorTicket.Tests.ps1')
 & (Join-Path $PSScriptRoot 'RetainedCoordinatorDispatch.Tests.ps1')
+$inventoryPython=Get-Variable Python -ValueOnly -ErrorAction SilentlyContinue
+if(-not $inventoryPython){$inventoryPython=(Get-Command python -CommandType Application -ErrorAction Stop).Source}
+& (Join-Path $PSScriptRoot 'RetainedSqlPackets.Tests.ps1') -Python $inventoryPython
 & (Join-Path $PSScriptRoot 'RetainedWorkEnvelope.Tests.ps1')
 & (Join-Path $PSScriptRoot 'RetainedProbeArchive.Tests.ps1')
 & (Join-Path $PSScriptRoot 'RetainedProbeReadback.Tests.ps1')

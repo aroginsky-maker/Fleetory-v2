@@ -1,5 +1,9 @@
 #requires -Version 7.3
 # Generated pre-data/COPY fault only, inside the already-owned PostgreSQL target.
+function Get-RetainedLockCheck([string]$Coordinator){
+    return "SELECT count(*) FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE a.datname='fleetory' AND a.usename='postgres' AND a.application_name='"+
+        ('fleetory-restore-lock-'+$Coordinator)+"' AND a.state='active' AND a.wait_event_type='Timeout' AND a.wait_event='PgSleep' AND l.locktype='relation' AND l.mode='AccessExclusiveLock' AND l.granted AND l.relation='platform.audit_events'::regclass;"
+}
 function Start-RetainedRestoreLock{
     Assert-ImmuData ($Flow -ceq 'inflight-restore-exit' -and $meter.schemaRestores -eq 1 -and $meter.restores -eq 0) 'retained-restore-lock-scope'
     $meter.restoreLockApplication='fleetory-restore-lock-'+$plan.nonce
@@ -8,10 +12,9 @@ function Start-RetainedRestoreLock{
     $sql='BEGIN; LOCK TABLE platform.audit_events IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(30); ROLLBACK;'
     $null=Invoke-RetainedPgNative @('exec','-d','-e',('PGAPPNAME='+$meter.restoreLockApplication),$id,'psql','-XqAt',
         '-v','ON_ERROR_STOP=1','-U','postgres','-d','fleetory','-c',$sql)
-    $check="SELECT count(*) FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE a.datname='fleetory' AND a.usename='postgres' AND a.application_name='"+
-        $meter.restoreLockApplication+"' AND a.state='active' AND a.wait_event_type='Timeout' AND a.wait_event='PgSleep' AND l.locktype='relation' AND l.mode='AccessExclusiveLock' AND l.granted AND l.relation='platform.audit_events'::regclass;"
+    $check=Get-RetainedLockCheck $plan.nonce
     for($attempt=0;$attempt -lt 20;$attempt++){
-        $result=Pg-Sql 'fleetory' $check
+        $result=Pg-Sql 'fleetory' 'restore-check' $check
         if($result.Stdout.Trim() -ceq '1'){$meter.restoreLockVerified=$true;break}
         Start-Sleep -Milliseconds 100
     }

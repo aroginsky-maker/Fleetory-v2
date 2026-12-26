@@ -41,6 +41,53 @@ function Get-RetainedDelaySql([string]$Marker){
     return 'SELECT pg_sleep(10) /* '+$Marker+' */;'
 }
 # The catalog has already checked the tails and the full immudb, CLI and probe prefixes.
+# The catalog lives only for this coordinator allocation. Do not serialize password packet commitments.
+function Get-RetainedSqlPin([string]$Database,[byte[]]$Packet){
+    return $Database+'|'+$Packet.Length+'|'+(Get-ImmuDataHash $Packet)
+}
+function New-RetainedSqlPolicy([string]$Coordinator,[string]$Flow,$RuntimeValues){
+    $policy=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $policy.Add('roles','postgres|396|6d2aa488b9345c4319eb84edc3e9eeeb4f0519de7bb4472bcec012bebd529e7a')
+    $policy.Add('create-fleetory','postgres|147|4020bb26d5e0b8433e6f81a86a252c932efc0c7735f920efa693ac62338ca25a')
+    $policy.Add('create-fleetory_signer','postgres|172|8b110bd92df68e543cbff803ce01d28f510f62c71f553e5b2246ff651c09fae0')
+    # stdout from the pinned Python worker includes the print terminator. Match only the host representation.
+    if($IsWindows){
+        $policy.Add('inventory-fleetory','fleetory|50247|d9d38dbe3dd20c585fd37537c8e1bee7d2343ac6b6a8771e973b7c7423033509')
+        $policy.Add('inventory-fleetory_signer','fleetory_signer|17277|5da4b62d2d7d8a98f9fc82337295c11994d01457a816b6f05b5044583b568df0')
+    }else{
+        Assert-ImmuData $IsLinux 'observed-client-sql-platform'
+        $policy.Add('inventory-fleetory','fleetory|50180|d26e558edfb6b650ea541c9999783cba1c635482b6735e5b1fbad2a3a31a97ff')
+        $policy.Add('inventory-fleetory_signer','fleetory_signer|17250|16ae5a1a8c3ef1e21eed1761bd53ce0e24c33306f742dc83ccb48aff24d49154')
+    }
+    if($null -ne $RuntimeValues){
+        Assert-ImmuData ($RuntimeValues -is [Collections.ObjectModel.ReadOnlyDictionary[string,string]]) 'observed-client-sql-config'
+        foreach($runtime in 'fleetory_server','fleetory_signer'){
+            $value=$RuntimeValues['credential:postgres/'+$runtime]
+            Assert-ImmuData ($value -cmatch '^[a-f0-9]{64}\z') 'observed-client-sql-slot'
+            $bytes=[Text.Encoding]::ASCII.GetBytes("ALTER ROLE "+$runtime+" PASSWORD '"+$value+"';")
+            try{$policy.Add(('password-'+$runtime),(Get-RetainedSqlPin postgres $bytes))}
+            finally{[Array]::Clear($bytes,0,$bytes.Length)}
+        }
+        $policy.Add('scram','postgres|137|8a0d5774bb21b4067dfd8cf340d42963ead6b2e9f4aca126c4ca045d08af503f')
+    }
+    if($Flow -ceq 'inflight-restore-exit'){
+        $query=Get-RetainedLockCheck $Coordinator
+        $policy.Add('restore-check',(Get-RetainedSqlPin fleetory ([Text.Encoding]::ASCII.GetBytes($query))))
+    }
+    return [Collections.ObjectModel.ReadOnlyDictionary[string,string]]::new($policy)
+}
+function Assert-RetainedSqlPacket([string[]]$Vector,[byte[]]$Packet,[string]$Purpose,$Policy){
+    # The exact argv check has already separated detached lock, active SQL and non-psql programs.
+    if($Vector -cnotcontains 'PGCLIENTENCODING=UTF8'){
+        Assert-ImmuData ($Purpose.Length -eq 0) 'observed-client-sql-extra-purpose'
+        return
+    }
+    Assert-ImmuData ($Vector.Length -eq 13 -and $Vector[5] -ceq 'psql' -and $Vector[10] -ceq 'postgres' -and
+        $Policy -is [Collections.ObjectModel.ReadOnlyDictionary[string,string]] -and
+        $Policy.ContainsKey($Purpose) -and $null -ne $Packet -and $Packet.Length -gt 0 -and $Packet.Length -le 50247) 'observed-client-sql-purpose'
+    $pin=Get-RetainedSqlPin $Vector[-1] $Packet
+    Assert-ImmuData ([StringComparer]::Ordinal.Equals($Policy[$Purpose],$pin)) 'observed-client-sql-packet'
+}
 function Assert-RetainedWorkInput([string[]]$Vector,[int]$Position,$Dispatch,[byte[]]$Packet){
     $coordinatorNonce=$Dispatch.Coordinator
     $program=$Vector[$Position]

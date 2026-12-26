@@ -96,6 +96,11 @@ function Test-RetainedAuditDispatch {
     },$true))
     if($errors.Count -or $nodes.Count -ne 1){throw 'Expected a single audit dispatcher.'}
     . ([scriptblock]::Create($nodes[0].Extent.Text))
+    $state=@{}
+    function Block-RetainedDispatch($Owner,$Scope){
+        if(-not [object]::ReferenceEquals($Scope,$meter.dispatch)){throw 'Wrong blocked scope.'}
+        $meter.blocks++
+    }
     function Confirm-RetainedLiveWork {$meter.confirmations++}
     function Read-RetainedAuditNamespace {return $id}
     function Assert-RetainedRestoreInput {}
@@ -109,7 +114,7 @@ function Test-RetainedAuditDispatch {
         return $Arguments[2]
     }
     $auditContext=$auditStore=$restorePins=$configuration=$null
-    $meter=@{workContext=@{};workInspections=0;nativeDispatches=0;confirmations=0;deliveries=0}
+    $meter=@{blocks=0;workContext=@{};workInspections=0;nativeDispatches=0;confirmations=0;deliveries=0}
     $meter.dispatch=New-RetainedDispatchBinding ('c'*64) $id ([guid]::NewGuid().ToString('D')) ([guid]::NewGuid().ToString('D'))
     $legacy=@('exec',$id,'sha256sum','/tool/ServerBackendProbe.dll')
     if((Invoke-RetainedAuditNative $legacy) -cne 'sha256sum'){throw 'Unbound hash reply lost.'}
@@ -124,7 +129,7 @@ function Test-RetainedAuditDispatch {
     Refuse {Invoke-RetainedAuditNative $list}
     $null=Invoke-RetainedAuditNative $run
     if($meter.probeChecks -ne 2 -or $meter.deliveries -ne 4 -or $meter.nativeDispatches -ne 4 -or
-        $meter.workInspections -ne 9 -or $meter.confirmations -ne 18){throw 'Audit dispatch counters changed.'}
+        $meter.workInspections -ne 9 -or $meter.confirmations -ne 18 -or $meter.blocks -ne 5){throw 'Audit dispatch counters changed.'}
 }
 Test-RetainedAuditDispatch
 if($denied -ne 69){throw 'Expected five dispatch refusals.'}

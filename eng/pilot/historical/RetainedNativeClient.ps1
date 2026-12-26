@@ -206,13 +206,14 @@ function Confirm-RetainedCoordinatorTicket($Ticket,$Peer,$Clock,[ValidateSet('be
     $Ticket.state='ready'
 }
 # The caller receives only the references needed by the wrapper. The ticket stays with the client.
-function Register-RetainedCoordinator($Owner,$Peer,$Clock,[string]$Flow,[string]$Nonce,[scriptblock]$Observer){
+function Register-RetainedCoordinator($Owner,$Peer,$Clock,[string]$Flow,[string]$Nonce,[scriptblock]$Observer,$RuntimeValues=$null){
     $slot=Get-RetainedDockerSlot $Owner
     Assert-Pair ($null -eq $slot.active -and $null -eq $slot.pending -and $null -ne $Observer -and
         (-not $slot.claimed -or $null -eq $slot.retired)) 'observed-client-registration-scope'
     $ticket=New-RetainedCoordinatorTicket $Peer $Clock $Flow
-    $context=@{peer=$Peer;clock=$Clock}
-    $slot.pending=@{ticket=$ticket;context=$context;observer=$Observer;nonce=$Nonce}
+    $policy=New-RetainedSqlPolicy $Nonce $Flow $RuntimeValues
+    $context=@{peer=$Peer;clock=$Clock;policy=$policy}
+    $slot.pending=@{ticket=$ticket;context=$context;policy=$policy;observer=$Observer;nonce=$Nonce}
     $slot.phase='ready'
     return $context
 }
@@ -233,6 +234,15 @@ function Confirm-RetainedDispatchStatus($Owner,$Scope,$Peer,$Clock,[string]$At,[
         [object]::ReferenceEquals($slot.active.binding,$Scope)) 'observed-client-status-scope'
     Confirm-RetainedCoordinatorTicket $slot.active.controller.ticket $Peer $Clock $At $Observer $Reply
     $slot.phase=$phase
+}
+function Block-RetainedDispatch($Owner,$Scope){
+    # An input refusal after the second status must not leave two usable confirmations.
+    $slot=$null
+    if($script:retainedDockerClients.TryGetValue($Owner,[ref]$slot) -and $null -ne $slot.active -and
+        [object]::ReferenceEquals($slot.active.binding,$Scope)){
+        $slot.phase='spent'
+        $slot.active.controller.ticket.state='spent'
+    }
 }
 function Assert-RetainedLivePair($Active){
     foreach($role in 'postgres','audit'){
@@ -337,12 +347,13 @@ function Complete-RetainedDockerUse([hashtable]$Owner,$Expected,$Target,[switch]
         fullRuntimeInventoryVerified=$false}
 }
 function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$InputBytes,[int]$TimeoutSeconds,[scriptblock]$ObserveProcess,
-    $WorkBinding,[string]$WorkRole,$WorkContext){
+    $WorkBinding,[string]$WorkRole,$WorkContext,[string]$SqlPurpose){
     $active=$Binding.active
     Assert-Pair ($null -ne $active -and [object]::ReferenceEquals($active.binding,$WorkBinding) -and
         ($WorkRole -cmatch '^(postgres|audit)\z') -and $null -ne $active[$WorkRole].store) 'observed-client-live-binding'
     Assert-Pair ([object]::ReferenceEquals($active.controller.observer,$ObserveProcess) -and
-        [object]::ReferenceEquals($active.controller.context,$WorkContext)) 'observed-client-live-controller'
+        [object]::ReferenceEquals($active.controller.context,$WorkContext) -and
+        [object]::ReferenceEquals($active.controller.policy,$WorkContext.policy)) 'observed-client-live-controller'
     $liveId=$active.binding[$WorkRole]
     $probe=$Binding.probePlan
     Assert-Pair ($null -eq $Binding.publication -or $null -ne $probe) 'observed-client-probe-unbound'
@@ -365,6 +376,7 @@ function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$Inpu
             # Reserve space for quotes and escaping around the executable and config directory.
             Assert-Pair (($Binding.path.Length*2+$privateConfig.Length+($command -join ' ').Length+16) -lt 32767) 'observed-client-probe-argv'
         }
+        Assert-RetainedSqlPacket $Arguments $InputBytes $SqlPurpose $active.controller.policy
         Assert-RetainedLivePair $active
         $ticket=$active.controller.ticket
         Confirm-RetainedCoordinatorTicket $ticket $WorkContext.peer $WorkContext.clock dispatch
@@ -390,7 +402,7 @@ function Invoke-ObservedDockerClient($Binding,[string[]]$Arguments,[byte[]]$Inpu
     }finally{[IO.Directory]::Delete($privateConfig,$false)}
 }
 function Invoke-Docker([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$TimeoutSeconds=60,[switch]$AllowFailure,[scriptblock]$ObserveProcess=$null,
-    $WorkBinding=$null,[string]$WorkRole='',$WorkContext=$null){
+    $WorkBinding=$null,[string]$WorkRole='',$WorkContext=$null,[string]$SqlPurpose=''){
     Assert-Pair ($cleaning -or $watch.Elapsed.TotalSeconds -lt 600) 'fixture-deadline'
     $external=Get-Variable -Name retainedExternalController -ValueOnly -ErrorAction SilentlyContinue
     $cleanupCommand=$Arguments.Count -gt 0 -and ($Arguments[0] -cin @('inspect','rm') -or
@@ -398,9 +410,9 @@ function Invoke-Docker([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$Time
     if($null -ne $external -and -not $cleaning -and -not $cleanupCommand){Assert-RetainedControllerPipe $external}
     if($null -ne $ObserveProcess){
         $binding=Get-RetainedDockerSlot $state
-        $result=Invoke-ObservedDockerClient $binding $Arguments $InputBytes $TimeoutSeconds $ObserveProcess $WorkBinding $WorkRole $WorkContext
+        $result=Invoke-ObservedDockerClient $binding $Arguments $InputBytes $TimeoutSeconds $ObserveProcess $WorkBinding $WorkRole $WorkContext $SqlPurpose
     }else{
-        if($null -ne $WorkBinding -or $WorkRole.Length -gt 0 -or $null -ne $WorkContext){
+        if($null -ne $WorkBinding -or $WorkRole.Length -gt 0 -or $null -ne $WorkContext -or $SqlPurpose.Length -gt 0){
             $null=Get-RetainedDockerSlot $state
             throw 'observed-client-observer-required'
         }

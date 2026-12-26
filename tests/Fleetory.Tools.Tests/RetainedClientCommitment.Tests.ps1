@@ -29,14 +29,14 @@ function Invoke-NativeBytes([string]$Executable,[string[]]$Arguments,[byte[]]$In
     Assert-Pair ([string]::Join([char]0,$Arguments) -ceq [string]::Join([char]0,$cli)) 'sink-cli'
     Assert-Pair ($DockerClientEnvironment -and $TimeoutSeconds -eq 15 -and
         [object]::ReferenceEquals($ObserveProcess,$observer) -and
-        [Convert]::ToHexString($InputBytes) -ceq '010203') 'sink-delivery'
+        [Linq.Enumerable]::SequenceEqual[byte]($InputBytes,$statement)) 'sink-delivery'
     $null=& $ObserveProcess
     $script:delivered++
     @{ExitCode=0;Stdout='accepted';Stderr=''}
 }
 function New-Owner { @{Fixture=[guid]::NewGuid().ToString('D');Canaries=@()} }
 function Invoke-Work($state,$Scope=$dispatch,[string]$Role='postgres',[int]$Limit=15,[string[]]$Vector=$workArgs){
-    Invoke-Docker $Vector -InputBytes ([byte[]](1,2,3)) -TimeoutSeconds $Limit -ObserveProcess $observer -WorkBinding $Scope -WorkRole $Role -WorkContext $(if($null -ne $pair){$pair.work})
+    Invoke-Docker $Vector -InputBytes $statement -SqlPurpose create-fleetory -TimeoutSeconds $Limit -ObserveProcess $observer -WorkBinding $Scope -WorkRole $Role -WorkContext $(if($null -ne $pair){$pair.work})
 }
 function Check-Cleanup {
     Assert-Pair ([IO.Directory]::GetFileSystemEntries($root,'observed-client-*').Length -eq 0) 'config-leak'
@@ -57,6 +57,7 @@ $cleaning=$false
 $pair=$null
 $observer={Confirm-DispatchFixture $state $pair -Observation}
 $dispatch=$null
+$statement=[Text.Encoding]::ASCII.GetBytes('CREATE DATABASE fleetory OWNER fleetory_migrator;REVOKE ALL ON DATABASE fleetory FROM PUBLIC;GRANT CONNECT ON DATABASE fleetory TO fleetory_server;')
 $workArgs=@('exec','-i','-e','PGCLIENTENCODING=UTF8',('a'*64),'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres')
 $script:attempts=0
 $script:refusals=0

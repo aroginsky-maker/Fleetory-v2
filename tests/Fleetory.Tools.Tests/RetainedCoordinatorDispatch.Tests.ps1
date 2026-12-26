@@ -11,7 +11,7 @@ foreach($dependency in 'ImmuDataRoundtripPolicy','AuditDataResourceOwnership','h
 $errors=$null
 $source=Join-Path $pilot 'historical/RetainedPostgresTarget.ps1'
 $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$null,[ref]$errors)
-foreach($name in 'Confirm-RetainedLiveWork','Invoke-RetainedPgNative','Invoke-RetainedAuditNative'){
+foreach($name in 'Pg-Sql','Confirm-RetainedLiveWork','Invoke-RetainedPgNative','Invoke-RetainedAuditNative'){
     $definitions=@($ast.FindAll({param($n)
         $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name
     },$true))
@@ -49,13 +49,16 @@ function Assert-RetainedConfigurationInput {
         'copy' {$meter.workContext=$meter.workContext.Clone()}
         'pg-id' {$pair.pg.store.Id='c'*64}
         'audit-id' {$pair.audit.store.Id='c'*64}
+        'sql-byte' {$InputBytes[0]=0}
+        'sql-policy' {$meter.workContext.policy=New-RetainedSqlPolicy $pair.scope.Coordinator complete $null}
     }
 }
 function Invoke-NativeBytes($Executable,$Arguments,$InputBytes,$TimeoutSeconds,[scriptblock]$ObserveProcess,
     [switch]$DockerClientEnvironment,$ExecutableLease){
     $counts.sinks++
     $ExecutableLease.ValidateRequest($Executable)
-    Assert-Pair ($DockerClientEnvironment -and $TimeoutSeconds -eq 15 -and $Arguments[6] -cin 'pg_isready','sha256sum') 'transport'
+    Assert-Pair ($DockerClientEnvironment -and $TimeoutSeconds -eq 15 -and ($Arguments[6] -cin 'pg_isready','sha256sum' -or ($Arguments[9] -ceq 'psql' -and
+        [Text.Encoding]::ASCII.GetString($InputBytes) -ceq $createSql))) 'transport'
     if($fault -cne 'silent'){
         $null=& $ObserveProcess $null ([Threading.CancellationToken]::None)
         $null=& $ObserveProcess $null ([Threading.CancellationToken]::None)
@@ -73,19 +76,23 @@ function Test-Dispatch([string]$Fault,[string]$Expected){
         $pair=New-DispatchFixture $state $pgId $auditId @{} -Callback $callback
         $auditContext=$pair.audit.context
         $auditStore=$pair.audit.store
+        $context=$pair.pg.context
+        $store=$pair.pg.store
+        $client=${function:Invoke-Docker}
         $peer=$pair.work.peer
         $clock=$pair.work.clock
-        $meter=@{workContext=$pair.work;dispatch=$pair.scope;inflightPending=$false;nativeDispatches=0;workInspections=0;
+        $meter=@{workContext=$pair.work;dispatch=$pair.scope;inflightPending=$false;nativeDispatches=0;sql=0;workInspections=0;
             processObservationChecks=0;probePlan=$null;probeChecks=0}
         if($fault -ceq 'control'){
             $null=Invoke-RetainedPgNative $pgCommand
             $null=Invoke-RetainedAuditNative $auditCommand
+            $null=Pg-Sql postgres create-fleetory $createSql
             $proof=$null
             $roles=Close-RetainedDispatch $state $pair.scope ([ref]$proof)
-            Assert-Pair ($roles.postgres -eq 1 -and $roles.audit -eq 1 -and $counts.frames -eq 8 -and
-                $meter.workInspections -eq 2 -and $counts.sinks -eq 2 -and $meter.processObservationChecks -eq 4 -and
-                $proof.projectionBound -and $proof.dispatches -eq 2 -and $proof.workConfirmations -eq 4 -and
-                $proof.resourceChecks -eq 4 -and $proof.observerConfirmations -eq 4) 'bad control'
+            Assert-Pair ($roles.postgres -eq 2 -and $roles.audit -eq 1 -and $counts.frames -eq 12 -and $meter.sql -eq 1 -and
+                $meter.workInspections -eq 3 -and $counts.sinks -eq 3 -and $meter.processObservationChecks -eq 6 -and
+                $proof.projectionBound -and $proof.dispatches -eq 3 -and $proof.workConfirmations -eq 6 -and
+                $proof.resourceChecks -eq 6 -and $proof.observerConfirmations -eq 6) 'bad control'
             return
         }
         $direct=@{WorkBinding=$pair.scope;WorkRole='postgres';WorkContext=$pair.work;ObserveProcess=$callback;TimeoutSeconds=15}
@@ -99,6 +106,11 @@ function Test-Dispatch([string]$Fault,[string]$Expected){
         try{
             switch($fault){
                 'pg-id' {$null=Invoke-RetainedAuditNative $auditCommand}
+                'audit-swap' {$null=Invoke-RetainedAuditNative @('exec',$pgId,'sha256sum','/tool/ServerBackendProbe.dll')}
+                'pg-swap' {$null=Invoke-RetainedPgNative @('exec',$auditId,'pg_isready','-q','-U','postgres')}
+                'sql-byte' {$null=Pg-Sql postgres create-fleetory $createSql}
+                'sql-policy' {$null=Pg-Sql postgres create-fleetory $createSql}
+                'sql-swap' {$null=Pg-Sql postgres create-fleetory_signer $createSql}
                 'early-poll' {Confirm-RetainedLiveWork -Observation}
                 'wrong-observer' {$null=Invoke-Docker $pgCommand @direct}
                 'replay' {$null=Invoke-Docker $pgCommand @direct}
@@ -115,6 +127,7 @@ function Test-Dispatch([string]$Fault,[string]$Expected){
 }
 $watch=[Diagnostics.Stopwatch]::StartNew()
 $cleaning=$false
+$createSql='CREATE DATABASE fleetory OWNER fleetory_migrator;REVOKE ALL ON DATABASE fleetory FROM PUBLIC;GRANT CONNECT ON DATABASE fleetory TO fleetory_server;'
 $pgId='a'*64
 $auditId='b'*64
 $pgCommand=@('exec',$pgId,'pg_isready','-q','-U','postgres')
@@ -130,10 +143,12 @@ try{
         inspection='ticket-handle$';holder='ticket-handle$';cancel='ticket-handle$';output='ticket-handle$'
         copy='live-controller$';'wrong-observer'='live-controller$';'early-poll'='status-scope$'
         'pg-id'='live-id$';'audit-id'='live-id$';projection='ticket-admission$';nul='^Unexpected retained work-status reply'
+        'audit-swap'='owned-target$';'pg-swap'='owned-target$'
+        'sql-byte'='sql-packet$';'sql-policy'='live-controller$';'sql-swap'='sql-packet$'
         replay='ticket-pair$';silent='no-poll$'
     }
     foreach($item in $faults.GetEnumerator()){Test-Dispatch $item.Key $item.Value}
-    Assert-Pair ($faults.Count -eq 17) 'case count'
+    Assert-Pair ($faults.Count -eq 22) 'case count'
 }finally{
     $owned=[IO.DirectoryInfo]::new($root)
     Assert-Pair ($owned.Parent.FullName -ceq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) -and
@@ -142,4 +157,4 @@ try{
     [IO.File]::Delete($inert)
     $owned.Delete($false)
 }
-Write-Output 'RETAINED COORDINATOR DISPATCH PASS: 2 roles, 4 polls, 17 refusals, 17 replay refusals.'
+Write-Output 'RETAINED COORDINATOR DISPATCH PASS: 2 roles, 6 polls, 22 refusals, 22 replay refusals.'

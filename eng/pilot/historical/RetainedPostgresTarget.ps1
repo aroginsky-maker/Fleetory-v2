@@ -98,18 +98,24 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         # Runtime inspection and status transport may have waited: reserve the full 15-second native budget again.
         Assert-ImmuData ($clock.Elapsed.TotalSeconds -lt 75 -and -not $peer.holder.HasExited) 'retained-work-window-after-status'
     }
-    function Invoke-RetainedPgNative([string[]]$Arguments,[byte[]]$InputBytes=$null,[switch]$AllowFailure){
+    function Invoke-RetainedPgNative([string[]]$Arguments,[byte[]]$InputBytes=$null,[switch]$AllowFailure,[string]$SqlPurpose=''){
         Confirm-RetainedLiveWork
         $identifier=Read-RetainedPg
         $meter.workInspections++
         Confirm-RetainedLiveWork
-        Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $identifier -ExpectedRole postgres `
-            -Dispatch $meter['dispatch'] -TimeoutSeconds 15 -InputBytes $InputBytes
-        Assert-RetainedRestoreInput $Arguments $InputBytes $restorePins
-        Assert-RetainedConfigurationInput postgres $Arguments $InputBytes $configuration
+        try{
+            Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $identifier -ExpectedRole postgres `
+                -Dispatch $meter['dispatch'] -TimeoutSeconds 15 -InputBytes $InputBytes
+            Assert-RetainedRestoreInput $Arguments $InputBytes $restorePins
+            Assert-RetainedSqlPacket $Arguments $InputBytes $SqlPurpose $meter.workContext.policy
+            Assert-RetainedConfigurationInput postgres $Arguments $InputBytes $configuration
+        }catch{
+            Block-RetainedDispatch $state $meter.dispatch
+            throw
+        }
         $meter.nativeDispatches++
         return Invoke-Docker $Arguments $InputBytes 15 -AllowFailure:$AllowFailure -ObserveProcess ${function:Observe-RetainedNativeProcess} `
-            -WorkBinding $meter['dispatch'] -WorkRole postgres -WorkContext $meter['workContext']
+            -WorkBinding $meter['dispatch'] -WorkRole postgres -WorkContext $meter['workContext'] -SqlPurpose $SqlPurpose
     }
     function Start-RetainedPgBackend{
         $null=Invoke-RetainedPgNative (@('exec','-d',$identifier,'postgres','-D','/var/lib/postgresql/18/recovery',
@@ -122,19 +128,32 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         }
         Assert-ImmuData $ready 'retained-pg-ready';$meter.bootstrapped=$true
     }
-    function Pg-Sql([ValidateSet('postgres','fleetory','fleetory_signer')][string]$Database,[string]$Sql){
+    function Pg-Sql([ValidateSet('postgres','fleetory','fleetory_signer')][string]$Database,[string]$Purpose,
+        [string]$Sql='',[byte[]]$InventoryPacket=$null){
+        if($Purpose.StartsWith('inventory-',[StringComparison]::Ordinal)){
+            Assert-ImmuData ($Sql.Length -eq 0 -and $null -ne $InventoryPacket) 'retained-inventory-raw'
+            $packet=$InventoryPacket
+        }else{
+            Assert-ImmuData ($null -eq $InventoryPacket -and $Sql.Length -gt 0) 'retained-control-sql'
+            $packet=[Text.Encoding]::UTF8.GetBytes($Sql)
+        }
         $identifier=[Fleetory.Pilot.AuditContainerCustody]::Id($context,$store,$client);$meter.sql++
-        return Invoke-RetainedPgNative @('exec','-i','-e','PGCLIENTENCODING=UTF8',$identifier,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d',$Database) ([Text.Encoding]::UTF8.GetBytes($Sql))
+        return Invoke-RetainedPgNative @('exec','-i','-e','PGCLIENTENCODING=UTF8',$identifier,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d',$Database) $packet -SqlPurpose $Purpose
     }
     function Invoke-RetainedAuditNative([string[]]$Arguments,[byte[]]$InputBytes=$null,[switch]$AllowFailure){
         Confirm-RetainedLiveWork
         $auditId=Read-RetainedAuditNamespace $auditContext $auditStore
         $meter.workInspections++
         Confirm-RetainedLiveWork
-        Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $auditId -ExpectedRole audit `
-            -Dispatch $meter['dispatch'] -TimeoutSeconds 15 -ProbePlan $meter['probePlan'] -InputBytes $InputBytes -ProbeChecks $meter['probeChecks']
-        Assert-RetainedRestoreInput $Arguments $InputBytes $restorePins
-        Assert-RetainedConfigurationInput audit $Arguments $InputBytes $configuration
+        try{
+            Assert-RetainedObservedWorkArguments $Arguments -ExpectedIdentifier $auditId -ExpectedRole audit `
+                -Dispatch $meter['dispatch'] -TimeoutSeconds 15 -ProbePlan $meter['probePlan'] -InputBytes $InputBytes -ProbeChecks $meter['probeChecks']
+            Assert-RetainedRestoreInput $Arguments $InputBytes $restorePins
+            Assert-RetainedConfigurationInput audit $Arguments $InputBytes $configuration
+        }catch{
+            Block-RetainedDispatch $state $meter.dispatch
+            throw
+        }
         $meter.nativeDispatches++
         $reply=Invoke-Docker $Arguments $InputBytes 15 -AllowFailure:$AllowFailure -ObserveProcess ${function:Observe-RetainedNativeProcess} `
             -WorkBinding $meter['dispatch'] -WorkRole audit -WorkContext $meter['workContext']
@@ -144,7 +163,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     function Read-RetainedInventory([ValidateSet('fleetory','fleetory_signer')][string]$database){
         $sql=Invoke-NativeBytes $Python @('-I','-S','-B',(Join-Path $pilot 'historical/retained_source_bootstrap.py'),'inventory','sql','--database',$database) -TimeoutSeconds 10
         Assert-ImmuData ($sql.ExitCode-eq0-and[string]::IsNullOrWhiteSpace($sql.Stderr)) 'retained-pg-readback-sql'
-        $native=Pg-Sql $database $sql.Stdout
+        $native=Pg-Sql $database ('inventory-'+$database) -InventoryPacket $sql.StdoutBytes
         $decoded=Invoke-NativeBytes $Python @('-I','-S','-B',(Join-Path $pilot 'historical/retained_source_bootstrap.py'),'inventory','readback','--database',$database) $native.StdoutBytes 10
         Assert-ImmuData ($decoded.ExitCode-eq0-and[string]::IsNullOrWhiteSpace($decoded.Stderr)) 'retained-pg-readback-parser'
         $value=$decoded.Stdout|ConvertFrom-Json -AsHashtable -Depth 20
@@ -203,7 +222,8 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     try{
         $peer=Open-HistoricalRecoveryCoordinator $Flow
         Enter-HistoricalCoordinatorAllocation $peer
-        $meter.workContext=Register-RetainedCoordinator $state $peer $clock $Flow $plan.nonce ${function:Observe-RetainedNativeProcess}
+        $meter.workContext=Register-RetainedCoordinator $state $peer $clock $Flow $plan.nonce `
+            ${function:Observe-RetainedNativeProcess} -RuntimeValues $(if($serverEnabled){$configuration.Values})
         if($null -ne $AuditStage -and $AuditStage.ContainsKey('AdmissionPeer')){Confirm-RetainedServiceUseLive $AuditStage.AdmissionPeer $peer.cancel.Token}
         $store.Id=Invoke-AuditDataContainerOperation $context $store 'Create' (Get-NativeJournalArguments $store.Session) -TimeoutSeconds 15
         $identifier=Read-RetainedPg
@@ -262,22 +282,22 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
                 $login=if($role-cin@('fleetory_server','fleetory_signer')){'LOGIN'}else{'NOLOGIN'}
                 $roles+='CREATE ROLE '+$role+' '+$login+' NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;'
             }
-            $null=Pg-Sql 'postgres' $roles
+            $null=Pg-Sql 'postgres' 'roles' $roles
             if($serverEnabled){
                 foreach($entry in @(@('fleetory_server','database'),@('fleetory_signer','signer'))){
                     $password=$AuditStage.Material.Secrets[$entry[1]]
                     Assert-ImmuData ($password -cmatch '^[a-f0-9]{64}\z') 'retained-fresh-runtime-password'
                     Assert-RetainedConfigurationValue $configuration ('credential:postgres/'+$entry[0]) $password
-                    $null=Pg-Sql 'postgres' ("ALTER ROLE "+$entry[0]+" PASSWORD '"+$password+"';")
+                    $null=Pg-Sql 'postgres' ('password-'+$entry[0]) ("ALTER ROLE "+$entry[0]+" PASSWORD '"+$password+"';")
                 }
-                $scram=Pg-Sql 'postgres' 'SELECT count(*)=2 AND bool_and(rolpassword LIKE ''SCRAM-SHA-256$%'') FROM pg_authid WHERE rolname IN (''fleetory_server'',''fleetory_signer'');'
+                $scram=Pg-Sql 'postgres' 'scram' 'SELECT count(*)=2 AND bool_and(rolpassword LIKE ''SCRAM-SHA-256$%'') FROM pg_authid WHERE rolname IN (''fleetory_server'',''fleetory_signer'');'
                 Assert-ImmuData ($scram.Stdout.Trim() -ceq 't') 'retained-runtime-scram-hashes'
             }
             foreach($database in @('fleetory','fleetory_signer')){
                 $owner=if($database-ceq'fleetory'){'fleetory_migrator'}else{'fleetory_signer_owner'}
                 $runtime=if($database-ceq'fleetory'){'fleetory_server'}else{'fleetory_signer'}
                 $kind=if($database-ceq'fleetory'){'application-postgres'}else{'signer-postgres'}
-                $null=Pg-Sql 'postgres' ("CREATE DATABASE $database OWNER $owner;REVOKE ALL ON DATABASE $database FROM PUBLIC;GRANT CONNECT ON DATABASE $database TO $runtime;")
+                $null=Pg-Sql 'postgres' ('create-'+$database) ("CREATE DATABASE $database OWNER $owner;REVOKE ALL ON DATABASE $database FROM PUBLIC;GRANT CONNECT ON DATABASE $database TO $runtime;")
                 if($Flow -ceq 'inflight-restore-exit' -and $database -ceq 'fleetory'){
                     $null=Invoke-RetainedPgNative @('exec','-i',$identifier,'pg_restore','--section=pre-data','--exit-on-error',
                         '--single-transaction','--no-password','--role=fleetory_migrator','--username=postgres','--dbname=fleetory') $copy[$kind]
