@@ -134,7 +134,7 @@ try{
     $birth=Get-HistoricalNativeBirth $self
     $peer=@{owner=$self;holder=$self;ownerBirth=$birth;childBirth=$birth;cancel=$token;errorStream=$null;
         nonce=$nonce;codePlanSha256=$code.sha256;payloadSha256=$null;result=$false;closed=$false}
-    $sealed=@{owner=$self;holder=$self;cancel=$token;errorStream=$null;comparison=$binding}
+    $sealed=@{owner=$self;holder=$self;input=$null;output=$null;errorInput=$null;cancel=$token;errorStream=$null;errorDrain=$null;comparison=$binding}
     $script:RetainedServicePeers.Add($peer,$sealed)
     try{
         Denied {Get-RetainedServiceComparisonPins $peer $repo 'python' $nonce} 'comparison-stage'
@@ -213,3 +213,7 @@ try{
     if($resolved -cne $root -or [IO.Path]::GetDirectoryName($resolved) -cne $parent -or [IO.Path]::GetFileName($resolved) -cnotmatch '^fleetory-input-pins-[a-f0-9]{32}\z'){throw 'Fixture cleanup containment failed.'}
     if(Test-Path -LiteralPath $resolved){Remove-Item -LiteralPath $resolved -Recurse -Force}
 }
+
+# Run the two failure suites in separate script scopes after removing the Git fixture.
+& (Join-Path $PSScriptRoot 'RetainedPacketCleanup.Tests.ps1')
+& (Join-Path $PSScriptRoot 'RetainedServiceCleanup.Tests.ps1')

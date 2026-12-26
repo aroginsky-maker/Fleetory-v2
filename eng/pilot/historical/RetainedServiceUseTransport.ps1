@@ -1,12 +1,18 @@
 #requires -Version 7.3
 # Native owner remains this actual PowerShell process. No Docker/resource authority comes from these frames.
-$script:RetainedServicePeers=[Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
-function Assert-RetainedServicePeerObject($Peer){
+# Re-import must not drop an unconfirmed child. Keep failed closes strongly
+# reachable until their exact process and error drain have both finished.
+if($null -eq (Get-Variable -Name RetainedServicePeers -Scope Script -ErrorAction SilentlyContinue)){
+    $script:RetainedServicePeers=[Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
+    $script:RetainedClosingPeers=[Collections.Generic.HashSet[object]]::new([Collections.Generic.ReferenceEqualityComparer]::Instance)
+}
+function Assert-RetainedServicePeerObject($Peer,[switch]$ForClose){
     $sealed=$null
     Assert-ImmuData ($null -ne $Peer -and $script:RetainedServicePeers.TryGetValue($Peer,[ref]$sealed)) 'service-peer-unregistered'
-    foreach($name in @('owner','holder','cancel','errorStream')){
+    foreach($name in @('owner','holder','input','output','errorInput','cancel','errorStream','errorDrain')){
         Assert-ImmuData ([object]::ReferenceEquals($Peer[$name],$sealed[$name])) 'service-peer-replaced-handle'
     }
+    Assert-ImmuData ($ForClose -or -not $script:RetainedClosingPeers.Contains($Peer)) 'service-peer-closing'
 }
 function Assert-RetainedServicePeer($Peer){
     Assert-RetainedServicePeerObject $Peer
@@ -17,9 +23,11 @@ function Assert-RetainedServicePeer($Peer){
     $Peer.cancel.Token.ThrowIfCancellationRequested()
 }
 function Send-RetainedServiceMessage($Peer,$Message){
+    Assert-RetainedServicePeerObject $Peer
     Send-IndependentFrame $Peer.input ([Text.Encoding]::UTF8.GetBytes(($Message|ConvertTo-Json -Depth 8 -Compress))) $Peer.cancel.Token
 }
 function Read-RetainedServiceMessage($Peer){
+    Assert-RetainedServicePeerObject $Peer
     return (Read-IndependentFrame $Peer.output $Peer.cancel.Token 32768)|ConvertFrom-Json -AsHashtable -Depth 12
 }
 # Link the worker list to the catalog actually dispatched. The operator revision
@@ -67,6 +75,11 @@ function Get-RetainedServiceComparisonPins($Peer,[string]$Repository,[string]$Py
 function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[string]$InputRoot,[hashtable]$Metadata,[hashtable]$Commitments,
     [ValidateSet('normal','exit-after-release','exit-on-request','expire-after-restore')][string]$Mode='normal',
     [hashtable]$OriginalExpected=$null){
+    if($script:RetainedClosingPeers.Count){
+        # At most one retry before any new preparation or allocation.
+        Close-RetainedServiceUsePeer (@($script:RetainedClosingPeers)[0])
+        Assert-ImmuData ($script:RetainedClosingPeers.Count -eq 0) 'service-peer-close-pending'
+    }
     $expected=Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent
     Assert-ImmuData ($Repository -ceq $expected -and $Metadata.Count -eq 5) 'service-peer-repository'
     . (Join-Path $PSScriptRoot '../HistoricalAuditInputPins.ps1')
@@ -106,9 +119,10 @@ function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[st
         $header.parent.birthToken -ceq $selfBirth.token -and $header.nonce -ceq $Commitments.nonce) 'service-peer-header-parent'
     $originalClock=[Diagnostics.Stopwatch]::StartNew()
     $peer=@{holder=$null;owner=$self;ownerBirth=$selfBirth;childBirth=$null;originalClock=$originalClock;cancel=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(108));
-        input=$null;output=$null;nonce=$Commitments.nonce;headerSha256=$header.sha256;planSha256=$null;payloadSha256=$null;
+        input=$null;output=$null;errorInput=$null;nonce=$Commitments.nonce;headerSha256=$header.sha256;planSha256=$null;payloadSha256=$null;
         mode=$Mode;codePlanSha256=$code.sha256;codeFiles=$code.files;statusChecks=0;result=$false;closed=$false;errorStream=[Fleetory.Tests.PilotCaptureStream]::new(4096);errorDrain=$null}
-    $sealed=@{comparison=$comparison;owner=$peer.owner;holder=$null;cancel=$peer.cancel;errorStream=$peer.errorStream}
+    $sealed=@{comparison=$comparison;owner=$peer.owner;holder=$null;input=$null;inputClosed=$false;output=$null;errorInput=$null;
+        cancel=$peer.cancel;errorStream=$peer.errorStream;errorDrain=$null}
     $script:RetainedServicePeers.Add($peer,$sealed)
     try{
         $start=New-HistoricalChildStart $Python
@@ -116,11 +130,18 @@ function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[st
         $arguments=@('-I','-S','-B')+$entry+@('--header-sha256',$header.sha256)
         if($original){$arguments+=@('--binding-sha256',$header.bindingSha256)}
         foreach($part in $arguments){$start.ArgumentList.Add($part)}
-        $peer.holder=[Diagnostics.Process]::Start($start);$null=$peer.holder.Handle
+        $peer.holder=[Diagnostics.Process]::Start($start)
         $sealed.holder=$peer.holder
+        $peer.input=$peer.holder.StandardInput.BaseStream
+        $sealed.input=$peer.input
+        $null=$peer.holder.Handle
         $peer.childBirth=Get-HistoricalNativeBirth $peer.holder
-        $peer.input=$peer.holder.StandardInput.BaseStream;$peer.output=$peer.holder.StandardOutput.BaseStream
-        $peer.errorDrain=$peer.holder.StandardError.BaseStream.CopyToAsync($peer.errorStream)
+        $peer.output=$peer.holder.StandardOutput.BaseStream
+        $sealed.output=$peer.output
+        $peer.errorInput=$peer.holder.StandardError.BaseStream
+        $sealed.errorInput=$peer.errorInput
+        $peer.errorDrain=$peer.errorInput.CopyToAsync($peer.errorStream)
+        $sealed.errorDrain=$peer.errorDrain
         if($original){
             Assert-ImmuData ($header.bindingSha256 -cmatch '^[a-f0-9]{64}\z' -and
                 $header.originalPlanSha256 -cmatch '^[a-f0-9]{64}\z') 'original-peer-binding-pins'
@@ -189,7 +210,7 @@ function Complete-RetainedServiceUse($Peer,[byte[]]$Result){
         phase7Complete=$false;planSha256=$Peer.planSha256;resultSha256=$digest;statusChecks=$Peer.statusChecks}
     Assert-RetainedServiceReply $Peer $receipt 'service-peer-result-receipt'
     Send-RetainedServiceMessage $Peer @{kind='close';nonce=$Peer.nonce}
-    $Peer.input.Dispose();$Peer.input=$null
+    Close-RetainedServiceInput $Peer
     Assert-RetainedServiceReply $Peer ([ordered]@{kind='closed';nonce=$Peer.nonce;phase7Complete=$false}) 'service-peer-closed'
     Assert-ImmuData ($Peer.holder.WaitForExit(3500) -and $Peer.holder.ExitCode -eq 0) 'service-peer-exit'
     Assert-HistoricalWitnessEnd $Peer.output $Peer.cancel.Token 'service-peer-trailing-output'
@@ -213,19 +234,45 @@ function Wait-GeneratedRetainedServiceUseExpiry($Peer){
         $Peer.holder.WaitForExit(3500) -and $Peer.holder.ExitCode -ne 0) 'service-peer-original-expiry-exit'
     return $Peer.originalClock.ElapsedMilliseconds
 }
+function Close-RetainedServiceInput($Peer){
+    Assert-RetainedServicePeerObject $Peer -ForClose
+    $sealed=$null
+    Assert-ImmuData ($script:RetainedServicePeers.TryGetValue($Peer,[ref]$sealed)) 'service-peer-unregistered'
+    if($sealed.inputClosed){return}
+    if($null -ne $sealed.input){
+        $sealed.input.Dispose()
+    }elseif($null -ne $sealed.holder -and -not $sealed.holder.HasExited){
+        # Start succeeded but publishing the stream itself failed.
+        $sealed.holder.StandardInput.BaseStream.Dispose()
+    }
+    $Peer.input=$null;$sealed.input=$null;$sealed.inputClosed=$true
+}
 function Close-RetainedServiceUsePeer($Peer){
     if($null -eq $Peer){return}
-    Assert-RetainedServicePeerObject $Peer
+    Assert-RetainedServicePeerObject $Peer -ForClose
+    $null=$script:RetainedClosingPeers.Add($Peer)
+    Close-RetainedServiceInput $Peer
+    $child=$Peer.holder
+    if($null -ne $child){
+        Assert-ImmuData ($child.HasExited -or $child.WaitForExit(3500)) 'service-peer-exit-unverified'
+    }
     try{
-        if($null -ne $Peer.input){$Peer.input.Dispose();$Peer.input=$null}
-        if($null -ne $Peer.holder){
-            Assert-ImmuData ($Peer.holder.HasExited -or $Peer.holder.WaitForExit(3500)) 'service-peer-exit-unverified'
-            if($null -ne $Peer.errorDrain){$null=$Peer.errorDrain.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()}
+        if($null -ne $Peer.errorDrain){
+            $null=$Peer.errorDrain.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
         }
     }finally{
-        if($null -ne $Peer.holder -and $Peer.holder.HasExited){$Peer.holder.Dispose()}
-        $Peer.owner.Dispose();$Peer.cancel.Dispose();$Peer.errorStream.Dispose()
-        $null=$script:RetainedServicePeers.Remove($Peer)
+        if($null -eq $Peer.errorDrain -or $Peer.errorDrain.IsCompleted){
+            $failure=$null
+            # Reading StandardOutput or StandardError leaves the corresponding pipe with this caller.
+            foreach($handle in @($Peer.output,$Peer.errorInput,$child,$Peer.owner,$Peer.cancel,$Peer.errorStream)){
+                if($null -ne $handle){
+                    try{$handle.Dispose()}catch{if($null -eq $failure){$failure=$_}}
+                }
+            }
+            $null=$script:RetainedServicePeers.Remove($Peer)
+            $null=$script:RetainedClosingPeers.Remove($Peer)
+            if($null -ne $failure){throw $failure}
+        }
     }
 }
 

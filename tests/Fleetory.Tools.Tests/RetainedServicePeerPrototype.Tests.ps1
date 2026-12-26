@@ -69,7 +69,12 @@ try{
         actualPowerShellParentBound=$true;actualChildExitVerified=$true;copiedOrReplacedPeersRejected=$rejected;nativeTargetInvoked=$false;originalInputsRead=$false;
         nativeResultAuthenticated=$false;originalExecutorReady=$false;phase7Complete=$false}|ConvertTo-Json -Compress
 }finally{
-    try{Close-RetainedServiceUsePeer $peer}finally{
+    try{
+        Close-RetainedServiceUsePeer $peer
+        if($null -ne $peer){
+            Assert-ImmuData (-not $peer.output.CanRead -and -not $peer.errorInput.CanRead) 'prototype-readers-closed'
+        }
+    }finally{
         if($canaryOwned){
             Assert-ImmuData ([IO.File]::ReadAllText($canary) -ceq '# generated namespace canary') 'prototype-owned-canary-content'
             [IO.File]::Delete($canary)
