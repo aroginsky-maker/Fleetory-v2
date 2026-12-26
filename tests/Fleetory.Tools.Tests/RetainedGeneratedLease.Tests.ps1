@@ -20,9 +20,10 @@ $hash=(Get-HistoricalInputFileHash $exe 67108864).sha256
 $bootstrap=Join-Path $pilot 'historical/retained_source_bootstrap.py'
 $source=(Get-HistoricalInputFileHash $bootstrap 1048576).sha256
 $other='0'*64
+$sampleNonce=[Guid]::NewGuid().ToString('D')
 function New-TestHeader($Pin,[switch]$WrongPlan){
-    $planBytes=[Text.Encoding]::UTF8.GetBytes((@{pythonSha256=$Pin}|ConvertTo-Json -Compress))
-    $control=@{plan=[Convert]::ToBase64String($planBytes);planSha256=(Get-ImmuDataHash $planBytes)}
+    $planBytes=[Text.Encoding]::UTF8.GetBytes((@{pythonSha256=$Pin;root=$repo;nonce=$sampleNonce}|ConvertTo-Json -Compress))
+    $control=@{codePlanSha256=$other;plan=[Convert]::ToBase64String($planBytes);planSha256=(Get-ImmuDataHash $planBytes)}
     if($WrongPlan){$control.planSha256=$other}
     $raw=[Text.Encoding]::UTF8.GetBytes(($control|ConvertTo-Json -Compress))
     return @{sha256=(Get-ImmuDataHash $raw);header=[Convert]::ToBase64String($raw)}
@@ -46,11 +47,25 @@ $checked=Get-RetainedGeneratedHeader $header $hash
 Assert-RetainedGeneratedPlan $checked @{planSha256=$checked.planSha256}
 Test-GeneratedRefusal {Assert-RetainedGeneratedPlan $checked @{planSha256=$other}} ($prefix+'bound-plan')
 Test-GeneratedRefusal {Assert-RetainedGeneratedPlan $checked @{planSha256=@($checked.planSha256)}} ($prefix+'bound-plan')
+# This focused caller opens a real lease but sends a deliberately incomplete control.
+# Only the real generated workflow can confirm a successful preparation and capture.
+function Start-TestPeer($Target,$Holder,$Image,$Digest,$Directory,$Pin,$FrameHash,$PlanHash){
+    $ownerToken=New-RetainedPreparation $Image $Digest $Pin $Directory
+    # Model only the ready state for the malformed test frame. No valid catalog is asserted.
+    $ownerToken.stage='ready'
+    $ownerToken.headerSha256=$Target.headerSha256=$FrameHash
+    $ownerToken.planSha256=$PlanHash
+    $Target.nonce=$checked.nonce
+    $Target.codePlanSha256=$checked.codePlanSha256
+    $ownerToken.control=$checked
+    try{Move-RetainedPreparedPeer $Target $Holder $ownerToken $Directory}
+    finally{Close-RetainedPreparation $ownerToken}
+}
 $subject=@{holder=$null}
 $startChild=${function:New-HistoricalChildStart}
 $slot=@{pythonLease=$null;holder=$null}
-Test-GeneratedRefusal {Start-RetainedGeneratedPeer $subject $slot $exe $hash $repo $other $header.sha256 $checked.planSha256} ($prefix+'launch')
-Test-GeneratedRefusal {Start-RetainedGeneratedPeer $subject $slot $exe $other $repo $source $header.sha256 $checked.planSha256} 'Native executable lease refused.'
+Test-GeneratedRefusal {Start-TestPeer $subject $slot $exe $hash $repo $other $header.sha256 $checked.planSha256} ($prefix+'launch')
+Test-GeneratedRefusal {Start-TestPeer $subject $slot $exe $other $repo $source $header.sha256 $checked.planSha256} 'Native executable lease refused.'
 Assert-ImmuData ($null -eq $slot.holder -and $null -eq $slot.pythonLease) 'generated-no-publish'
 try{
     function New-HistoricalChildStart($Executable){
@@ -58,7 +73,7 @@ try{
         $start.ArgumentList.Add('-c')
         return $start
     }
-    Test-GeneratedRefusal {Start-RetainedGeneratedPeer $subject $slot $exe $hash $repo $source $header.sha256 $checked.planSha256} ($prefix+'command')
+    Test-GeneratedRefusal {Start-TestPeer $subject $slot $exe $hash $repo $source $header.sha256 $checked.planSha256} ($prefix+'command')
     Assert-ImmuData ($null -eq $slot.holder -and $null -ne $slot.pythonLease) 'generated-command-refused'
 }finally{
     ${function:New-HistoricalChildStart}=$startChild
@@ -113,7 +128,7 @@ $slot.inputClosed=$false
 $slot.pythonLease=$null
 $script:RetainedServicePeers.Add($client,$slot)
 try{
-    Start-RetainedGeneratedPeer $client $slot $exe $hash $repo $source $header.sha256 $checked.planSha256
+    Start-TestPeer $client $slot $exe $hash $repo $source $header.sha256 $checked.planSha256
     $child=$client.holder
     Assert-ImmuData ([object]::ReferenceEquals($child,$slot.holder)) 'generated-holder'
     $lease=$slot.pythonLease
@@ -125,7 +140,7 @@ try{
     $pipes=@($client.input,$client.output,$client.errorInput)|ForEach-Object {Get-ObservedPipeHandle $_}
     Assert-RetainedServicePeer $client
     [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($child)
-    Test-GeneratedRefusal {Start-RetainedGeneratedPeer $client $slot $exe $hash $repo $source $header.sha256 $checked.planSha256} ($prefix+'launch')
+    Test-GeneratedRefusal {Start-TestPeer $client $slot $exe $hash $repo $source $header.sha256 $checked.planSha256} ($prefix+'launch')
     $identity=$lease.Describe()
     Assert-ImmuData ($identity.Item1 -ceq $exe -and $identity.Item2 -ceq $hash -and $child.StartInfo.ArgumentList.Count -eq 7 -and
         ($child.StartInfo.ArgumentList -join '|') -ceq (@('-I','-S','-B',$bootstrap,'peer','--header-sha256',$header.sha256) -join '|') -and
@@ -181,4 +196,5 @@ try{
 }finally{Close-RetainedServiceUsePeer $client}
 Assert-HistoricalLeaseReleased $lease
 Assert-ImmuData ($pipes.IsClosed -notcontains $false -and $script:RetainedClosingPeers.Count -eq 0) 'peer-clean'
+& (Join-Path $PSScriptRoot 'RetainedPreparationCases.ps1') -Exe $exe -Hash $hash -Source $source
 Write-Output 'GENERATED SERVICE PEER PASS: 9 initial refusals, 2 startup failures, unbound observation refused, 8 pre-write refusals, 1 send, replay refused, 3 closed pipes.'

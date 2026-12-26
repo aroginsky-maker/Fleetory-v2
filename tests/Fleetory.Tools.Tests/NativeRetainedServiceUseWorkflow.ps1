@@ -23,6 +23,13 @@ function Save-NativePeerObservation($Observed,[string]$Nonce,[string]$Interprete
     Assert-Pair ($Observed.Count -eq 4 -and $Observed.pipes.Count -eq 3 -and
         $Observed.pipes.IsClosed -notcontains $true) 'generated-peer-live-handles'
 }
+function Assert-NativePreparationHandoff($Starts,$Observed){
+    Assert-Pair (($Starts.Keys -join ',') -ceq 'catalog,prepare') 'generated-short-order'
+    foreach($call in $Starts.Values){
+        Assert-Pair ([object]::ReferenceEquals($call.lease,$Observed.lease) -and
+            $call.handles.IsClosed -notcontains $false) 'generated-short-handoff'
+    }
+}
 function Assert-NativePeerReleased($Observed){
     $remaining=$null
     Assert-Pair (-not $script:RetainedServicePeers.TryGetValue($Observed.peer,[ref]$remaining) -and
@@ -65,9 +72,23 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
         if(-not $OriginalPurpose){
             . (Join-Path $PSScriptRoot 'NativePipeHandle.ps1')
             . (Join-Path $PSScriptRoot 'HistoricalOwnerFixture.ps1')
+            $shortStarts=[ordered]@{}
+            $validateShortStart=${function:Assert-PilotPreparationStart}
+            function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha256,$Pipe){
+                & $validateShortStart $Child $Lease $Root $Stage $BootstrapSha256 $Pipe
+                $expectedRoot=if($Stage -ceq 'catalog'){$repo}else{$InputRoot}
+                Assert-Pair ([StringComparer]::Ordinal.Equals($Root,$expectedRoot)) 'generated-short-root'
+                $handles=@($Pipe,$Child.StandardOutput.BaseStream,$Child.StandardError.BaseStream) |
+                    ForEach-Object {Get-ObservedPipeHandle $_}
+                Assert-Pair ($handles.Count -eq 3 -and $handles.IsClosed -notcontains $true) 'generated-short-open'
+                $shortStarts.Add($Stage,@{lease=$Lease;handles=$handles})
+            }
         }
         $afterCapture={
-            if(-not $OriginalPurpose){Save-NativePeerObservation $observedPeer $fixture $Python}
+            if(-not $OriginalPurpose){
+                Save-NativePeerObservation $observedPeer $fixture $Python
+                Assert-NativePreparationHandoff $shortStarts $observedPeer
+            }
             foreach($relative in $Metadata.generatedPaths.Values){
                 $path=Join-Path $InputRoot $relative
                 $null=Get-ProviderOrdinaryItem $path
@@ -101,6 +122,7 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
             Assert-NativePeerReleased $observedPeer
             Assert-Pair ($result.actualChildExitVerified -and $result.admissionLossAfterPgRestoreVerified -eq $loss -and
                 $result.admissionOriginalExpiryVerified -eq $expiry) 'generated-peer-outcome'
+            Write-Host "GENERATED PREPARATION PASS $mode catalog, prepare and peer used one lease, 6 preparation pipes closed."
             Write-Host "GENERATED PEER BINDING PASS $mode interpreter and plan bound, 3 pipes and lease released."
         }
         $result.generatedDockerCommitment=$dockerCommitment

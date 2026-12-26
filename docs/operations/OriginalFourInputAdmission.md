@@ -129,12 +129,21 @@ nor full recovery after host loss.
 
 #### Generated service peer
 
-For the generated service rehearsal, the controller measures the resolved Python
-executable before preparation. It checks the header and nested plan digests and
-requires the plan to name that executable digest. The long-lived peer starts
-through an executable lease with a fixed bootstrap, argument list and input
-directory. Before the first write the controller rechecks the registered pipes,
-launch settings, bootstrap hash, frame bytes and plan digest. One write attempt
+For the generated service rehearsal, the controller holds one Python executable
+from the catalog call through preparation and the long-lived peer. The two
+short-lived children accept only the fixed catalog and peer preparation commands.
+Each keeps its 20-second deadline. The input limits are 262144 and 184320 bytes
+respectively and each output is capped at 262144 bytes. A start check compares
+the registered process, bootstrap digest, command, working directory and input
+pipe before writing the unmodified request. The controller supplies an absolute
+directory for each child and leaves the process-wide directory untouched.
+
+The controller verifies the prepared header and nested plan against the held
+interpreter. The peer receives the same lease only after both short calls succeed
+in order and the header, plan and working directory still match. An interrupted
+call cannot be replayed. Before the first peer write the controller rechecks
+the registered pipes, launch settings, bootstrap hash, frame bytes and plan
+digest. One write attempt
 consumes the send, even on failure. The child must confirm the same plan and
 header together with the existing process and code identities.
 
@@ -146,12 +155,17 @@ three pipes and the lease. A child whose exit remains unverified retains its
 registration and lease for bounded cleanup. The 108-second cancellation, 3500 ms
 exit wait and three-second drain limits remain in force.
 
-The native generated runs observe the live registration after capture and check
-the same handles, drain and lease after cleanup in normal, requested-exit and
-expiry modes. The original-purpose path retains its separate binding frame before
-the header. The catalog and preparation processes are outside the long-lived
-lease. A measured bootstrap can still change between checks. These tests attest
-neither complete runtime provenance nor readiness to admit protected inputs.
+In normal, requested-exit and expiry modes the native generated tests record
+both starts before writing, check the six short-lived pipes closed and compare
+both lease references with the live peer after capture. They verify the same
+peer handles, drain and lease after cleanup. The original-purpose path retains its separate binding frame before
+the header. The focused test also runs `RetainedPreparationCases.ps1`. Its two
+malformed controls, 32 profile refusals and 14 interrupted starts exercise both
+short commands. It checks 48 closed handles and two blocked continuations. A mismatch in the
+nested directory, nonce or catalog digest prevents handoff. A failed parent
+identity check releases the process handle before registration.
+A measured bootstrap can still change between checks. These tests attest neither
+complete runtime provenance nor readiness to admit protected inputs.
 
 #### Direct inventory and audit children
 

@@ -37,7 +37,50 @@ function Stop-PilotNativeExchange($Child, [object[]]$Transfers) {
     if (-not $terminated) { throw 'Native child or transfer termination unconfirmed.' }
 }
 
-function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]] $InputBytes = $null, [int] $TimeoutSeconds = 90, [scriptblock] $ObserveProcess = $null, [switch] $ClassicDockerEnvironment, [switch] $DockerClientEnvironment, [object] $ExecutableLease = $null, [int] $OutputLimit = 67108864, [switch] $ObserveBeforeInput, [switch] $DirectPython) {
+function Get-PilotPreparationArguments([string]$Stage, [string]$BootstrapSha256) {
+    $scriptFile=Join-Path $PSScriptRoot 'historical/retained_source_bootstrap.py'
+    if ($Stage -cnotin @('catalog','prepare') -or $BootstrapSha256 -cnotmatch '^[a-f0-9]{64}\z' -or
+        (Get-HistoricalInputFileHash $scriptFile 1048576).sha256 -cne $BootstrapSha256) {
+        throw 'Retained preparation bootstrap refused.'
+    }
+    $fixed=@('-I','-S','-B',$scriptFile)
+    if ($Stage -ceq 'catalog') { return $fixed+@('catalog') }
+    return $fixed+@('peer','--prepare')
+}
+
+function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha256,$Pipe) {
+    [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($Child)
+    $info=$Child.StartInfo
+    $expected=Get-PilotPreparationArguments $Stage $BootstrapSha256
+    if ($info.UseShellExecute -or -not $info.RedirectStandardInput -or -not $info.RedirectStandardOutput -or
+        -not $info.RedirectStandardError -or -not [string]::IsNullOrEmpty($info.Arguments) -or
+        -not [StringComparer]::Ordinal.Equals($info.WorkingDirectory,$Root) -or
+        -not [StringComparer]::Ordinal.Equals($info.FileName,$Lease.GetLaunchPath()) -or
+        -not [object]::ReferenceEquals($Pipe,$Child.StandardInput.BaseStream) -or
+        $info.ArgumentList.Count -ne $expected.Count) { throw 'Retained preparation start refused.' }
+    for ($i=0;$i -lt $expected.Count;$i++) {
+        if (-not [StringComparer]::Ordinal.Equals($info.ArgumentList[$i],$expected[$i])) {
+            throw 'Retained preparation command refused.'
+        }
+    }
+}
+
+function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]] $InputBytes = $null, [int] $TimeoutSeconds = 90, [scriptblock] $ObserveProcess = $null, [switch] $ClassicDockerEnvironment, [switch] $DockerClientEnvironment, [object] $ExecutableLease = $null, [int] $OutputLimit = 67108864, [switch] $ObserveBeforeInput, [switch] $DirectPython, [string] $RetainedPreparation, [string] $BootstrapSha256, [string] $RetainedRoot) {
+    $preparing=$PSBoundParameters.ContainsKey('RetainedPreparation')
+    if ($preparing -or $PSBoundParameters.ContainsKey('BootstrapSha256') -or $PSBoundParameters.ContainsKey('RetainedRoot')) {
+        if (-not $preparing -or $null -ne $Arguments -or $null -ne $ObserveProcess -or $ObserveBeforeInput -or
+            $ClassicDockerEnvironment -or $DockerClientEnvironment -or $DirectPython -or
+            $TimeoutSeconds -ne 20 -or $OutputLimit -ne 262144 -or
+            $null -eq $ExecutableLease -or $null -eq $InputBytes -or $InputBytes.Length -eq 0 -or
+            $InputBytes.Length -gt 262144 -or ($RetainedPreparation -ceq 'prepare' -and $InputBytes.Length -gt 184320)) {
+            throw 'Retained preparation profile refused.'
+        }
+        $Arguments=Get-PilotPreparationArguments $RetainedPreparation $BootstrapSha256
+        if (-not [IO.Path]::IsPathFullyQualified($RetainedRoot) -or
+            -not [StringComparer]::Ordinal.Equals([IO.Path]::GetFullPath($RetainedRoot),$RetainedRoot) -or
+            -not (Get-ProviderOrdinaryItem $RetainedRoot).PSIsContainer) { throw 'Retained preparation root refused.' }
+        $InputBytes=$InputBytes.Clone()
+    }
     if ($ObserveBeforeInput -and $null -eq $ObserveProcess) { throw 'Pre-input check requires an observer.' }
     if($OutputLimit -lt 1 -or $OutputLimit -gt 67108864){throw 'Native output limit outside original bound.'}
     if ($ClassicDockerEnvironment -and $DockerClientEnvironment) { throw 'Native Docker environment modes are mutually exclusive.' }
@@ -48,7 +91,7 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
     }
     $start = [Diagnostics.ProcessStartInfo]::new()
     if ($null -ne $ExecutableLease) {
-        if ((-not $DockerClientEnvironment -and -not $ClassicDockerEnvironment -and -not $DirectPython) -or $ExecutableLease -isnot [Fleetory.Pilot.NativeExecutableLease]) { throw 'Native executable lease profile refused.' }
+        if ((-not $DockerClientEnvironment -and -not $ClassicDockerEnvironment -and -not $DirectPython -and -not $preparing) -or $ExecutableLease -isnot [Fleetory.Pilot.NativeExecutableLease]) { throw 'Native executable lease profile refused.' }
         # Check the requested path and issue the held path in one lease operation.
         $start.FileName = $ExecutableLease.GetLaunchPath($Executable)
     } else { $start.FileName = $Executable }
@@ -59,7 +102,8 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
     $start.RedirectStandardInput = $true
     if ($TimeoutSeconds -lt 1 -or $TimeoutSeconds -gt 120) { throw 'Native process timeout is outside bounds.' }
     if ($null -ne $InputBytes -and $InputBytes.Length -gt 67108864) { throw 'Native process input is outside bounds.' }
-    if ($ClassicDockerEnvironment -or $DockerClientEnvironment -or $DirectPython) {
+    if ($preparing) { $start.WorkingDirectory=$RetainedRoot }
+    if ($ClassicDockerEnvironment -or $DockerClientEnvironment -or $DirectPython -or $preparing) {
         $start.Environment.Clear()
         if ($IsWindows) { $start.Environment['SystemRoot'] = [Environment]::GetEnvironmentVariable('SystemRoot') }
         if ($ClassicDockerEnvironment) { $start.Environment['DOCKER_BUILDKIT'] = '0' }
@@ -73,7 +117,7 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
     $stdout = [Fleetory.Tests.PilotCaptureStream]::new($OutputLimit)
     $stderr = [Fleetory.Tests.PilotCaptureStream]::new(1048576)
     $stopwatch = [Diagnostics.Stopwatch]::StartNew()
-    $observationCancel = if ($null -ne $ObserveProcess) { [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSeconds)) } else { $null }
+    $observationCancel = if ($preparing -or $null -ne $ObserveProcess) { [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSeconds)) } else { $null }
     $processStarted = $false
     $operationFailure = $null
     $stdinStream = $null
@@ -93,6 +137,12 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
         $stderrTask = $stderrReader.CopyToAsync($stderr)
         if ($ObserveBeforeInput -or ($null -ne $InputBytes -and $InputBytes.Length -gt 0)) {
             $stdinStream = $process.StandardInput.BaseStream
+        }
+        if ($preparing) {
+            $observationCancel.Token.ThrowIfCancellationRequested()
+            Assert-PilotPreparationStart $process $ExecutableLease $RetainedRoot $RetainedPreparation $BootstrapSha256 $stdinStream
+            [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($process)
+            $observationCancel.Token.ThrowIfCancellationRequested()
         }
         if ($ObserveBeforeInput) {
             $null = & $ObserveProcess $process $observationCancel.Token
