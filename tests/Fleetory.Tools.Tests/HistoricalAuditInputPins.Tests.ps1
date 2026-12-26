@@ -59,6 +59,33 @@ try{
     Check ($sourceBytes -eq $withSources.bytes -and -not $withSources.executionContinuityVerified -and -not $withSources.softwareOriginAuthenticated)
     $second=Get-HistoricalAuditCodeSnapshot $repo
     Check ($second.sha256 -cne $pin.sha256 -and $second.revision -cne $pin.revision)
+    $workers=@('eng/pilot/historical_audit_observation.py','eng/pilot/audit_observation.py',
+        'eng/pilot/audit_process_fence.py','eng/pilot/audit_process_posix.py',
+        'eng/pilot/audit_process_windows.py','eng/pilot/audit_control_identity.py',
+        'eng/pilot/recovery_files.py','eng/pilot/fresh_server_pair.py','eng/pilot/audit_archive.py',
+        'eng/pilot/historical/retained_source_bootstrap.py')
+    Check (((Get-HistoricalComparisonSources) -join ',') -ceq ($workers -join ','))
+    foreach($name in $workers){Write-Fixture $name ('fixture '+$name)}
+    Git-Fixture (@('add','--')+$workers[0..8])
+    Refused {Get-HistoricalAuditCodeSnapshot $repo -IncludeComparisonWorkerPins}
+    Git-Fixture @('add','--',$workers[9])
+    $workerSnapshot=Get-HistoricalAuditCodeSnapshot $repo -IncludeComparisonWorkerPins -IncludeSourcePins
+    $workerHashes=@(foreach($name in $workers){
+        $digest=(Get-FileHash -LiteralPath (Join-Path $repo $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+        Check ($workerSnapshot.sourcePins[$name].sha256 -ceq $digest)
+        $digest
+    })
+    Check ($workerSnapshot.comparisonSourcePins -ceq ($workerHashes -join ','))
+    Check ((Get-HistoricalComparisonPins $repo) -ceq $workerSnapshot.comparisonSourcePins)
+    Assert-HistoricalComparisonPins $repo $workerSnapshot.comparisonSourcePins
+    Write-Fixture $workers[9] 'changed bootstrap'
+    Refused {Assert-HistoricalComparisonPins $repo $workerSnapshot.comparisonSourcePins}
+    $updatedWorkers=Get-HistoricalAuditCodeSnapshot $repo -IncludeComparisonWorkerPins -IncludeSourcePins
+    $newDigest=(Get-FileHash -LiteralPath (Join-Path $repo $workers[9]) -Algorithm SHA256).Hash.ToLowerInvariant()
+    Check ($newDigest -cne $workerHashes[9] -and $updatedWorkers.sourcePins[$workers[9]].sha256 -ceq $newDigest)
+    $workerHashes[9]=$newDigest
+    Check ($updatedWorkers.comparisonSourcePins -ceq ($workerHashes -join ','))
+    Check ($updatedWorkers.sha256 -cne $workerSnapshot.sha256 -and $updatedWorkers.revision -ceq $workerSnapshot.revision)
     $probeFiles=@('ServerBackendProbe.dll','ServerBackendProbe.deps.json','ServerBackendProbe.runtimeconfig.json','dependency.dll','probe.pdb','nested/resource.dll')
     foreach($name in $probeFiles){Write-Fixture $name ('published '+$name) $bundle}
     $bundlePin=Get-HistoricalProbeBundle $bundle

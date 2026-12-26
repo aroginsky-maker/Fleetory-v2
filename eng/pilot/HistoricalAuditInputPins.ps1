@@ -24,6 +24,23 @@ function Get-HistoricalInputFileHash([string]$Path,[long]$Limit){
         return @{bytes=$count;sha256=[Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()}
     }finally{if($null -ne $hash){$hash.Dispose()};if($null -ne $stream){$stream.Dispose()}}
 }
+# Ordered like SOURCES in historical_audit_observation.py. Keep the bootstrap last.
+function Get-HistoricalComparisonSources {
+    return @('eng/pilot/historical_audit_observation.py','eng/pilot/audit_observation.py',
+        'eng/pilot/audit_process_fence.py','eng/pilot/audit_process_posix.py',
+        'eng/pilot/audit_process_windows.py','eng/pilot/audit_control_identity.py',
+        'eng/pilot/recovery_files.py','eng/pilot/fresh_server_pair.py',
+        'eng/pilot/audit_archive.py','eng/pilot/historical/retained_source_bootstrap.py')
+}
+function Get-HistoricalComparisonPins([string]$Repository){
+    $pins=foreach($name in Get-HistoricalComparisonSources){
+        (Get-HistoricalInputFileHash (Join-Path $Repository $name) 1048576).sha256
+    }
+    return $pins -join ','
+}
+function Assert-HistoricalComparisonPins([string]$Repository,[string]$Expected){
+    Assert-ImmuData ((Get-HistoricalComparisonPins $Repository) -ceq $Expected) 'controller-comparison-source-drift'
+}
 function Get-HistoricalAuditCodeSnapshot([string]$Repository,[string]$Git='git',[switch]$IncludeComparisonWorkerPins,[switch]$IncludeSourcePins){
     $root=Get-ProviderOrdinaryItem $Repository
     Assert-ImmuData ($root.PSIsContainer -and $root.FullName -ceq $Repository) 'controller-code-root'
@@ -42,11 +59,7 @@ function Get-HistoricalAuditCodeSnapshot([string]$Repository,[string]$Git='git',
     Assert-ImmuData ($names.Count -gt $roots.Count -and $names.Count -le 768) 'controller-code-count'
     $ordered=[string[]]@($names);[Array]::Sort($ordered,[StringComparer]::Ordinal)
     $lines=[Text.StringBuilder]::new("fleetory.historical.native-controller-code.v2`n$revision`n")
-    $comparisonSources=@('eng/pilot/historical_audit_observation.py','eng/pilot/audit_observation.py',
-        'eng/pilot/audit_process_fence.py','eng/pilot/audit_process_posix.py',
-        'eng/pilot/audit_process_windows.py','eng/pilot/audit_control_identity.py',
-        'eng/pilot/recovery_files.py','eng/pilot/fresh_server_pair.py',
-        'eng/pilot/audit_archive.py')
+    $comparisonSources=Get-HistoricalComparisonSources
     $selected=@{}
     $sourcePins=@{}
     [long]$total=0

@@ -42,6 +42,65 @@ class HistoricalObservationTests(unittest.TestCase):
         with self.assertRaises((ValueError, TypeError, KeyError)):
             self.observe()
 
+    def test_history_launch_binds_bootstrap_and_preserves_child_protocols(self):
+        from contextlib import ExitStack, nullcontext
+
+        names = ('historical_audit_observation', 'audit_observation', 'audit_process_fence',
+                 'audit_process_posix', 'audit_process_windows', 'audit_control_identity',
+                 'recovery_files', 'fresh_server_pair', 'audit_archive',
+                 'historical/retained_source_bootstrap')
+        self.assertEqual(policy.SOURCES, names)
+        bootstrap = policy.DIRECTORY / 'historical' / 'retained_source_bootstrap.py'
+        digests = tuple(H(name.encode('ascii')) for name in names)
+        calls = []
+
+        def pin(path, digest, executable=False):
+            calls.append((path, digest, executable))
+            return nullcontext(SimpleNamespace(path=path))
+
+        engine = SimpleNamespace(PinnedFile=pin, environment=lambda tool: None)
+        with ExitStack() as held:
+            for invalid in (digests[:-1], digests + (digests[-1],)):
+                with self.assertRaises(ValueError):
+                    policy._hold(held, engine, H(b'python'), invalid)
+            calls.clear()
+            tool, pins = policy._hold(held, engine, H(b'python'), digests)
+            self.assertEqual(len(pins), 10)
+            self.assertEqual(calls[-1], (bootstrap, digests[-1], False))
+            with self.assertRaises(ValueError):
+                policy._history_command(engine, tool, pins[:-1], '--child', 'observe')
+
+            expected = policy.core.canonical(self.expected)
+            observed = policy.core.canonical(self.observed)
+            request = policy.core.canonical(dict(
+                expectedBase64=vectors.B(expected),
+                expectedSha256=H(expected),
+                observedBase64=vectors.B(observed)))
+            frame = policy._creator_frame
+            bound = NONCE.encode('ascii')
+            cases = (
+                ('--child', 'observe', frame(request), None),
+                ('--independent-controller', NONCE, frame(expected) + frame(b'replay') + frame(b'refuse'),
+                 (policy.READY, policy.OBSERVE_REQUEST, policy.OBSERVE_REQUEST, b'refused')),
+                ('--recovery-coordinator', NONCE,
+                 frame(b'admit:' + bound) + frame(b'unavailable:' + bound) + frame(policy.ALLOCATION_REFUSED),
+                 (policy.READY, b'acquire:' + bound, b'retry:' + bound, policy.ALLOCATION_REFUSED)),
+            )
+            for mode, value, payload, replies in cases:
+                with self.subTest(mode=mode):
+                    command = policy._history_command(engine, tool, pins, mode, value)
+                    self.assertIs(command.executable, tool)
+                    self.assertEqual(command.arguments, (
+                        '-I', '-S', '-B', str(bootstrap), 'historical-observation', mode, value))
+                    child = subprocess.run([tool.path, *command.arguments], cwd=command.directory,
+                                           input=payload, capture_output=True, timeout=10)
+                    self.assertEqual((child.returncode, child.stderr), (0, b''))
+                    if replies is None:
+                        self.assertTrue(child.stdout.startswith(policy.READY))
+                        self.assertEqual(json.loads(child.stdout[len(policy.READY):]), self.observe())
+                    else:
+                        self.assertEqual(child.stdout, b''.join(map(frame, replies)))
+
     def test_builder_preserves_source_binding_and_fixed_readonly_scope(self):
         scope = self.expected['comparison']
         self.assertEqual(scope['profile'], policy.PROFILE)

@@ -3,7 +3,7 @@
 function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hashtable]$Payload,[hashtable]$Expected,
     [ValidateSet('complete','after-acquire','lease-expired','after-work','lease-after-work','inspection-exit','inflight-sql-exit','inflight-restore-exit')][string]$Flow='complete',$AuditStage=$null){
     $pilot=Join-Path $Repository 'eng/pilot'
-    foreach($helper in @('HistoricalRecoveryCoordinator.ps1','HistoricalRecoveryInFlight.ps1')){. (Join-Path $pilot $helper)}
+    foreach($helper in @('HistoricalAuditInputPins.ps1','HistoricalRecoveryCoordinator.ps1','HistoricalRecoveryInFlight.ps1')){. (Join-Path $pilot $helper)}
     . (Join-Path $Repository 'tests/Fleetory.Tools.Tests/NativeAuditDataFixture.ps1')
     . (Join-Path $pilot 'historical/RetainedAuditNamespace.ps1')
     . (Join-Path $pilot 'historical/RetainedCoupledAudit.ps1')
@@ -19,9 +19,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     }
     $plan=@{nonce=[Guid]::NewGuid().ToString('D')}
     $comparisonPython=$Python;$comparisonPythonHash=Get-ImmuDataHash ([IO.File]::ReadAllBytes($Python))
-    $workerNames=@('historical_audit_observation','audit_observation','audit_process_fence','audit_process_posix',
-        'audit_process_windows','audit_control_identity','recovery_files','fresh_server_pair','audit_archive')
-    $codeSnapshot=@{comparisonSourcePins=($workerNames|ForEach-Object {(Get-FileHash -LiteralPath (Join-Path $pilot ($_+'.py')) -Algorithm SHA256).Hash.ToLowerInvariant()}) -join ','}
+    $codeSnapshot=@{comparisonSourcePins=(Get-HistoricalComparisonPins $Repository)}
     $copy=@{};$captureJson=$Payload.capture|ConvertTo-Json -Depth 12 -Compress
     $capturePin=Get-ImmuDataHash ([Text.Encoding]::UTF8.GetBytes($captureJson))
     Assert-ImmuData ($Payload.schema -ceq 'fleetory.retained-service-private-payload.v1' -and $Payload.executionAuthorized -eq $false -and
@@ -61,6 +59,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
     $meter.externalLoss=$false;$meter.externalLateWorkRefusals=0;$meter.externalSnapshot=$null
     $clock=[Diagnostics.Stopwatch]::StartNew();$inventories=@{}
     function New-IndependentControllerStart([string]$ModeFlow,[string]$Mode){
+        Assert-HistoricalComparisonPins $Repository $codeSnapshot.comparisonSourcePins
         $start=New-HistoricalChildStart $comparisonPython
         $start.WorkingDirectory=$pilot
         foreach($part in @('-I','-S','-B',(Join-Path $pilot 'historical/retained_source_bootstrap.py'),'historical-observation',$Mode,$ModeFlow,

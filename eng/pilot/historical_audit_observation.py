@@ -134,7 +134,7 @@ def run():
 DIRECTORY = Path(__file__).resolve().parent
 SOURCES = ('historical_audit_observation', 'audit_observation',
            'audit_process_fence', 'audit_process_posix', 'audit_process_windows',
-           'audit_control_identity', 'recovery_files', 'fresh_server_pair', 'audit_archive')
+           'audit_control_identity', 'recovery_files', 'fresh_server_pair', 'audit_archive', 'historical/retained_source_bootstrap')
 OPERATIONS = ('build', 'observe')
 FAULTS = ('none', 'early-eof', 'abrupt-exit')
 READY = b'fleetory historical comparison ready\n'
@@ -203,6 +203,14 @@ def _hold(held, engine, executable_pin, source_pins):
     return tool, pins
 
 
+def _history_command(engine, tool, pins, mode, value):
+    bootstrap = pins[-1].path
+    packet.require(bootstrap == DIRECTORY / 'historical' / 'retained_source_bootstrap.py')
+    return SimpleNamespace(executable=tool,
+        arguments=('-I', '-S', '-B', str(bootstrap), 'historical-observation', mode, value),
+        directory=DIRECTORY, env=engine.environment(tool))
+
+
 def _await_ready(engine, child, fence, pumps, start):
     while len(pumps.stdout) < len(READY):
         engine._check_deadline(start, WORK_LIMIT_SECONDS)
@@ -218,8 +226,7 @@ def _run_worker(engine, operation, fault, request, executable_pin, source_pins):
     child = fence = pumps = None
     with ExitStack() as held:
         tool, pins = _hold(held, engine, executable_pin, source_pins)
-        command = SimpleNamespace(executable=tool, arguments=('-I', '-S', '-B', str(pins[0].path), '--child', operation),
-                                  directory=DIRECTORY, env=engine.environment(tool))
+        command = _history_command(engine, tool, pins, '--child', operation)
         try:
             child = engine._spawn(command)
             fence = engine._create_fence(child)
@@ -511,9 +518,7 @@ def _run_history_peer(engine, nonce, executable_pin, source_pins, mode, dialog, 
     child = fence = link = end = None
     with ExitStack() as held:
         tool, pins = _hold(held, engine, executable_pin, source_pins)
-        command = SimpleNamespace(executable=tool,
-            arguments=('-I', '-S', '-B', str(pins[0].path), mode, nonce),
-            directory=DIRECTORY, env=engine.environment(tool))
+        command = _history_command(engine, tool, pins, mode, nonce)
         try:
             child = engine._spawn(command)
             fence = engine._create_fence(child)
