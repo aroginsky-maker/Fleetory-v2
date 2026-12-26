@@ -101,6 +101,41 @@ class HistoricalObservationTests(unittest.TestCase):
                     else:
                         self.assertEqual(child.stdout, b''.join(map(frame, replies)))
 
+    def test_owner_refuses_each_changed_pin_before_ready(self):
+        # Terminate the positive control before either side can request a resource.
+        sources = [policy.DIRECTORY / (name + '.py') for name in policy.SOURCES]
+        pins = [H(path.read_bytes()) for path in [Path(sys.executable), *sources]]
+        bootstrap = policy.DIRECTORY / 'historical' / 'retained_source_bootstrap.py'
+
+        def launch(digests):
+            return subprocess.run(
+                [sys.executable, '-I', '-S', '-B', str(bootstrap), 'historical-observation',
+                 '--recovery-owner', 'before-acquire', NONCE, digests[0], ','.join(digests[1:])],
+                input=policy._creator_frame(b'terminate'), capture_output=True, timeout=10)
+
+        self.assertEqual(len(pins), 11)
+        result = launch(pins)
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        output = io.BytesIO(result.stdout)
+        self.assertEqual(policy._creator_read(output), b'ready:' + NONCE.encode('ascii'))
+        proof = json.loads(policy._creator_read(output))
+        self.assertFalse(output.read(1))
+        self.assertEqual(proof['schema'], 'fleetory.historical-recovery-coordinator.v1')
+        self.assertEqual((proof['nonce'], proof['flow']), (NONCE, 'before-acquire'))
+        self.assertIsNone(proof['projection'])
+        self.assertNotEqual(proof['coordinatorExitCode'], 0)
+        for field in ('identityVerified', 'exitObservedHeld', 'membersAbsent'):
+            self.assertIs(proof[field], True)
+
+        for index, digest in enumerate(pins):
+            with self.subTest(pin=index):
+                changed = pins.copy()
+                changed[index] = ('0' if digest[0] != '0' else '1') + digest[1:]
+                denied = launch(changed)
+                self.assertEqual((denied.returncode, denied.stdout), (1, b''))
+                self.assertEqual(denied.stderr.splitlines(), [
+                    b'Historical observation refused; no paths, values or credentials logged.'])
+
     def test_builder_preserves_source_binding_and_fixed_readonly_scope(self):
         scope = self.expected['comparison']
         self.assertEqual(scope['profile'], policy.PROFILE)

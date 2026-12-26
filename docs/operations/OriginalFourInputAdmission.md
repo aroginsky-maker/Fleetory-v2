@@ -110,9 +110,19 @@ Run `RetainedSqlPackets.Tests.ps1 -Python <absolute-interpreter-path>` to
 check both inventory SQL streams against the fixed packet policy. The fixture
 loads the actual data-tool helpers, checks byte identity at the SQL boundary
 and refuses expired work without contacting PostgreSQL.
+
+Run `historical_audit_observation_tests.py -k test_owner_refuses_each_changed_pin_before_ready`
+to exercise the owner with a generated nonce and no allocation. The control
+receives the ready frame, terminates the coordinator and checks the exit and
+cleanup proof. Changing the interpreter digest or any one of the ten source
+digests must produce no ready frame and no proof. The test hashes the local
+files itself. It cannot establish the provenance of a release interpreter.
+
 Run `HistoricalAuditInputPins.Tests.ps1` once to include packet and peer cleanup.
 `retained_source_bootstrap_tests.py` exercises replacement before entry and after
-verification. `retained_python_isolation_tests.py` checks the routing and ambient
+verification. It resolves the temporary directory before building the expected
+paths, including when Windows uses a short directory name. A separate check
+passes a noncanonical path to the same bootstrap file and requires refusal. `retained_python_isolation_tests.py` checks the routing and ambient
 environment. The rehearsals use generated inputs. Initial source provenance,
 the Python installation, native dependencies, code executed before admission,
 and full recovery still require separate evidence.

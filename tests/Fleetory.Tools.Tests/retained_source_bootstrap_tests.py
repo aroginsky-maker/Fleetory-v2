@@ -130,7 +130,9 @@ class DirectSourceTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix='fleetory-direct-')
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        # Windows TEMP can use an 8.3 alias. Build the launcher and expected argv
+        # from the same canonical directory as the verified bootstrap.
+        self.root = Path(temp.name).resolve(strict=True)
         self.pilot = self.root / 'eng/pilot'
         self.wrapper = self.pilot / self.common[0]
         self.wrapper.parent.mkdir(parents=True)
@@ -178,6 +180,14 @@ print(json.dumps([__file__, sys.argv, VALUE]))
                            ('historical-observation', ('build',))]:
             with self.subTest(mode=mode):
                 self.success(mode, args)
+
+    def test_direct_rejects_noncanonical_bootstrap_path(self):
+        # The alias opens the exact same bytes but cannot stand in for the canonical entry.
+        alias = self.pilot / 'historical/../historical' / self.wrapper.name
+        self.assertTrue(alias.samefile(self.wrapper))
+        self.assertNotEqual(alias, self.wrapper)
+        self.wrapper = alias
+        self.refused('observation', (), self.manifest('observation'))
 
     def test_direct_rejects_unsupported_operations(self):
         for mode, args in [('peer', ()), ('inventory', ('restore', '--database', 'fleetory')),
