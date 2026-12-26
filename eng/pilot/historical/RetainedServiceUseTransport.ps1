@@ -1,7 +1,7 @@
 #requires -Version 7.3
 # Native owner remains this actual PowerShell process. No Docker/resource authority comes from these frames.
 # Re-import must not drop an unconfirmed child. Keep failed closes strongly
-# reachable until their exact process and error drain have both finished.
+# reachable until exit, drain and every owned disposal are confirmed.
 if($null -eq (Get-Variable -Name RetainedServicePeers -Scope Script -ErrorAction SilentlyContinue)){
     $script:RetainedServicePeers=[Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
     $script:RetainedClosingPeers=[Collections.Generic.HashSet[object]]::new([Collections.Generic.ReferenceEqualityComparer]::Instance)
@@ -16,8 +16,8 @@ function Assert-RetainedServicePeerObject($Peer,[switch]$ForClose){
     foreach($name in @('owner','holder','input','output','errorInput','cancel','errorStream','errorDrain')){
         Assert-ImmuData ([object]::ReferenceEquals($Peer[$name],$sealed[$name])) 'service-peer-replaced-handle'
     }
-    if(-not $ForClose -and $null -ne $sealed['pythonLease']){$sealed.pythonLease.RequireOpen()}
     Assert-ImmuData ($ForClose -or -not $script:RetainedClosingPeers.Contains($Peer)) 'service-peer-closing'
+    if(-not $ForClose -and $null -ne $sealed['pythonLease']){$sealed.pythonLease.RequireOpen()}
 }
 function Assert-RetainedServicePeer($Peer){
     Assert-RetainedServicePeerObject $Peer
@@ -430,42 +430,68 @@ function Close-RetainedServiceInput($Peer){
     Assert-RetainedServicePeerObject $Peer -ForClose
     $sealed=Get-RetainedServiceRegistration $Peer
     if($sealed.inputClosed){return}
-    if($null -ne $sealed.input){
-        $sealed.input.Dispose()
-    }elseif($null -ne $sealed.holder -and -not $sealed.holder.HasExited){
-        # Start succeeded but publishing the stream itself failed.
-        $sealed.holder.StandardInput.BaseStream.Dispose()
+    if($null -eq $sealed.input -and $null -ne $sealed.holder -and -not $sealed.holder.HasExited){
+        # Retain this exact stream if the first close after a partial start fails.
+        $sealed.input=$sealed.holder.StandardInput.BaseStream
+        $Peer.input=$sealed.input
     }
+    if($null -ne $sealed.input){$sealed.input.Dispose()}
     $Peer.input=$null;$sealed.input=$null;$sealed.inputClosed=$true
+}
+function Confirm-RetainedServiceExit($Peer,$Slot){
+    $inputFailure=$null
+    try{Close-RetainedServiceInput $Peer}catch{$inputFailure=$_.Exception}
+    try{
+        if(-not $Slot['exitConfirmed']){
+            $child=$Slot.holder
+            Assert-ImmuData ($null -eq $child -or $child.HasExited -or $child.WaitForExit(3500)) 'service-peer-exit-unverified'
+            $Slot.exitConfirmed=$true
+        }
+    }catch{
+        if($null -ne $inputFailure){
+            throw [AggregateException]::new('Service input and exit failed.',[Exception[]]@($inputFailure,$_.Exception))
+        }
+        throw
+    }
+    if($null -ne $inputFailure){throw $inputFailure}
+}
+function Initialize-RetainedServiceRelease($Peer,$Slot,$Failures){
+    Confirm-RetainedServiceExit $Peer $Slot
+    $drain=$Slot.errorDrain
+    if($null -ne $drain){
+        try{$null=$drain.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()}
+        catch{
+            if(-not $drain.IsCompleted){throw}
+            $Failures.Add($_.Exception)
+        }
+        Assert-ImmuData $drain.IsCompleted 'service-peer-drain-unverified'
+    }
+    # Keep the reference pins intact. Only these entries still need disposal.
+    $Slot.remaining=@('output','errorInput','holder','owner','cancel','errorStream','pythonLease')
 }
 function Close-RetainedServiceUsePeer($Peer){
     if($null -eq $Peer){return}
     Assert-RetainedServicePeerObject $Peer -ForClose
     $null=$script:RetainedClosingPeers.Add($Peer)
-    Close-RetainedServiceInput $Peer
     $sealed=Get-RetainedServiceRegistration $Peer
-    $child=$Peer.holder
-    if($null -ne $child){
-        Assert-ImmuData ($child.HasExited -or $child.WaitForExit(3500)) 'service-peer-exit-unverified'
+    $failures=[Collections.Generic.List[Exception]]::new()
+    if($null -eq $sealed['remaining']){
+        Initialize-RetainedServiceRelease $Peer $sealed $failures
     }
-    try{
-        if($null -ne $Peer.errorDrain){
-            $null=$Peer.errorDrain.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
-        }
-    }finally{
-        if($null -eq $Peer.errorDrain -or $Peer.errorDrain.IsCompleted){
-            $failure=$null
-            # Reading StandardOutput or StandardError leaves the corresponding pipe with this caller.
-            foreach($handle in @($Peer.output,$Peer.errorInput,$child,$Peer.owner,$Peer.cancel,$Peer.errorStream,$sealed['pythonLease'])){
-                if($null -ne $handle){
-                    try{$handle.Dispose()}catch{if($null -eq $failure){$failure=$_}}
-                }
-            }
-            $null=$script:RetainedServicePeers.Remove($Peer)
-            $null=$script:RetainedClosingPeers.Remove($Peer)
-            if($null -ne $failure){throw $failure}
-        }
+    $retry=[Collections.Generic.List[string]]::new()
+    foreach($name in $sealed.remaining){
+        $handle=$sealed[$name]
+        if($null -eq $handle){continue}
+        try{$handle.Dispose()}
+        catch{$retry.Add($name);$failures.Add($_.Exception)}
     }
+    $sealed.remaining=$retry
+    if($retry.Count -eq 0){
+        $null=$script:RetainedServicePeers.Remove($Peer)
+        $null=$script:RetainedClosingPeers.Remove($Peer)
+    }
+    if($failures.Count -eq 1){throw $failures[0]}
+    if($failures.Count -gt 1){throw [AggregateException]::new('Service peer cleanup failed.',$failures.ToArray())}
 }
 
 # These are trusted host library APIs, not permission or resource-custody parsers.

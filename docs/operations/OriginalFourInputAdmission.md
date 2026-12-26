@@ -155,6 +155,28 @@ three pipes and the lease. A child whose exit remains unverified retains its
 registration and lease for bounded cleanup. The 108-second cancellation, 3500 ms
 exit wait and three-second drain limits remain in force.
 
+A failed close keeps the same peer registered for cleanup. The next open
+tries that peer once before any preparation. The controller checks exit
+even if closing the input pipe fails. After confirmed exit and a completed
+error drain it attempts every remaining release and reports concurrent
+failures together. A retry touches only resources whose disposal failed.
+It never queries a disposed process. The registration still rejects a copy
+of the peer and any replacement handle. `RetainedServiceCleanup.Tests.ps1`
+uses generated failures in both the early input and final disposal paths.
+These retries require the same live host and convey no recovery authority
+to another process.
+
+The data-stage host releases its own claimed image and closes the peer in
+that order. If either cleanup step fails, the host withholds the report.
+It preserves the original operation error, followed by any image and peer
+cleanup errors. `RetainedDataHostBoundary.Tests.ps1` checks six combinations
+with in-memory doubles, including simultaneous failure of all three steps.
+
+The Python isolation test checks each original launch and both generated
+preparation stages. It checks the fixed isolated arguments, stage names,
+lease handoff and generated peer command. An extra native launch fails the
+test even if the existing invocations remain unchanged.
+
 In normal, requested-exit and expiry modes the native generated tests record
 both starts before writing, check the six short-lived pipes closed and compare
 both lease references with the live peer after capture. They verify the same

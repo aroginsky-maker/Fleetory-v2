@@ -251,3 +251,78 @@ foreach($failAt in 'child','transfer'){
 Write-Output 'NATIVE INPUT PASS: 2 children, 6 closed handles, missing observer and 2 unconfirmed stops refused.'
 Write-Output 'NATIVE PIPE CLOSE PASS: 3 child cases, 7 closed handles, 2 release faults.'
 Write-Output "RETAINED PEER CLEANUP PASS: $checks assertions, 2 start windows, 8 substituted handles refused."
+
+
+# Inject failures only on generated memory streams. A successful Dispose must never run twice.
+function Set-TestReleaseFault($Stream,[string]$Label,[int]$Failures){
+    Add-Member -InputObject $Stream -NotePropertyMembers @{attempts=0;limit=$Failures;label=$Label}
+    Add-Member -InputObject $Stream -MemberType ScriptMethod -Name Dispose -Force -Value {
+        $this.attempts++
+        if($this.attempts -le $this.limit){throw [IO.IOException]::new("Generated $($this.label) failure.")}
+        $this.psbase.Dispose()
+    }
+}
+function Get-TestReleaseErrors([scriptblock]$Action){
+    $reason=$null
+    try{$null=& $Action}catch{$reason=$_.Exception}
+    if($null -eq $reason){throw 'Expected service close failure.'}
+    if($reason -is [AggregateException]){
+        return (($reason.InnerExceptions | ForEach-Object {$_.GetBaseException().Message}) -join '|')
+    }
+    return $reason.GetBaseException().Message
+}
+function Test-PartialServiceRelease([bool]$Combined){
+    $drain=if($Combined){[Threading.Tasks.Task]::FromException([IO.IOException]::new('Generated drain failure.'))}
+    $peer=New-TestServicePeer -Drain $drain
+    $peer.holder.HasExited=$true
+    $slot=Get-RetainedServiceRegistration $peer
+    $lease=[IO.MemoryStream]::new()
+    $slot.pythonLease=$lease
+    Set-TestReleaseFault $lease 'lease' (1+[int]$Combined)
+    Set-TestReleaseFault $peer.output 'reader' ([int]$Combined)
+    Set-TestReleaseFault $peer.owner 'owner' 0
+    $reason=Get-TestReleaseErrors {Close-RetainedServiceUsePeer $peer}
+    $expected=if($Combined){'Generated drain failure.|Generated reader failure.|Generated lease failure.'}else{'Generated lease failure.'}
+    Confirm-Cleanup ($reason -ceq $expected) 'all failed releases reported in order'
+    Confirm-Cleanup ($script:RetainedClosingPeers.Contains($peer) -and $lease.CanRead -and
+        $peer.output.CanRead -eq $Combined -and $peer.holder.disposed -eq 1 -and $peer.owner.attempts -eq 1) 'release pending'
+    . $transport
+    Test-CloseRefusal {Assert-RetainedServicePeer $peer} 'closing'
+    Test-CloseRefusal {Close-RetainedServiceUsePeer ($peer.Clone())} 'unregistered'
+    $saved=$peer.output
+    try{
+        $peer.output=$lease
+        Test-CloseRefusal {Close-RetainedServiceUsePeer $peer} 'replaced-handle'
+    }finally{$peer.output=$saved}
+    Confirm-Cleanup ($lease.attempts -eq 1 -and $saved.attempts -eq 1) 'refusals had no side effects'
+    # Any later exit check on an already disposed child is a bug.
+    Add-Member -InputObject $peer.holder -MemberType ScriptProperty -Name HasExited -Force -Value {throw 'Disposed process queried.'}
+    if($Combined){
+        $reason=Get-TestReleaseErrors {Open-RetainedServiceUsePeerCore 'unused' 'unused' 'unused' @{} @{}}
+        Confirm-Cleanup ($reason -ceq 'Generated lease failure.' -and $lease.attempts -eq 2 -and
+            -not $saved.CanRead -and $script:RetainedClosingPeers.Contains($peer)) 'one pending release per open'
+        Test-CloseRefusal {Open-RetainedServiceUsePeerCore 'unused' 'unused' 'unused' @{} @{}} 'repository'
+    }else{Close-RetainedServiceUsePeer $peer}
+    Confirm-Cleanup ($lease.attempts -eq (2+[int]$Combined) -and -not $lease.CanRead -and
+        $saved.attempts -eq (1+[int]$Combined) -and $peer.owner.attempts -eq 1) 'only unfinished releases repeated'
+    Confirm-ReleasedPeer $peer
+}
+function Test-FailedServiceInput {
+    $peer=New-TestServicePeer -NoInput
+    $pipe=$peer.holder.StandardInput.BaseStream
+    Set-TestReleaseFault $pipe 'input' 1
+    $reason=Get-TestReleaseErrors {Close-RetainedServiceUsePeer $peer}
+    Confirm-Cleanup ($reason -ceq 'Generated input failure.|Audit data fixture refused: service-peer-exit-unverified' -and
+        $peer.holder.waits -eq 1 -and $peer.holder.disposed -eq 0 -and $peer.output.CanRead) 'input and exit errors preserved'
+    Confirm-Cleanup ([object]::ReferenceEquals($pipe,$peer.input) -and $script:RetainedClosingPeers.Contains($peer)) 'input retained'
+    $peer.holder.HasExited=$true
+    Close-RetainedServiceUsePeer $peer
+    Confirm-Cleanup (-not $pipe.CanWrite -and $pipe.attempts -eq 2) 'failed input released after exit'
+    Confirm-ReleasedPeer $peer
+}
+$beforeReleaseCases=$checks
+Test-PartialServiceRelease $false
+Test-PartialServiceRelease $true
+Test-FailedServiceInput
+Confirm-Cleanup ($script:RetainedClosingPeers.Count -eq 0) 'all failed disposals resolved'
+Write-Output "RETAINED RELEASE RETRY PASS $($checks-$beforeReleaseCases) assertions, 3 cases, failed disposals only."

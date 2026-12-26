@@ -10,6 +10,18 @@ function Assert-RetainedHostStatusChecks($Admission,$Result){
         $Admission.statusChecks -is [int] -and $Admission.statusChecks -eq ($checks+5) -and
         $Admission.statusChecks -le 256) 'observed-client-status-count'
 }
+function Close-RetainedDataStage($ImageContext,$Admission,[Exception]$OperationFailure){
+    $errors=[Collections.Generic.List[Exception]]::new()
+    if($null -ne $OperationFailure){$errors.Add($OperationFailure)}
+    try{
+        if($ImageContext.ImageClaimed -and -not (Test-AuditDataImageClosed $ImageContext)){
+            Remove-AuditDataImage $ImageContext
+        }
+    }catch{$errors.Add($_.Exception)}
+    try{Close-RetainedServiceUsePeer $Admission}catch{$errors.Add($_.Exception)}
+    if($errors.Count -gt 1){throw [AggregateException]::new('Data stage and cleanup failures.',$errors.ToArray())}
+    if($errors.Count -eq 1 -and $null -eq $OperationFailure){throw $errors[0]}
+}
 function Invoke-RetainedDataStageHost([string]$Repository,[string]$Python,[string]$InputRoot,
     [hashtable]$RawMetadata,[hashtable]$Commitments,[hashtable]$Expected,$AuditPoint,$ImageContext,$Material,
     [ValidateSet('normal','exit-on-request','expire-after-restore')][string]$Mode='normal',
@@ -31,6 +43,7 @@ function Invoke-RetainedDataStageHost([string]$Repository,[string]$Python,[strin
     }
     $loss=$Mode -cne 'normal' -or $externalLoss;$expiry=$Mode -ceq 'expire-after-restore'
     $admission=$null
+    $operationFailure=$null
     try{
         if($null -ne $OriginalExpected){
             Assert-ImmuData ($OriginalExpected.ContainsKey('root') -and $OriginalExpected.ContainsKey('revision') -and
@@ -88,7 +101,7 @@ function Invoke-RetainedDataStageHost([string]$Repository,[string]$Python,[strin
             $receipt=Complete-RetainedServiceUse $admission $packet
             $completionDigest=$receipt.resultSha256
         }
-        return @{schema='fleetory.retained-native-data-host.v1';verified=$true;case=$result;
+        $report=@{schema='fleetory.retained-native-data-host.v1';verified=$true;case=$result;
             measuredImageId=$Commitments.imageId;probeSha256=$Commitments.probeSha256;configurationSha256=$Commitments.configurationSha256;
             privateFourPacketTransferVerified=$true;statusChecks=$admission.statusChecks;
             heldCodeFiles=$admission.codeFiles;heldCodePlanSha256=$admission.codePlanSha256;
@@ -100,8 +113,11 @@ function Invoke-RetainedDataStageHost([string]$Repository,[string]$Python,[strin
             admissionOriginalExpiryVerified=($expiry -and $result.admissionOriginalExpiryMilliseconds -ge 108000);
             ownAuditImageRemovalVerified=$true;gateOriginAuthenticated=$false;nativeResultAuthenticated=$false;
             originalExecutorReady=$false;fullSystemRecoveryVerified=$false;phase7Complete=$false}
+    }catch{
+        $operationFailure=$_.Exception
+        throw
     }finally{
-        try{if($ImageContext.ImageClaimed -and -not (Test-AuditDataImageClosed $ImageContext)){Remove-AuditDataImage $ImageContext}}
-        finally{Close-RetainedServiceUsePeer $admission}
+        Close-RetainedDataStage $ImageContext $admission $operationFailure
     }
+    return $report
 }

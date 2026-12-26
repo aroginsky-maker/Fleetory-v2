@@ -55,10 +55,39 @@ class PythonIsolationTests(unittest.TestCase):
                 self.assertNotIn(b'Traceback', value.stderr)
                 self.assertFalse(self.marker.exists())
 
+    def assert_peer_launches(self, peer, prefix, wrapper):
+        native = ' '.join((PILOT / 'PilotNativeProcess.ps1').read_text(encoding='utf-8-sig').split())
+        original = prefix + ")+$entry+@("
+        calls = (
+            f"$Python {prefix},(Join-Path $PSScriptRoot '{wrapper}'),'catalog') $codeBody 20",
+            f"$Python ({original}'--prepare')) $body 20",
+            "-Executable $Preparation.path -InputBytes $Body -TimeoutSeconds 20 -OutputLimit 262144 "
+            "-ExecutableLease $Preparation.lease -RetainedPreparation $Stage "
+            "-BootstrapSha256 $Preparation.bootstrap -RetainedRoot $directory",
+        )
+        self.assertEqual(len(calls), peer.count('Invoke-NativeBytes'))
+        for call in calls:
+            self.assertEqual(1, peer.count('Invoke-NativeBytes ' + call), call)
+        self.assertEqual(2, peer.count(original))
+        self.assertIn("$entry=@((Join-Path $PSScriptRoot 'original_four_source_bootstrap.py'))", peer)
+        self.assertIn(original + "'--header-sha256',$header.sha256,'--binding-sha256',$header.bindingSha256)", peer)
+        self.assertIn(f"$scriptPath=Join-Path $PSScriptRoot '{wrapper}'", peer)
+        self.assertIn("argv=" + prefix + ",$scriptPath,'peer','--header-sha256',$HeaderSha256)", peer)
+        self.assertIn("foreach($part in $Slot.launch.argv){$start.ArgumentList.Add($part)}", peer)
+        self.assertEqual(2, peer.count('Invoke-RetainedPreparation $preparation '))
+        for stage, body in (('catalog', '$codeBody'), ('prepare', '$body')):
+            self.assertIn(f"Invoke-RetainedPreparation $preparation '{stage}' {body}", peer)
+        self.assertIn("$Arguments=Get-PilotPreparationArguments $RetainedPreparation $BootstrapSha256", native)
+        self.assertIn(f"$scriptFile=Join-Path $PSScriptRoot 'historical/{wrapper}'", native)
+        self.assertIn("$fixed=" + prefix + ",$scriptFile) "
+                      "if ($Stage -ceq 'catalog') { return $fixed+@('catalog') } "
+                      "return $fixed+@('peer','--prepare')", native)
+        self.assertIn("foreach ($argument in $Arguments) { $null = $start.ArgumentList.Add($argument) }", native)
+
     def test_retained_launch_sites_require_isolated_no_site_prefix(self):
         def source(name):
             path = PILOT / 'historical' / ('Retained' + name + '.ps1')
-            return ' '.join(path.read_text(encoding='utf-8-sig').split())
+            return ' '.join(path.read_text(encoding='utf-8-sig').replace('`\n', '').split())
 
         target = source('PostgresTarget')
         audit = source('CoupledAudit')
@@ -69,8 +98,7 @@ class PythonIsolationTests(unittest.TestCase):
         wrapper = 'retained_source_bootstrap.py'
         self.assertIn(prefix + ",'-c',$launcher,(Join-Path $Pilot 'historical/" + wrapper + "')", pins)
         self.assertIn(prefix + ",(Join-Path $pilot 'historical/" + wrapper + "'),'historical-observation',$Mode", target)
-        self.assertIn(prefix + ",(Join-Path $PSScriptRoot '" + wrapper + "'),'catalog')", peer)
-        self.assertEqual(2, peer.count(prefix + ")+$entry+@("))
+        self.assert_peer_launches(peer, prefix, wrapper)
         self.assertIn("$vector=Get-RetainedDirectArguments $pilot $directPins $Mode $Operation", target)
         self.assertIn("Invoke-NativeBytes $comparisonPython $vector $Packet 10 -ObserveBeforeInput "
                       "-ObserveProcess {Confirm-RetainedDataTool} -DirectPython -ExecutableLease $lease", target)
@@ -82,8 +110,9 @@ class PythonIsolationTests(unittest.TestCase):
             self.assertNotIn(wrapper, stage)
         self.assertIn("Invoke-RetainedDataTool 'historical-observation' @('observe') $bytes", audit)
         self.assertIn("Invoke-RetainedDataTool 'observation' -Packet $bytes", audit)
-        for script, launches in ((peer, 2), (target, 1), (audit, 0), (server, 0)):
+        for script, launches in ((target, 1), (audit, 0), (server, 0)):
             self.assertEqual(launches, script.count('Invoke-NativeBytes'))
+        for script in (peer, target, audit, server):
             self.assertNotIn("@('-B',", script)
             self.assertNotIn('Start-Process', script)
 
