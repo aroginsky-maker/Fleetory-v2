@@ -106,6 +106,10 @@ checks do not add status frames or grant Docker authority. A loss between
 observations can precede detection. An unconfirmed child exit or outstanding
 transfer fails cleanup even if the operation was already cancelled.
 
+Run `RetainedSqlPackets.Tests.ps1 -Python <absolute-interpreter-path>` to
+check both inventory SQL streams against the fixed packet policy. The fixture
+loads the actual data-tool helpers, checks byte identity at the SQL boundary
+and refuses expired work without contacting PostgreSQL.
 Run `HistoricalAuditInputPins.Tests.ps1` once to include packet and peer cleanup.
 `retained_source_bootstrap_tests.py` exercises replacement before entry and after
 verification. `retained_python_isolation_tests.py` checks the routing and ambient

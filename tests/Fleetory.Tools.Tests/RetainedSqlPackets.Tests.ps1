@@ -2,7 +2,11 @@
 param([Parameter(Mandatory)][string]$Python)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-$pilot=Join-Path $PSScriptRoot '../../eng/pilot'
+$repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$pilot=Join-Path $repository 'eng/pilot'
+. (Join-Path $pilot 'PilotNativeProcess.ps1')
+. (Join-Path $pilot 'ProviderRecoveryPolicy.ps1')
+. (Join-Path $pilot 'HistoricalAuditInputPins.ps1')
 . (Join-Path $pilot 'ImmuDataRoundtripPolicy.ps1')
 . (Join-Path $pilot 'historical/RetainedInFlightSql.ps1')
 . (Join-Path $pilot 'historical/RetainedInFlightRestore.ps1')
@@ -65,13 +69,21 @@ foreach($k in $fixed.Keys){
 # The inventory producer must preserve bytes even if decoded stdout is unusable.
 $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $pilot 'historical/RetainedPostgresTarget.ps1'),[ref]$null,[ref]$errors)
-$fn=@($ast.FindAll({param($node)
-    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Read-RetainedInventory'
-},$true))
-if($errors.Count -or $fn.Count -ne 1){throw 'Inventory wrapper missing'}
-. ([scriptblock]::Create($fn[0].Extent.Text))
+if($errors.Count){throw 'Inventory wrapper parse failure.'}
+foreach($name in 'Confirm-RetainedDataTool','Invoke-RetainedDataTool','Read-RetainedInventory'){
+    $fn=@($ast.FindAll({param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
+    },$true))
+    if($fn.Count -ne 1){throw 'Expected one inventory helper.'}
+    . ([scriptblock]::Create($fn[0].Extent.Text))
+}
 function Test-Transfer([string]$Db,[byte[]]$Source){
-    function Invoke-NativeBytes {
+    function Invoke-NativeBytes($Executable,$Arguments,$InputBytes,$TimeoutSeconds,[switch]$ObserveBeforeInput,$ObserveProcess){
+        if($Executable -cne $comparisonPython -or $TimeoutSeconds -ne 10 -or $null -ne $InputBytes -or
+           -not $ObserveBeforeInput -or $ObserveProcess -isnot [scriptblock] -or $Arguments.Count -ne 11 -or
+           ($Arguments[0..3] -join ' ') -cne '-I -S -B -c' -or
+           ($Arguments[7..10] -join ' ') -cne ('inventory sql --database '+$Db)){throw 'Unexpected inventory launch.'}
+        & $ObserveProcess
         return @{ExitCode=0;Stderr='';Stdout='changed text';StdoutBytes=$Source}
     }
     function Pg-Sql([string]$Database,[string]$Purpose,[byte[]]$InventoryPacket){
@@ -87,29 +99,49 @@ function Test-Transfer([string]$Db,[byte[]]$Source){
     }
     throw 'Inventory transfer skipped'
 }
-$worker=Join-Path $pilot 'historical/retained_source_bootstrap.py'
-foreach($db in 'fleetory','fleetory_signer'){
-    $result=Invoke-NativeBytes $Python @('-I','-S','-B',$worker,'inventory','sql','--database',$db) -TimeoutSeconds 10
-    if($result.ExitCode -ne 0 -or $result.StderrBytes.Length){throw 'Inventory generator failed'}
-    $bytes=$result.StdoutBytes
-    Test-Transfer $db $bytes
-    $other=if($db -ceq 'fleetory'){'fleetory_signer'}else{'fleetory'}
-    $kind='inventory-'+$db
-    Test-Packet $db $kind $bytes
-    Test-Packet $db '' $bytes purpose
-    Test-Packet $db ($kind+[char]0) $bytes purpose
-    Test-Packet $other $kind $bytes packet
-    Test-Packet postgres $kind $bytes packet
-    Test-Packet $db ('inventory-'+$other) $bytes packet
-    Test-Packet $db $kind ($bytes[0..($bytes.Length-2)]) packet
-    $text=[Text.Encoding]::UTF8.GetString($bytes)
-    $opposite=if($IsWindows){$text.Replace("`r`n","`n")}else{$text.Replace("`n","`r`n")}
-    Test-Packet $db $kind ([Text.Encoding]::UTF8.GetBytes($opposite)) packet
-    $changed=$bytes.Clone()
-    $changed[[int]($bytes.Length/2)]=0
-    Test-Packet $db $kind $changed packet
-    Test-Packet $db $kind ([byte[]]::new(50248)) purpose
+# The generated standalone profile needs no service peer or Docker access.
+$comparisonPython=$Python
+$directPins=Get-StandaloneDirectPins $repository (Get-HistoricalComparisonPins $repository)
+$admitted=$false
+$externalController=$null
+$clock=[Diagnostics.Stopwatch]::StartNew()
+$self=[Diagnostics.Process]::GetCurrentProcess()
+$cancel=[Threading.CancellationTokenSource]::new()
+$peer=@{holder=$self;cancel=$cancel;workAdmitted=$true;workRequests=1;expiredLiveCleanup=$false;workStatusRequests=17}
+try{
+    foreach($db in 'fleetory','fleetory_signer'){
+        $result=Invoke-RetainedDataTool 'inventory' @('sql','--database',$db)
+        if($result.ExitCode -ne 0 -or $result.StderrBytes.Length){throw 'Inventory generator failed'}
+        $bytes=$result.StdoutBytes
+        Test-Transfer $db $bytes
+        $other=if($db -ceq 'fleetory'){'fleetory_signer'}else{'fleetory'}
+        $kind='inventory-'+$db
+        Test-Packet $db $kind $bytes
+        Test-Packet $db '' $bytes purpose
+        Test-Packet $db ($kind+[char]0) $bytes purpose
+        Test-Packet $other $kind $bytes packet
+        Test-Packet postgres $kind $bytes packet
+        Test-Packet $db ('inventory-'+$other) $bytes packet
+        Test-Packet $db $kind ($bytes[0..($bytes.Length-2)]) packet
+        $text=[Text.Encoding]::UTF8.GetString($bytes)
+        $opposite=if($IsWindows){$text.Replace("`r`n","`n")}else{$text.Replace("`n","`r`n")}
+        Test-Packet $db $kind ([Text.Encoding]::UTF8.GetBytes($opposite)) packet
+        $changed=$bytes.Clone()
+        $changed[[int]($bytes.Length/2)]=0
+        Test-Packet $db $kind $changed packet
+        Test-Packet $db $kind ([byte[]]::new(50248)) purpose
+    }
+    if($peer.workStatusRequests -ne 17 -or $peer.workRequests -ne 1){throw 'Inventory consumed coordinator frames.'}
+    $peer.expiredLiveCleanup=$true
+    $failure=''
+    try{$null=Read-RetainedInventory 'fleetory'}catch{$failure=$_.Exception.GetBaseException().Message}
+    if($failure -cne 'Audit data fixture refused: direct-work-window'){throw 'Expired inventory accepted.'}
+}finally{
+    $clock.Stop()
+    $cancel.Dispose()
+    $self.Dispose()
 }
+Write-Output 'RETAINED INVENTORY BRIDGE PASS: 2 pinned launches, byte identity, no status frames, expired work refused.'
 $failed=$false
 try{Assert-RetainedSqlPacket @('exec',$binding.postgres,'pg_isready','-q','-U','postgres') $null roles $full}
 catch{$failed=$_.Exception.Message -ceq 'Audit data fixture refused: observed-client-sql-extra-purpose'}
