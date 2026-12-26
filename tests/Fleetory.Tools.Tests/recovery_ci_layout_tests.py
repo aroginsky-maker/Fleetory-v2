@@ -49,6 +49,14 @@ def owned_schema_steps(platform, executable):
         yield command, f'      - name: Verify {title}{platform}\n        shell: pwsh\n        run: {command}\n'
 
 
+def owner_overlap_steps(platform, executable):
+    script = './tests/Fleetory.Tools.Tests/HistoricalOwnerOverlap.Tests.ps1'
+    for scenario in ('controller-exit', 'lease-expired', 'handle-drift'):
+        command = f'{script} -Python (Get-Command {executable}).Source -Scenario {scenario}'
+        yield command, (f'      - name: Verify historical owner overlap {scenario}{platform}\n'
+                        f'        shell: pwsh\n        timeout-minutes: 2\n        run: {command}\n')
+
+
 def controller_fault_step(case):
     label = {'eof':'EOF','death':'death','sql-death':'active SQL'}[case]
     return (f'      - name: Verify generated external controller {label} cleanup\n'
@@ -476,6 +484,12 @@ def validate(text):
             start = block.index(step)
             end = block.find('      - name:', start + len(step))
             assert block[start:end if end >= 0 else len(block)].strip() == step.strip()
+        for command, step in owner_overlap_steps(platform, executable):
+            assert text.count(command) == block.count(step) == 1
+            start = block.index(step)
+            end = block.find('      - name:', start + len(step))
+            assert block[start:end if end >= 0 else len(block)].strip() == step.strip()
+    assert text.count('HistoricalOwnerOverlap.Tests.ps1') == 6
     aggregate = blocks['quality-gate']
     assert '    name: Strict build, tests, coverage and Sonar\n' in aggregate
     assert aggregate.count('    needs: [' + ', '.join(REQUIRED_JOBS) + ']\n') == 1
@@ -945,6 +959,15 @@ class RecoveryCiLayoutTests(unittest.TestCase):
             self.refused(self.text.replace(command,command+'\n          '+command,1))
             for option in ('if: false','continue-on-error: true'):
                 self.refused(self.text.replace('        run: '+command,'        '+option+'\n        run: '+command,1))
+
+    def test_observer_overlap_requires_every_bounded_scenario_on_each_os(self):
+        for platform, executable in ((' on Windows', 'python'), ('', 'python3')):
+            for command, step in owner_overlap_steps(platform, executable):
+                for replacement in ('', step * 2, step.replace(command, command + ' -Skip'),
+                                    step.replace('timeout-minutes: 2', 'timeout-minutes: 4'),
+                                    step.replace('        shell:', '        if: false\n        shell:'),
+                                    step + '        continue-on-error: true\n'):
+                    self.refused(self.text.replace(step, replacement))
 
     def test_native_pair_diagnostics_are_mandatory_in_each_platform_job(self):
         command = '        run: ./tests/Fleetory.Tools.Tests/NativePairFailure.Tests.ps1'

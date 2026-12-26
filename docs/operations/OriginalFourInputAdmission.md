@@ -102,6 +102,31 @@ and `HistoricalCoordinatorClose.Tests.ps1` for the generated pre-allocation
 and cleanup controls. These do not establish independent custody, release
 origin or survival of the PowerShell host itself.
 
+#### Independent observations during recovery
+
+The host can run the recovery owner and the independent observer at the same
+time. Each owns its measured Python executable, process, pipes and cancellation
+source. The supervisor command binds the mode to its allowed operation. The
+host deadlines remain 108 seconds for recovery and 55 seconds for observation.
+The observer rechecks the registered handles after inspecting storage and
+before sending the first packet. It checks the held executable again before
+accepting the final evidence. An observation consumes its single attempt
+even when admission fails.
+
+The host retries pending closes once at teardown and still closes the primary
+owner if the observer fails. It cannot report cleanup as verified while a
+close remains unresolved. The deadline for each exit check stays at 3.5 seconds.
+
+On Windows and Linux, run `HistoricalOwnerOverlap.Tests.ps1 -Python <path>
+-Scenario <case>` from the tools test directory. The three cases use real
+Python children and generated observation data, with storage reads and removal
+simulated. `controller-exit` interrupts the observer. `lease-expired`
+checks refusal of late work. `handle-drift` substitutes a pipe after inspection
+and requires zero outgoing frames. It also checks a rejected ready frame and
+a changed launch mode. In each case the recovery owner must finish separately
+before any allocation. This test establishes neither live storage custody
+nor full recovery after host loss.
+
 #### Direct inventory and audit children
 
 For admitted runs the owner's registered peer also retains a separate ordered set

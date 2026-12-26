@@ -39,9 +39,9 @@ function Get-HistoricalRecoveryHandles($Peer,[switch]$Closing){
     }
     return $owned
 }
-function Assert-HistoricalOwnerCommand($Start,[string]$Flow){
+function Assert-HistoricalOwnerCommand($Start,[string]$Flow,[string]$Mode){
     $expected=@('-I','-S','-B',(Join-Path $PSScriptRoot 'historical/retained_source_bootstrap.py'),
-        'historical-observation','--recovery-owner',$Flow,$plan.nonce,$comparisonPythonHash,$codeSnapshot.comparisonSourcePins)
+        'historical-observation',$Mode,$Flow,$plan.nonce,$comparisonPythonHash,$codeSnapshot.comparisonSourcePins)
     Assert-ImmuData ($Start -is [Diagnostics.ProcessStartInfo] -and -not $Start.UseShellExecute -and
         $Start.RedirectStandardInput -and $Start.RedirectStandardOutput -and $Start.RedirectStandardError -and
         [string]::IsNullOrEmpty($Start.Arguments) -and $Start.ArgumentList.Count -eq $expected.Count -and
@@ -53,20 +53,34 @@ function Assert-HistoricalOwnerCommand($Start,[string]$Flow){
 }
 # The surviving historical owner keeps every Docker operation in its own process.
 function Open-HistoricalRecoveryCoordinator([string]$Flow){
+    return Open-HistoricalOwner $Flow '--recovery-owner'
+}
+function Open-HistoricalOwner([string]$Flow,[string]$Mode){
+    # Both owners may be live. Each has a separate deadline, process and transport.
+    if($Mode -ceq '--recovery-owner'){
+        $seconds=108
+        $allowed='complete','before-acquire','after-acquire','lease-expired','create-refused','during-create',
+            'after-work','lease-after-work','inspection-exit','inflight-sql-exit','inflight-restore-exit'
+    }else{
+        Assert-ImmuData ($Mode -ceq '--independent-owner') 'historical-owner-mode'
+        $seconds=55
+        $allowed='complete','controller-exit','lease-expired','between-operations-exit','restart-unconfirmed'
+    }
+    Assert-ImmuData ($Flow -cin $allowed) 'historical-owner-flow'
     if($script:ClosingRecoveryOwners.Count){
         Close-HistoricalRecoveryCoordinator (@($script:ClosingRecoveryOwners)[0])
         Assert-ImmuData ($script:ClosingRecoveryOwners.Count -eq 0) 'coordinator-pending-close'
     }
     . (Join-Path $PSScriptRoot 'PilotNativeExecutableLease.ps1')
-    $cancel=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(108))
+    $cancel=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($seconds))
     $peer=@{flow=$Flow;holder=$null;cancel=$cancel;input=$null;output=$null;projection=$null;ownerLease=$null;errorInput=$null;
         lease=$null;allocationRequests=0;workRequests=0;workAdmitted=$false;expiredLiveCleanup=$false;allocationReplayRefused=$false;
         workStatusRequests=0;workStatusChecks=0}
     $owned=@{holder=$null;cancel=$cancel;input=$null;output=$null;ownerLease=$null;errorInput=$null;started=$false;exitConfirmed=$false}
     $script:RecoveryOwnerHandles.Add($peer,$owned)
     try{
-        $start=New-IndependentControllerStart $Flow '--recovery-owner'
-        Assert-HistoricalOwnerCommand $start $Flow
+        $start=New-IndependentControllerStart $Flow $Mode
+        Assert-HistoricalOwnerCommand $start $Flow $Mode
         $peer.ownerLease=$owned.ownerLease=[Fleetory.Pilot.NativeExecutableLease]::new($comparisonPython,$comparisonPythonHash)
         $start.FileName=$owned.ownerLease.GetLaunchPath($start.FileName)
         $peer.holder=$owned.holder=[Diagnostics.Process]::new()
@@ -77,9 +91,10 @@ function Open-HistoricalRecoveryCoordinator([string]$Flow){
         $peer.input=$owned.input=$owned.holder.StandardInput.BaseStream
         $peer.output=$owned.output=$owned.holder.StandardOutput.BaseStream
         $peer.errorInput=$owned.errorInput=$owned.holder.StandardError.BaseStream
-        Assert-ImmuData ($owned.holder.Id -ne $PID) 'coordinator-supervisor'
+        $label=if($Mode -ceq '--recovery-owner'){'coordinator'}else{'independent'}
+        Assert-ImmuData ($owned.holder.Id -ne $PID) ($label+'-supervisor')
         [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($owned.holder)
-        Assert-ImmuData ((Read-IndependentFrame $owned.output $cancel.Token 96) -ceq ('ready:'+$plan.nonce)) 'coordinator-ready'
+        Assert-ImmuData ((Read-IndependentFrame $owned.output $cancel.Token 96) -ceq ('ready:'+$plan.nonce)) ($label+'-ready')
         [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($owned.holder)
         $cancel.Token.ThrowIfCancellationRequested()
         return $peer
@@ -201,6 +216,21 @@ function Close-HistoricalRecoveryCoordinator($Peer){
     if($null -ne $failure){throw $failure}
     $null=$script:RecoveryOwnerHandles.Remove($Peer)
     $null=$script:ClosingRecoveryOwners.Remove($Peer)
+}
+# A failed observer close can outlive its function scope. Snapshot once so a
+# failure cannot spin, skip the recovery owner or acquire a replacement.
+function Close-HistoricalObservationOwners($Recovery){
+    $peers=@($script:ClosingRecoveryOwners)
+    if($null -ne $Recovery -and -not $script:ClosingRecoveryOwners.Contains($Recovery)){
+        $peers+=$Recovery
+    }
+    $errors=[Collections.Generic.List[Exception]]::new()
+    foreach($candidate in $peers){
+        try{Close-HistoricalRecoveryCoordinator $candidate}
+        catch{$errors.Add($_.Exception)}
+    }
+    if($errors.Count){throw [AggregateException]::new('Historical owner cleanup failed.',$errors.ToArray())}
+    Assert-ImmuData ($script:ClosingRecoveryOwners.Count -eq 0) 'coordinator-pending-close'
 }
 function Remove-ExpiredHistoricalCoordinatorResources($Peer){
     while($Peer.lease.Elapsed.TotalSeconds -lt 5){

@@ -305,17 +305,18 @@ function Invoke-IndependentHistoricalObservation([ValidateSet('complete','contro
     $expectedForController=$script:expected.Clone();$expectedForController.producer=$projection
     $expectedBytes=$encoder.GetBytes(($expectedForController|ConvertTo-Json -Compress -Depth 8))
     Assert-ImmuData ($expectedBytes.Length -le 4096) 'independent-expected-bound'
-    $cancel=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(55))
-    $holder=$null
+    $observer=Open-HistoricalOwner $Flow '--independent-owner'
     try{
-        $holder=[Diagnostics.Process]::Start((New-IndependentControllerStart $Flow))
-        Assert-ImmuData ($null -ne $holder -and $holder.Id -ne $PID) 'independent-supervisor'
-        $toController=$holder.StandardInput.BaseStream;$output=$holder.StandardOutput.BaseStream
-        $token=$cancel.Token;$errorStream=$holder.StandardError.BaseStream
-        Assert-ImmuData ((Read-IndependentFrame $output $token) -ceq ('ready:'+$plan.nonce)) 'independent-ready'
+        $handles=Get-HistoricalRecoveryHandles $observer
+        $holder=$handles.holder
+        $toController=$handles.input;$output=$handles.output
+        $token=$handles.cancel.Token;$errorStream=$handles.errorInput
         # This is the original creator's live custody. A peer frame never grants access to Docker.
         Read-AuditDataStore $context $store
         $lease=[Diagnostics.Stopwatch]::StartNew()
+        $null=Get-HistoricalRecoveryHandles $observer
+        [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($holder)
+        $token.ThrowIfCancellationRequested()
         Send-IndependentFrame $toController $expectedBytes $token
         Assert-ImmuData ((Read-IndependentFrame $output $token) -ceq 'observe') 'independent-observe-request'
         $controllerAliveAfterCleanup=$false
@@ -348,6 +349,8 @@ function Invoke-IndependentHistoricalObservation([ValidateSet('complete','contro
         Assert-ImmuData ($holder.ExitCode -eq 0) 'independent-supervisor-exit'
         Assert-HistoricalWitnessEnd $output $token 'independent-supervisor-exit'
         Assert-HistoricalWitnessEnd $errorStream $token 'independent-supervisor-exit'
+        $null=Get-HistoricalRecoveryHandles $observer
+        $handles.ownerLease.Check()
         $fence=if($IsLinux){'linux-process-group'}else{'windows-job-object'}
         Assert-ImmuData ($proof.Count -eq 13 -and $proof.schema -ceq 'fleetory.historical-independent-controller.v2' -and
             $proof.flow -ceq $Flow -and $proof.nonce -ceq $plan.nonce -and $proof.supervisorPid -eq $holder.Id -and
@@ -393,13 +396,7 @@ function Invoke-IndependentHistoricalObservation([ValidateSet('complete','contro
         $token.ThrowIfCancellationRequested()
         return $proof
     }finally{
-        if($null -ne $holder){
-            # Close only this private transport. The matched controller is fenced by its supervisor.
-            try{$holder.StandardInput.Close()}catch{}
-            if(-not $holder.HasExited){$null=$holder.WaitForExit(3500)}
-            $holder.Dispose()
-        }
-        $cancel.Dispose()
+        Close-HistoricalRecoveryCoordinator $observer
     }
 }
 if($GeneratedCreateWitness){
@@ -557,9 +554,21 @@ try{
     elseif($_.Exception.Message -ceq 'The immudb state signature is invalid.'){$refusal='controller-source-signature'}
     elseif($_.Exception.Message -ceq 'Injected controller refusal.'){$refusal='controller-injected-failure'}
 }finally{
-    try{Close-HistoricalRecoveryCoordinator $recoveryCoordinator}finally{
+    $ownersClosed=$false
+    try{
+        Close-HistoricalObservationOwners $recoveryCoordinator
+        $ownersClosed=$true
+    }catch{
+        if(-not $failure){
+            $failure=$true
+            $failureKind=$_.Exception.GetBaseException().GetType().Name
+            $failureLine=$_.InvocationInfo.ScriptLineNumber
+            $refusal='controller-owner-close'
+        }
+    }finally{
         if(-not $script:cleanupAttempted){Remove-OwnedHistoricalResources}
     }
+    $cleanup=$cleanup -and $ownersClosed
     if($null -ne $recoveryCoordinatorProof){
         $recoveryCoordinatorProof.ownerAliveDuringCleanup=$cleanup -and $recoveryCoordinatorProof.ownerPid -eq $PID
     }

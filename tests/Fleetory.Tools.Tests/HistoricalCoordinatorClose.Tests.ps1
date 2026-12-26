@@ -89,4 +89,17 @@ Assert-ImmuData ($failed -and $record.exitConfirmed -and $null -eq $record.holde
     $null -eq $record.cancel -and $script:ClosingRecoveryOwners.Count -eq 1) 'retry-after-dispose'
 Close-HistoricalRecoveryCoordinator $broken
 Assert-ImmuData ($flaky.attempts -eq 2 -and $script:ClosingRecoveryOwners.Count -eq 0) 'retry-only-failed-entry'
+# Teardown must still close the primary if a pending observer cannot exit.
+$observer=New-OwnerCase
+$primary=New-OwnerCase
+$primary.holder.HasExited=$true
+Test-Refusal {Close-HistoricalRecoveryCoordinator $observer} 'coordinator-exit-unconfirmed'
+Test-Refusal {Close-HistoricalObservationOwners $primary} 'coordinator-exit-unconfirmed'
+Assert-ImmuData ($observer.holder.waits -eq 2 -and $primary.holder.closed -and
+    $observer.ownerLease.CanRead -and $script:ClosingRecoveryOwners.Count -eq 1) 'pending-observer-teardown'
+$observer.holder.HasExited=$true
+Close-HistoricalObservationOwners $null
+Assert-ImmuData ($observer.holder.closed -and -not $observer.ownerLease.CanRead -and
+    $script:ClosingRecoveryOwners.Count -eq 0) 'pending-observer-released'
+Write-Output 'HISTORICAL TEARDOWN PASS: primary closed, pending observer retained, one bounded retry per teardown.'
 Write-Output 'RECOVERY CLOSE PASS: 6 replaced handles, unconfirmed exit, re-import, retry, replay, partial start and partial disposal.'

@@ -14,17 +14,7 @@ foreach ($helper in @('PilotNativeProcess.ps1', 'ImmuDataRoundtripPolicy.ps1', '
     . (Join-Path $pilot $helper)
 }
 
-# Load only the named definitions, without running provider or target setup.
-function Get-ProbeFunction([string]$File, [string]$Name) {
-    $tokens = $errors = $null
-    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $pilot $File), [ref]$tokens, [ref]$errors)
-    $definitions = @($ast.FindAll({
-        param($node)
-        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $Name
-    }, $true))
-    if ($errors.Count -ne 0 -or $definitions.Count -ne 1) { throw "Cannot load $Name from $File" }
-    return [scriptblock]::Create($definitions[0].Extent.Text)
-}
+. (Join-Path $PSScriptRoot 'HistoricalOwnerFixture.ps1')
 . (Get-ProbeFunction 'ProviderRecoveryPolicy.ps1' 'Assert-ProviderCondition')
 . (Get-ProbeFunction 'ProviderRecoveryPolicy.ps1' 'Get-ProviderOrdinaryItem')
 . (Get-ProbeFunction 'historical/RetainedPostgresTarget.ps1' 'New-IndependentControllerStart')
@@ -56,54 +46,14 @@ try {
     Close-HistoricalRecoveryCoordinator $peer
 }
 Assert-ImmuData ($handles.IsClosed -notcontains $false) 'probe-owner-stream-closed'
-$closed = $false
-try { $lease.RequireOpen() } catch {
-    if ($_.Exception.GetBaseException().Message -cne 'Native executable lease refused.') { throw }
-    $closed = $true
-}
-Assert-ImmuData $closed 'probe-owner-lease-closed'
+Assert-HistoricalLeaseReleased $lease
 
 function Assert-OwnerRefused([string]$Expected) {
     $plan.nonce = [Guid]::NewGuid().ToString('D')
-    $candidate = $null
-    try {
-        $candidate = Open-HistoricalRecoveryCoordinator 'before-acquire'
-    } catch {
-        if ($_.Exception.GetBaseException().Message -cne $Expected) { throw }
-        return
-    } finally {
-        if ($null -ne $candidate) { Close-HistoricalRecoveryCoordinator $candidate }
-    }
-    throw "Unexpected owner admission for $mutation"
+    Assert-HistoricalOpenRefused { Open-HistoricalRecoveryCoordinator 'before-acquire' } $Expected
 }
-
-# Receive the real ready frame, then refuse it at the last point before admission.
-$receiveFrame = ${function:Read-IndependentFrame}
-$seen = @{}
-function Read-IndependentFrame($Stream, $Token, $Maximum) {
-    $reply = & $receiveFrame $Stream $Token $Maximum
-    Assert-ImmuData ($reply -ceq ('ready:'+$plan.nonce)) 'probe-owner-ready'
-    $seen.view = [Diagnostics.Process]::GetProcessById($peer.holder.Id)
-    $null = $seen.view.Handle
-    $seen.lease = $peer.ownerLease
-    $seen.pipes = @($peer.input, $peer.output, $peer.errorInput) | ForEach-Object { Get-ObservedPipeHandle $_ }
-    return 'unexpected-ready'
-}
-$mutation = 'ready'
-try {
-    Assert-OwnerRefused 'Audit data fixture refused: coordinator-ready'
-    Assert-ImmuData ($seen.view.HasExited -and $seen.pipes.Count -eq 3 -and $seen.pipes.IsClosed -notcontains $false -and
-        $script:ClosingRecoveryOwners.Count -eq 0) 'probe-rejected-owner-closed'
-    $closed = $false
-    try { $seen.lease.RequireOpen() } catch {
-        if ($_.Exception.GetBaseException().Message -cne 'Native executable lease refused.') { throw }
-        $closed = $true
-    }
-    Assert-ImmuData $closed 'probe-rejected-lease-closed'
-} finally {
-    if ($seen.view) { $seen.view.Dispose() }
-    ${function:Read-IndependentFrame} = $receiveFrame
-}
+$plan.nonce = [Guid]::NewGuid().ToString('D')
+Test-HistoricalRejectedReady { Open-HistoricalRecoveryCoordinator 'before-acquire' } 'coordinator-ready'
 $mutation = 'hash'
 $originalHash = $comparisonPythonHash
 $comparisonPythonHash = '0' * 64
