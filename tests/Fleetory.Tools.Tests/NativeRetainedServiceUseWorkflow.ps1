@@ -81,8 +81,8 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
         . (Join-Path $PSScriptRoot 'HistoricalOwnerFixture.ps1')
         $shortStarts=[ordered]@{}
         $validateShortStart=${function:Assert-PilotPreparationStart}
-        function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha256,$Pipe,$PurposePins){
-            & $validateShortStart $Child $Lease $Root $Stage $BootstrapSha256 $Pipe $PurposePins
+        function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha256,$Pipe,$PurposePins,$CatalogPins,$ServicePins){
+            & $validateShortStart $Child $Lease $Root $Stage $BootstrapSha256 $Pipe $PurposePins $CatalogPins $ServicePins
             $expectedRoot=if($Stage -ceq 'catalog'){$repo}else{$InputRoot}
             Assert-Pair ([StringComparer]::Ordinal.Equals($Root,$expectedRoot)) 'generated-short-root'
             $handles=@($Pipe,$Child.StandardOutput.BaseStream,$Child.StandardError.BaseStream) |

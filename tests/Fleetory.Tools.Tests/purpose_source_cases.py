@@ -1,4 +1,4 @@
-"""Synthetic original-purpose sources for OriginalBootstrapTests."""
+"""Synthetic sources for the measured original, catalog and service launchers."""
 import ast
 import hashlib
 import json
@@ -19,22 +19,33 @@ def source_files(wrapper):
             wrapper.with_name('original_four_use.py'), wrapper.with_name('retained_source_bootstrap.py'))
 
 
-def dependency_files(wrapper, launcher):
+def dependency_files(wrapper, launcher, *, catalog=False):
     tree = ast.parse(launcher)
     function = next(node for node in tree.body
                     if isinstance(node, ast.FunctionDef) and node.name == 'bind_dependencies')
-    files = next(ast.literal_eval(node.value) for node in function.body
-                 if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                 and node.targets[0].id == 'files')
+    lists = {node.targets[0].id: node.value for node in function.body
+             if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
+    files = ast.literal_eval(lists['files'])
     if len(files) != 42 or len(set(files)) != 42:
         raise ValueError('Expected 42 distinct dependencies')
+    if catalog:
+        selected = ast.literal_eval(lists['catalog_files'])
+        if len(selected) != 11 or selected != [name for name in files if name in selected]:
+            raise ValueError('Expected 11 distinct catalog dependencies in ordinal order')
+        files = selected
     return [wrapper.parent.parent / name for name in files]
 
 
-def source_pins(wrapper, launcher):
-    def digest(path):
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
+
+def retained_pins(bootstrap, launcher, *, catalog):
+    dependencies = dependency_files(bootstrap, launcher, catalog=catalog)
+    return [digest(bootstrap), ''.join(map(digest, dependencies))]
+
+
+def source_pins(wrapper, launcher):
     return [*map(digest, source_files(wrapper)),
             ''.join(map(digest, dependency_files(wrapper, launcher)))]
 
@@ -210,3 +221,125 @@ for offset in range(0, len(packed), 64):
                 if buffers is swapped:
                     for path in replaced:
                         case.assertEqual(replacement, path.read_bytes())
+
+
+def check_retained(case, *, catalog):
+    launcher = launcher_source()
+    pilot = case.root.resolve() / 'pilot'
+    historical = pilot / 'historical'
+    historical.mkdir(parents=True)
+    bootstrap = historical / 'retained_source_bootstrap.py'
+    target = historical / ('retained_code_catalog.py' if catalog else 'retained_service_peer.py')
+    dependencies = dependency_files(bootstrap, launcher, catalog=catalog)
+    case.assertIn(target, dependencies)
+    marker = case.root / 'entered'
+    unexpected = case.root / 'unexpected'
+    trap = f'from pathlib import Path\nPath({str(unexpected)!r}).touch()\n'
+    for path in (historical / '__init__.py', historical / 'unlisted.py', pilot / 'unlisted.py'):
+        path.write_text(trap, encoding='utf-8')
+    if catalog:
+        (pilot / 'audit_archive_input.py').write_text(trap, encoding='utf-8')
+    for index, path in enumerate(dependencies):
+        path.write_text(f'VALUE = {index}\n', encoding='utf-8')
+    deferred = pilot / 'recovery_files.py'
+    deferred.write_text("VALUE = 'measured'\n", encoding='utf-8')
+    target.write_text("""import json, sys
+from importlib import import_module
+
+for name in ('historical.unlisted', 'unlisted') + EXTRA:
+    try:
+        import_module(name)
+    except ImportError:
+        pass
+    else:
+        raise AssertionError(name)
+
+def deferred():
+    from recovery_files import VALUE
+    return VALUE
+
+sys.stdout.buffer.write(json.dumps([sys.argv, sys.stdin.buffer.read().hex(), deferred()]).encode())
+""".replace('EXTRA', "('audit_archive_input',)" if catalog else '()'), encoding='utf-8')
+    real = Path(__file__).resolve().parents[2] / 'eng/pilot/historical' / bootstrap.name
+    prefix = f'from pathlib import Path\nPath({str(marker)!r}).touch()\n'
+    bootstrap.write_bytes(prefix.encode() + real.read_bytes())
+    pins = retained_pins(bootstrap, launcher, catalog=catalog)
+    case.assertEqual(704 if catalog else 2688, len(pins[1]))
+    prepare = ['peer', '--prepare']
+    serve = ['peer', '--header-sha256', 'a' * 64]
+    operations = [['catalog']] if catalog else [prepare, serve]
+    args = [str(bootstrap), *pins, *operations[0]]
+    body = b'\x00\xff\x01\x00\x00\x00\x04head'
+
+    def launch(vector, script=launcher):
+        marker.unlink(missing_ok=True)
+        result = case.run_python(['-I', '-S', '-B', '-c', script, *vector], body, home=True)
+        case.assertFalse(case.marker.exists())
+        case.assertFalse(unexpected.exists())
+        return result
+
+    def reject(vector, script=launcher):
+        result = launch(vector, script)
+        profile = 'service' if vector[3:4] == ['peer'] else 'catalog'
+        refused = f'Retained {profile} source bootstrap refused; no contents logged.\n'.encode()
+        case.assertEqual(1, result.returncode)
+        case.assertEqual(b'', result.stdout)
+        case.assertEqual(refused, result.stderr.replace(b'\r\n', b'\n'))
+        case.assertFalse(marker.exists())
+
+    for path in (bootstrap, *dependencies):
+        with case.subTest(changed=path.name):
+            raw = path.read_bytes()
+            path.write_bytes(raw + b'\n# changed\n')
+            reject(args)
+            path.write_bytes(raw)
+
+    for name in ('historical', 'historical.unlisted', 'historical.' + target.stem,
+                 'historical.retained_code_lease', 'recovery_files', 'retained_source_bootstrap'):
+        with case.subTest(preloaded=name):
+            preload = f'import sys\nsys.modules[{name!r}] = type(sys)({name!r})\n'
+            reject(args, preload + launcher)
+
+    packed = pins[1]
+    for invalid in ('', packed[:-1], packed + '0', 'A' + packed[1:], 'g' + packed[1:],
+                    packed[64:128] + packed[:64] + packed[128:]):
+        with case.subTest(length=len(invalid), prefix=invalid[:4]):
+            reject([args[0], pins[0], invalid, *operations[0]])
+    invalid_operations = [[], ['peer'], ['--prepare']]
+    if catalog:
+        invalid_operations.extend([prepare, serve])
+    else:
+        invalid_operations.extend([['catalog'], serve[:2], serve + ['extra'],
+                                   [*serve[:2], 'A' * 64], [*serve[:2], 'a' * 63],
+                                   [*serve[:2], 'g' * 64], [*prepare, '--header-sha256', 'a' * 64]])
+    for operation in invalid_operations:
+        with case.subTest(operation=operation):
+            reject([*args[:3], *operation])
+    for vector in (args + ['extra'], [args[0], packed, *operations[0]],
+                   [args[0], 'A' + pins[0][1:], packed, *operations[0]],
+                   [args[0], pins[0][:-1], packed, *operations[0]],
+                   [bootstrap.name, *args[1:]], [str(target), *args[1:]]):
+        with case.subTest(vector=vector):
+            reject(vector)
+
+    # Replace the entry and its deferred dependency after measurement.
+    replacement = b"raise RuntimeError('unexpected second file read')\n"
+    overwrite = ''.join(f'Path({str(path)!r}).write_bytes({replacement!r})\n'
+                        for path in dependencies)
+    originals = [path.read_bytes() for path in dependencies]
+    for swapped in (False, True):
+        if swapped:
+            bootstrap.write_bytes((prefix + overwrite).encode() + real.read_bytes())
+            args[1] = digest(bootstrap)
+        for operation in operations:
+            with case.subTest(operation=operation, replaced=swapped):
+                result = launch([*args[:3], *operation])
+                case.assertEqual(0, result.returncode, result.stderr)
+                case.assertEqual(b'', result.stderr)
+                case.assertTrue(marker.exists())
+                case.assertEqual([[str(target), *operation[1:]], body.hex(), 'measured'],
+                                 json.loads(result.stdout))
+                if swapped:
+                    for path, raw in zip(dependencies, originals, strict=True):
+                        case.assertEqual(replacement, path.read_bytes())
+                        path.write_bytes(raw)

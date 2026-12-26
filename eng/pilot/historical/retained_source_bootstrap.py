@@ -126,7 +126,7 @@ def _original_loader(pilot, target, sources):
     return OriginalLoader('__main__', str(target))
 
 
-def _execute(relative, arguments, *, pins=None, original=None):
+def _execute(relative, arguments, *, pins=None, original=None, measured=None):
     if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
         raise ValueError('Required interpreter isolation absent')
     # Install before pathlib or any project import. Frozen/builtin and external
@@ -137,7 +137,14 @@ def _execute(relative, arguments, *, pins=None, original=None):
     pilot = Path(__file__).resolve().parent.parent
     target = pilot / relative
     sys.argv = [str(target), *arguments]
-    if original is not None:
+    if measured is not None:
+        if (pins is not None or original is not None or
+                relative not in ('historical/retained_code_catalog.py', 'historical/retained_service_peer.py') or
+                type(measured) is not bytes or not 0 < len(measured) <= 1048576):
+            raise ValueError('Invalid measured entry')
+        loader = external.SourceFileLoader('__main__', str(target))
+        loader.get_code = lambda name: loader.source_to_code(measured, str(target))
+    elif original is not None:
         if pins is not None or relative != 'historical/original_four_peer.py':
             raise ValueError('Invalid original entry')
         loader = _original_loader(pilot, target, original)

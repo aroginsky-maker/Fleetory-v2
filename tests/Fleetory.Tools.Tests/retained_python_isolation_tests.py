@@ -34,10 +34,19 @@ class PythonIsolationTests(unittest.TestCase):
         self.assertTrue(self.marker.is_file())
 
     def test_peer_preparation_refuses_metadata_without_ambient_bootstrap(self):
-        value = self.run_python(['-I', '-S', '-B', str(PILOT/'historical/retained_source_bootstrap.py'), 'peer', '--prepare'], home=True)
-        self.assertEqual(1, value.returncode)
-        self.assertEqual(b'Retained service peer refused; no input contents logged.\n', value.stderr.replace(b'\r\n', b'\n'))
-        self.assertFalse(self.marker.exists())
+        from purpose_source_cases import launcher_source, retained_pins
+
+        entry = PILOT / 'historical/retained_source_bootstrap.py'
+        launcher = launcher_source()
+        pins = retained_pins(entry, launcher, catalog=False)
+        for label, args in [('direct', [str(entry)]), ('pinned', ['-c', launcher, str(entry), *pins])]:
+            with self.subTest(profile=label):
+                value = self.run_python(['-I', '-S', '-B', *args, 'peer', '--prepare'], home=True)
+                self.assertEqual(1, value.returncode)
+                self.assertEqual(b'', value.stdout)
+                self.assertEqual(b'Retained service peer refused; no input contents logged.\n',
+                                 value.stderr.replace(b'\r\n', b'\n'))
+                self.assertFalse(self.marker.exists())
 
     def test_original_preparation_ignores_ambient_bootstrap(self):
         from purpose_source_cases import launcher_source, source_pins
@@ -53,6 +62,30 @@ class PythonIsolationTests(unittest.TestCase):
                 self.assertEqual(b'Original four peer refused; no input contents logged.\n',
                                  value.stderr.replace(b'\r\n', b'\n'))
                 self.assertFalse(self.marker.exists())
+
+    def test_catalog_uses_only_measured_sources(self):
+        from purpose_source_cases import check_retained
+
+        check_retained(self, catalog=True)
+
+    def test_service_uses_only_measured_sources(self):
+        from purpose_source_cases import check_retained
+
+        check_retained(self, catalog=False)
+
+    def test_catalog_refuses_invalid_input_without_ambient_bootstrap(self):
+        from purpose_source_cases import launcher_source, retained_pins
+
+        entry = PILOT / 'historical/retained_source_bootstrap.py'
+        launcher = launcher_source()
+        pins = retained_pins(entry, launcher, catalog=True)
+        value = self.run_python(['-I', '-S', '-B', '-c', launcher, str(entry), *pins, 'catalog'],
+                                home=True)
+        self.assertEqual(1, value.returncode)
+        self.assertEqual(b'', value.stdout)
+        self.assertEqual(b'Retained public code catalog refused; no contents logged.\n',
+                         value.stderr.replace(b'\r\n', b'\n'))
+        self.assertFalse(self.marker.exists())
 
     def test_inventory_sql_works_without_cwd_site_or_pythonhome(self):
         value = self.run_python(['-I', '-S', '-B', str(PILOT/'historical/retained_source_bootstrap.py'), 'inventory', 'sql', '--database', 'fleetory'], home=True)
@@ -78,28 +111,33 @@ class PythonIsolationTests(unittest.TestCase):
                       "-OutputLimit 262144 -ExecutableLease $Preparation.lease -RetainedPreparation $Stage "
                       "-BootstrapSha256 $bootstrapPin -RetainedRoot $directory @options", peer)
         self.assertEqual(3, peer.count('Invoke-RetainedPreparation $preparation '))
-        for stage, body in (('catalog', '$codeBody'), ('prepare', '$body'), ('original-prepare', '$body')):
+        self.assertEqual(1, peer.count("Invoke-RetainedPreparation $preparation 'catalog' $codeBody "
+                                       "-CatalogPins $catalogPins"))
+        for stage, body in (('prepare', '$body'), ('original-prepare', '$body')):
             self.assertEqual(1, peer.count(f"Invoke-RetainedPreparation $preparation '{stage}' {body}"))
         self.assertEqual(2, peer.count('$argv='))
         self.assertIn(f"$scriptPath=Join-Path $PSScriptRoot '{wrapper}' "
-                      f"$argv={prefix},$scriptPath,'peer','--header-sha256',$HeaderSha256)", peer)
+                      "$argv=@(Get-PilotPurposeArguments $scriptPath $pins -Service)"
+                      "+@('peer','--header-sha256',$HeaderSha256)", peer)
         self.assertIn(f"$scriptPath=Join-Path $PSScriptRoot '{original}' "
                       "$argv=@(Get-PilotPurposeArguments $scriptPath $pins)+@('--header-sha256',$HeaderSha256,"
                       "'--binding-sha256',$binding)", peer)
         self.assertIn("return " + prefix + ",'-c',$launcher,$ScriptFile)+$digests+@($dependencies -join '')", native)
         self.assertIn("return @(Get-PilotPurposeArguments $scriptFile $PurposePins)+@('--prepare')", native)
-        self.assertIn("$expected=Get-PilotPreparationArguments $Stage $BootstrapSha256 $PurposePins", native)
+        self.assertIn("$expected=Get-PilotPreparationArguments $Stage $BootstrapSha256 "
+                      "$PurposePins $CatalogPins $ServicePins", native)
         self.assertIn("argv=$argv;original=$Preparation.original;", peer)
         self.assertIn("foreach($part in $Slot.launch.argv){$start.ArgumentList.Add($part)}", peer)
         self.assertIn("try{$Slot.pythonLease.Start($Child)}", peer)
         self.assertNotIn('[Diagnostics.Process]::Start(', peer)
         self.assertNotIn('[Environment]::CurrentDirectory=', peer)
-        self.assertIn("$Arguments=Get-PilotPreparationArguments $RetainedPreparation $BootstrapSha256 $PurposePins", native)
+        self.assertIn("$Arguments=Get-PilotPreparationArguments $RetainedPreparation $BootstrapSha256 "
+                      "$PurposePins $CatalogPins $ServicePins", native)
         self.assertIn("$scriptFile=if ($Stage -ceq 'original-prepare') { Join-Path $PSScriptRoot "
                       f"'historical/{original}' }} else {{ Join-Path $PSScriptRoot 'historical/{wrapper}' }}", native)
-        self.assertIn("$fixed=" + prefix + ",$scriptFile) "
-                      "if ($Stage -ceq 'catalog') { return $fixed+@('catalog') } "
-                      "return $fixed+@('peer','--prepare')", native)
+        self.assertIn("return @(Get-PilotPurposeArguments $scriptFile $CatalogPins -Catalog)+@('catalog')", native)
+        self.assertIn("return @(Get-PilotPurposeArguments $scriptFile $ServicePins -Service)"
+                      "+@('peer','--prepare')", native)
         self.assertIn("foreach ($argument in $Arguments) { $null = $start.ArgumentList.Add($argument) }", native)
 
     def test_retained_launch_sites_require_isolated_no_site_prefix(self):

@@ -97,11 +97,38 @@ bytes and the file on disk. The parent rechecks sources and the live process
 before sending the preparation input and each of the two peer frames.
 The 108-second lifetime and 256-status limit are unchanged.
 
-This boundary covers the controller's original-purpose preparation and peer.
-It does not cover the earlier catalog process or direct wrapper CLI. The
-runtime profile JSON retains its separate digest check. These checks do not
-establish the origin of the snapshot, interpreter, standard library, native
-dependencies, original release or protected data.
+#### Starting the source catalog
+
+Both controller profiles run the earlier catalog step from a smaller subset
+of the same snapshot. The parent supplies the digest of
+`retained_source_bootstrap.py` and 11 digests in one 704-character lowercase
+hex argument. `Get-RetainedCatalogNames` and `catalog_files` fix their order.
+The final argument is `catalog`. The catalog process cannot select its own
+pins through stdin or through a previous reply.
+
+The isolated loader verifies all 12 buffers before the bootstrap executes.
+The bootstrap runs `historical/retained_code_catalog.py` as `__main__` from its
+buffer with no extra arguments. The catalog still enumerates public file
+names on disk and builds the plan from the request. The controller checks
+each returned entry against its own snapshot. The catalog runs in the
+repository and shares the held interpreter with the later calls.
+
+#### Starting the ordinary service
+
+The ordinary preparation and peer use 43 sources. Their bootstrap receives
+its own digest and the same 42 dependency digests as the original-purpose
+profile. The fixed entry is `historical/retained_service_peer.py`. The only
+valid tails are `peer --prepare` and `peer --header-sha256 <digest>`. The
+peer compiles its entry from the measured buffer and receives only the
+arguments following `peer`. Catalog pins cannot stand in for service pins.
+A preparation ticket retains its own copy of the selected pins. Before
+writing the header, the parent rechecks all of them and verifies the live
+process, its arguments and its pipes. No binding frame is added to this mode.
+The direct wrapper CLI remains outside this guarantee.
+
+The runtime profile JSON retains its separate digest check. These checks
+do not establish the origin of the snapshot, interpreter, standard library,
+native dependencies, original release or protected data.
 
 `ExpectedBinding` must come from the trusted operator's independently checked protected records, rather than from a received selection as evidence of consent. Serialization and matching SHA-256 values establish byte commitments; they do not authenticate user permission, inventory origin, native results or resource custody. The current child inventory callback checks the live public source lease. The trusted native host must still bind and check the complete actual executable/command/resource inventory before original execution. An opaque native creator/client and complete create replies remain necessary for cleanup.
 
@@ -183,9 +210,9 @@ nor full recovery after host loss.
 
 For both generated rehearsals the controller holds one Python executable
 from the catalog call through preparation and the long-lived peer. Only the
-host can select the preparation profile. The catalog always starts through
-`retained_source_bootstrap.py catalog`. The usual service then uses
-`retained_source_bootstrap.py peer --prepare`. The distinct purpose uses
+host can select the preparation profile. Both use the
+[measured catalog](#starting-the-source-catalog). The [ordinary service](#starting-the-ordinary-service)
+then prepares with `peer --prepare`. The distinct purpose uses
 [the measured launcher](#executing-the-measured-sources) with `--prepare`.
 All three commands require `-I -S -B` and an explicit working directory.
 Each keeps its 20-second deadline. The input limits are 262144 and 184320 bytes
@@ -256,6 +283,20 @@ wrapper overwrites the remaining 45 files, a deferred two-level import sees
 the measured value. Unlisted files and a package initializer stay unexecuted.
 Isolation tests also exercise the direct and measured entries with ambient
 Python settings. These tests use generated files only.
+
+The catalog tests reject 15 invalid pin profiles before launch, mutate
+each of nine arguments before stdin and check closure of all 27 pipes.
+Isolated Python cases change each of the 12 sources, preload six modules,
+supply six malformed digest vectors and try eleven invalid argument lists.
+Two successful synthetic launches preserve the binary request and deferred
+import value, including after replacement of all 11 dependency files.
+The real catalog rejects invalid generated input without loading a site hook.
+
+The ordinary service tests verify 15 invalid pin profiles, ten argument
+changes before the preparation input, 30 closed pipes and eleven argument
+changes before the peer header. Python tests change each of the 43 files,
+reject six preloads, six malformed digest vectors and 16 invalid argument
+lists, then exercise both operations with and without file replacement.
 
 #### Direct inventory and audit children
 

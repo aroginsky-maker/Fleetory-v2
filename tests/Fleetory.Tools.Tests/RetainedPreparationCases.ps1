@@ -21,7 +21,7 @@ $script:fault='none'
 $script:refused=0
 $assertBound=${function:Assert-PilotPreparationStart}
 $script:purposeProofs=[Collections.Generic.List[object]]::new()
-function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha256,$Pipe,$PurposePins){
+function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha256,$Pipe,$PurposePins,$CatalogPins,$ServicePins){
     $handles=@($Pipe,$Child.StandardOutput.BaseStream,$Child.StandardError.BaseStream) | ForEach-Object {Get-ObservedPipeHandle $_}
     Assert-ImmuData ($handles.Count -eq 3 -and $handles.IsClosed -notcontains $true) 'prepare-open-pipes'
     Assert-ImmuData ([object]::ReferenceEquals($Lease,$script:lease) -and $Child.StartInfo.Environment.Count -eq [int]$IsWindows) 'prepare-live-lease'
@@ -36,12 +36,32 @@ function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha25
         Assert-ImmuData ($argv.Count -eq 12 -and $argv[4].Length -gt 0 -and
             [StringComparer]::Ordinal.Equals(($argv -join [char]0),($expected -join [char]0))) 'prepare-purpose-argv'
     }
-    if($script:fault -match '^purpose-([0-9]+)$'){
-        $index=[int]$Matches[1]
-        $script:purposeProofs.Add($handles)
-        $argv[$index]=if($index -eq 10){$argv[10].Substring(0,2624)+('0'*64)}else{'unexpected'}
-        & $assertBound $Child $Lease $Root $Stage $BootstrapSha256 $Pipe $PurposePins
-        throw 'Changed purpose argument accepted before input.'
+    if($Stage -ceq 'prepare'){
+        $argv=$Child.StartInfo.ArgumentList
+        $packed=foreach($name in $script:serviceNames){$script:servicePins[$name]}
+        $expected=@('-I','-S','-B','-c',$argv[4],(Join-Path $repo 'eng/pilot/historical/retained_source_bootstrap.py'),
+            $script:source,($packed -join ''),'peer','--prepare')
+        Assert-ImmuData ($expected[7] -cmatch '\A[0-9a-f]{2688}\z') 'prepare-service-dependency-pins'
+        Assert-ImmuData ($argv.Count -eq 10 -and $argv[4].Length -gt 0 -and
+            [StringComparer]::Ordinal.Equals(($argv -join [char]0),($expected -join [char]0))) 'prepare-service-argv'
+    }
+    if($Stage -ceq 'catalog'){
+        $argv=$Child.StartInfo.ArgumentList
+        $packed=foreach($name in $script:catalogNames){$script:catalogPins[$name]}
+        $expected=@('-I','-S','-B','-c',$argv[4],(Join-Path $repo 'eng/pilot/historical/retained_source_bootstrap.py'),
+            $script:source,($packed -join ''),'catalog')
+        Assert-ImmuData ($expected[7] -cmatch '\A[0-9a-f]{704}\z') 'prepare-catalog-dependency-pins'
+        Assert-ImmuData ($argv.Count -eq 9 -and $argv[4].Length -gt 0 -and
+            [StringComparer]::Ordinal.Equals(($argv -join [char]0),($expected -join [char]0))) 'prepare-catalog-argv'
+    }
+    if($script:fault -match '^(catalog|purpose|service)-([0-9]+)$'){
+        $index=[int]$Matches[2]
+        if($Matches[1] -ceq 'catalog'){$script:catalogProofs.Add($handles);$packedIndex=7}
+        elseif($Matches[1] -ceq 'service'){$script:serviceProofs.Add($handles);$packedIndex=7}
+        else{$script:purposeProofs.Add($handles);$packedIndex=10}
+        $argv[$index]=if($index -eq $packedIndex){$argv[$index].Substring(0,$argv[$index].Length-64)+('0'*64)}else{'unexpected'}
+        & $assertBound $Child $Lease $Root $Stage $BootstrapSha256 $Pipe $PurposePins $CatalogPins $ServicePins
+        throw 'Changed argument accepted before input.'
     }
     $script:proofs.Add(@{handles=$handles;stage=$Stage;child=$Child})
     switch($script:fault){
@@ -53,7 +73,7 @@ function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha25
         'digest' {$BootstrapSha256='0'*64}
         'cancel' {$observationCancel.Cancel()}
     }
-    & $assertBound $Child $Lease $Root $Stage $BootstrapSha256 $Pipe $PurposePins
+    & $assertBound $Child $Lease $Root $Stage $BootstrapSha256 $Pipe $PurposePins $CatalogPins $ServicePins
 }
 function Test-PrepareRefused($Parameters,[string]$Reason,[string]$Fault='none'){
     $prior=$script:proofs.Count
@@ -95,34 +115,45 @@ function Test-PrepareProfile($Options){
     Test-PrepareRefused $Options 'Retained preparation bootstrap refused.' 'digest'
     Test-PrepareRefused $Options '' 'cancel'
 }
-function Test-PreparePins($Catalog,$Prepare,$Purpose){
+function Test-PreparePins($Options,[string]$Field,[string[]]$Names,$WrongStages){
     $reason='Retained preparation bootstrap refused.'
-    foreach($stage in $Catalog,$Prepare){
-        $options=$stage.Clone()
-        $options.PurposePins=$Purpose.PurposePins
-        Test-PrepareRefused $options 'Retained preparation profile refused.'
+    foreach($stage in $WrongStages){
+        $case=$stage.Clone()
+        $case[$Field]=$Options[$Field]
+        Test-PrepareRefused $case 'Retained preparation profile refused.'
     }
-    $options=$Purpose.Clone()
-    $options.Remove('PurposePins')
-    Test-PrepareRefused $options $reason
-    foreach($key in 'original_four_peer.py','historical/retained_service_use.py'){
+    $case=$Options.Clone()
+    $case.Remove($Field)
+    Test-PrepareRefused $case $reason
+    foreach($key in $Names){
         foreach($change in 'missing','extra','case','non-string','newline','wrong'){
-            $copy=$Purpose.PurposePins.Clone()
+            $copy=$Options[$Field].Clone()
             $failure=$reason
             switch($change){
                 'missing' {$copy.Remove($key)}
                 'extra' {$copy['other.py']=$copy[$key]}
-                'case' {$copy.Remove($key);$copy[$key.ToUpperInvariant()]=$Purpose.PurposePins[$key]}
+                'case' {$copy.Remove($key);$copy[$key.ToUpperInvariant()]=$Options[$Field][$key]}
                 'non-string' {$copy[$key]=@($copy[$key])}
                 'newline' {$copy[$key]+="`n"}
                 'wrong' {
                     $copy[$key]='0'*64
-                    $failure='Audit data fixture refused: service-peer-purpose-source'
+                    if($key -cne 'retained_source_bootstrap.py'){$failure='Audit data fixture refused: service-peer-purpose-source'}
                 }
             }
-            $options.PurposePins=$copy
-            Test-PrepareRefused $options $failure
+            $case[$Field]=$copy
+            Test-PrepareRefused $case $failure
         }
+    }
+}
+function Test-ChangedArguments($Options,[string]$Profile,[int]$Count){
+    for($index=0;$index -lt $Count;$index++){
+        $script:fault="$Profile-$index"
+        try{
+            $null=Invoke-NativeBytes @Options
+            throw 'Changed preparation argument accepted.'
+        }catch{
+            if($_.Exception.GetBaseException().Message -cne 'Retained preparation command refused.'){throw}
+        }finally{$script:fault='none'}
     }
 }
 try{
@@ -132,13 +163,27 @@ try{
     $prepare.RetainedPreparation='prepare'
     $purpose=$catalog.Clone()
     $purpose.RetainedPreparation='original-prepare'
+    $script:catalogProofs=[Collections.Generic.List[object]]::new()
+    $script:catalogNames=@(Get-RetainedCatalogNames)
+    $script:catalogPins=@{'retained_source_bootstrap.py'=$source}
+    foreach($name in $catalogNames){
+        $catalogPins[$name]=(Get-HistoricalInputFileHash (Join-Path $repo ('eng/pilot/'+$name)) 1048576).sha256
+    }
+    Assert-ImmuData ($catalogNames.Count -eq 11 -and $catalogPins.Count -eq 12) 'prepare-catalog-pin-count'
+    $catalog.CatalogPins=$catalogPins
     $pins=@{}
     foreach($name in Get-RetainedPurposeNames){
         $pins[$name]=(Get-HistoricalInputFileHash (Join-Path $repo ('eng/pilot/historical/'+$name)) 1048576).sha256
     }
-    foreach($name in Get-RetainedDependencyNames){
+    $script:serviceProofs=[Collections.Generic.List[object]]::new()
+    $script:serviceNames=@(Get-RetainedDependencyNames)
+    $script:servicePins=@{'retained_source_bootstrap.py'=$source}
+    foreach($name in $serviceNames){
         $pins[$name]=(Get-HistoricalInputFileHash (Join-Path $repo ('eng/pilot/'+$name)) 1048576).sha256
+        $servicePins[$name]=$pins[$name]
     }
+    Assert-ImmuData ($serviceNames.Count -eq 42 -and $servicePins.Count -eq 43) 'prepare-service-pin-count'
+    $prepare.ServicePins=$servicePins
     Assert-ImmuData ($pins.Count -eq 46) 'prepare-pin-count'
     $purpose.BootstrapSha256=$pins['original_four_source_bootstrap.py']
     $purpose.PurposePins=$pins
@@ -154,17 +199,14 @@ try{
         Assert-ImmuData ([Environment]::CurrentDirectory -ceq $ambient) 'prepare-ambient-cwd'
     }
     Assert-ImmuData ($script:refused -eq 69) 'original-profile-count'
-    Test-PreparePins $catalog $prepare $purpose
-    # Keep the original profile counters independent of these per-argument checks.
-    foreach($index in 0..11){
-        $script:fault="purpose-$index"
-        try{
-            $null=Invoke-NativeBytes @purpose
-            throw 'Changed purpose argument accepted.'
-        }catch{
-            if($_.Exception.GetBaseException().Message -cne 'Retained preparation command refused.'){throw}
-        }finally{$script:fault='none'}
-    }
+    Test-PreparePins $purpose 'PurposePins' @('original_four_peer.py','historical/retained_service_use.py') @($catalog,$prepare)
+    Assert-ImmuData ($script:refused -eq 84) 'prepare-original-refusals'
+    Test-PreparePins $catalog 'CatalogPins' @('retained_source_bootstrap.py',$catalogNames[0]) @($prepare,$purpose)
+    Assert-ImmuData ($script:refused -eq 99) 'prepare-catalog-refusals'
+    Test-PreparePins $prepare 'ServicePins' @('retained_source_bootstrap.py',$serviceNames[0]) @($catalog,$purpose)
+    Test-ChangedArguments $prepare 'service' 10
+    Test-ChangedArguments $purpose 'purpose' 12
+    Test-ChangedArguments $catalog 'catalog' 9
     $lease.Check()
 }finally{
     ${function:Assert-PilotPreparationStart}=$assertBound
@@ -174,26 +216,36 @@ Assert-HistoricalLeaseReleased $lease
 foreach($group in $script:proofs){
     Assert-ImmuData ($group.handles.IsClosed -notcontains $false) 'prepare-closed'
 }
-Assert-ImmuData ($script:proofs.Count -eq 24 -and $script:refused -eq 84) 'prepare-proof-counts'
+Assert-ImmuData ($script:proofs.Count -eq 24 -and $script:refused -eq 114) 'prepare-proof-counts'
 Assert-ImmuData ($script:purposeProofs.Count -eq 12) 'prepare-purpose-count'
 foreach($handles in $script:purposeProofs){
     Assert-ImmuData ($handles.IsClosed -notcontains $false) 'prepare-purpose-closed'
 }
+Assert-ImmuData ($script:catalogProofs.Count -eq 9) 'prepare-catalog-count'
+foreach($handles in $script:catalogProofs){
+    Assert-ImmuData ($handles.Count -eq 3 -and $handles.IsClosed -notcontains $false) 'prepare-catalog-closed'
+}
+Assert-ImmuData ($script:serviceProofs.Count -eq 10) 'prepare-service-count'
+foreach($handles in $script:serviceProofs){
+    Assert-ImmuData ($handles.Count -eq 3 -and $handles.IsClosed -notcontains $false) 'prepare-service-closed'
+}
 function Assert-PreparationOrder($Ticket,[string]$Stage){
-    try{$null=Invoke-RetainedPreparation $Ticket $Stage $control}
+    $options=@{}
+    if($Stage -ceq 'catalog'){$options.CatalogPins=$script:catalogPins}
+    try{$null=Invoke-RetainedPreparation $Ticket $Stage $control @options}
     catch{
         if($_.Exception.GetBaseException().Message -cne 'Audit data fixture refused: service-peer-preparation-order'){throw}
         return
     }
     throw "Unexpected preparation at $Stage."
 }
-foreach($options in @(@{},@{OriginalBootstrap=$purpose.BootstrapSha256;PurposePins=$pins})){
+foreach($options in @(@{ServicePins=$servicePins},@{OriginalBootstrap=$purpose.BootstrapSha256;PurposePins=$pins})){
     $ticket=New-RetainedPreparation $exe $hash $source $repo @options
     $failedLease=$ticket.lease
     try{
         Assert-PreparationOrder $ticket 'original-prepare'
         Assert-PreparationOrder $ticket 'prepare'
-        $refusal=Invoke-RetainedPreparation $ticket 'catalog' $control
+        $refusal=Invoke-RetainedPreparation $ticket 'catalog' $control -CatalogPins $catalogPins
         Assert-ImmuData ($refusal.ExitCode -eq 1 -and $ticket.stage -ceq 'failed') 'catalog-terminal'
         foreach($phase in 'catalog','prepare','original-prepare'){Assert-PreparationOrder $ticket $phase}
     }finally{Close-RetainedPreparation $ticket}
@@ -201,7 +253,7 @@ foreach($options in @(@{},@{OriginalBootstrap=$purpose.BootstrapSha256;PurposePi
 }
 # The test control has a valid outer digest but the wrong preparation context.
 function Test-PreparationContext($Field,[string]$Substitute){
-    $context=New-RetainedPreparation $exe $hash $source $repo
+    $context=New-RetainedPreparation $exe $hash $source $repo -ServicePins $servicePins
     $owned=$context.lease
     $pendingSlot=@{pythonLease=$null;holder=$null}
     $candidate=@{headerSha256=$header.sha256;nonce=$checked.nonce;codePlanSha256=$checked.codePlanSha256}
@@ -247,3 +299,7 @@ Write-Output 'PREPARATION CONTEXT PASS 3 context refusals before transfer, rejec
 Write-Output 'PREPARATION PROFILE PASS 3 invalid controls, 48 profile refusals, 21 interrupted starts, 72 closed pipes, 10 stage refusals.'
 Write-Output 'PREPARATION PINS PASS 15 invalid profiles refused before start.'
 Write-Output 'PREPARATION ARGUMENTS PASS 12 substitutions refused before input, 36 closed pipes.'
+Write-Output 'PREPARATION CATALOG PINS PASS 15 invalid profiles refused before start.'
+Write-Output 'PREPARATION CATALOG ARGUMENTS PASS 9 substitutions refused before input, 27 closed pipes.'
+Write-Output 'PREPARATION SERVICE PINS PASS 15 invalid profiles refused before start.'
+Write-Output 'PREPARATION SERVICE ARGUMENTS PASS 10 substitutions refused before input, 30 closed pipes.'

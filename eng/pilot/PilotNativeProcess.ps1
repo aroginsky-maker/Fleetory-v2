@@ -45,14 +45,18 @@ function Assert-PilotPurposeCommand([Diagnostics.ProcessStartInfo]$Start) {
     if ($units -gt 32767) { throw 'Retained purpose command too long.' }
 }
 
-function Get-PilotPurposeArguments([string]$ScriptFile, $Pins) {
-    $expected=Join-Path $PSScriptRoot 'historical/original_four_source_bootstrap.py'
+function Get-PilotPurposeArguments([string]$ScriptFile, $Pins, [switch]$Catalog, [switch]$Service) {
+    if ($Catalog -and $Service) { throw 'Retained preparation bootstrap refused.' }
+    $entry=if ($Catalog -or $Service) { 'retained_source_bootstrap.py' } else { 'original_four_source_bootstrap.py' }
+    $expected=Join-Path $PSScriptRoot ('historical/'+$entry)
     if (-not [StringComparer]::Ordinal.Equals($ScriptFile,$expected)) {
         throw 'Retained preparation bootstrap refused.'
     }
-    Assert-RetainedPurposeFiles $Pins
-    $digests=foreach ($name in Get-RetainedPurposeNames) { $Pins[$name] }
-    $dependencies=foreach ($name in Get-RetainedDependencyNames) { $Pins[$name] }
+    Assert-RetainedPurposeFiles $Pins -Catalog:$Catalog -Service:$Service
+    $roots=if ($Catalog -or $Service) { $entry } else { Get-RetainedPurposeNames }
+    $imports=if ($Catalog) { Get-RetainedCatalogNames } else { Get-RetainedDependencyNames }
+    $digests=foreach ($name in $roots) { $Pins[$name] }
+    $dependencies=foreach ($name in $imports) { $Pins[$name] }
     # Fixed source text. Paths, digests and the existing operation flags stay
     # separate arguments. The launcher never consumes a protocol byte.
     $launcher=@'
@@ -66,10 +70,12 @@ def load_source(loader, name):
 def refuse_cache(loader, name):
     raise ImportError('Missing source')
 
-def peer_operation(args):
-    return (len(args) == 4 and args[::2] == ['--header-sha256', '--binding-sha256']
-            and all(len(pin) == 64 and all(c in '0123456789abcdef' for c in pin)
-                    for pin in args[1::2]))
+def peer_operation(args, original):
+    flags = ['--header-sha256', '--binding-sha256'] if original else ['--header-sha256']
+    return args == ['--prepare'] or (
+        len(args) == 2 * len(flags) and args[::2] == flags
+        and all(len(pin) == 64 and all(c in '0123456789abcdef' for c in pin)
+                for pin in args[1::2]))
 
 def read_source(path, digest):
     import hashlib
@@ -96,7 +102,7 @@ def read_source(path, digest):
             raise ImportError('Source mismatch')
     return raw
 
-def bind_dependencies(directory, packed, initial_bytes):
+def bind_dependencies(directory, packed, initial_bytes, catalog):
     from importlib.util import spec_from_loader
     from pathlib import Path
 
@@ -118,7 +124,14 @@ def bind_dependencies(directory, packed, initial_bytes):
         'recovery_files.py', 'recovery_isolation.py', 'retained_input_selection.py',
         'retained_pair_review.py'
     ]
-    if (len(files) != 42 or len(packed) != 64 * len(files)
+    catalog_files = [
+        'audit_archive.py', 'audit_control_identity.py', 'audit_native_preparation.py',
+        'audit_observation.py', 'audit_process_fence.py', 'fresh_server_pair.py',
+        'historical/retained_code_catalog.py', 'historical/retained_code_lease.py',
+        'historical_audit_observation.py', 'historical_audit_restore.py', 'recovery_files.py'
+    ]
+    selected = catalog_files if catalog else files
+    if (len(selected) != (11 if catalog else 42) or len(packed) != 64 * len(selected)
             or any(c not in '0123456789abcdef' for c in packed)):
         raise ValueError('Invalid dependency pins')
 
@@ -138,7 +151,7 @@ def bind_dependencies(directory, packed, initial_bytes):
 
     sources = {}
     size = initial_bytes
-    for index, relative in enumerate(files):
+    for index, relative in enumerate(selected):
         name = relative[:-3].replace('/', '.')
         if name in sources:
             raise ImportError('Duplicate dependency')
@@ -186,6 +199,7 @@ def bind_dependencies(directory, packed, initial_bytes):
 
     sys.path = RuntimePath(original_path)
     sys.meta_path[sys.meta_path.index(external.PathFinder)] = Finder
+    return sources
 
 
 def launch():
@@ -194,58 +208,86 @@ def launch():
     external.SourceFileLoader.get_code = load_source
     external.SourcelessFileLoader.get_code = refuse_cache
     import os
-    target, *digests = sys.argv[1:6]
-    packed = sys.argv[6]
-    args = sys.argv[7:]
-    if args != ['--prepare'] and not peer_operation(args):
-        raise ValueError('Unknown operation')
+    target = sys.argv[1]
     directory, entry = os.path.split(target)
-    if entry != 'original_four_source_bootstrap.py' or not os.path.isabs(target):
+    if not os.path.isabs(target):
         raise ValueError('Unexpected entry')
-    names = (entry, 'original_four_peer.py', 'original_four_use.py', 'retained_source_bootstrap.py')
+    original = entry == 'original_four_source_bootstrap.py'
+    catalog = False
+    if entry == 'retained_source_bootstrap.py':
+        args = sys.argv[4:]
+        catalog = args == ['catalog']
+        if not catalog and (args[:1] != ['peer'] or not peer_operation(args[1:], False)):
+            raise ValueError('Unexpected retained operation')
+        names = (entry,)
+    elif original:
+        args = sys.argv[7:]
+        if not peer_operation(args, True):
+            raise ValueError('Unknown operation')
+        names = (entry, 'original_four_peer.py', 'original_four_use.py', 'retained_source_bootstrap.py')
+    else:
+        raise ValueError('Unexpected entry')
+
+    boundary = 2 + len(names)
     buffers = [read_source(os.path.join(directory, name), digest)
-               for name, digest in zip(names, digests, strict=True)]
-    bind_dependencies(directory, packed, sum(map(len, buffers)))
+               for name, digest in zip(names, sys.argv[2:boundary], strict=True)]
+    sources = bind_dependencies(directory, sys.argv[boundary], sum(map(len, buffers)), catalog)
     sys.argv = [target, *args]
-    module = type(sys)('original_four_source_bootstrap')
+    module = type(sys)(entry[:-3])
     module.__file__ = target
     loader = external.SourceFileLoader(module.__name__, target)
     loader.get_code = lambda name: loader.source_to_code(buffers[0], target)
     loader.exec_module(module)
-    module.main(tuple(buffers[1:]))
+    if original:
+        module.main(tuple(buffers[1:]))
+    else:
+        name = 'historical.retained_code_catalog' if catalog else 'historical.retained_service_peer'
+        module._execute(name.replace('.', '/') + '.py', args[1:], measured=sources[name][1])
 
+label = 'Retained service' if sys.argv[4:5] == ['peer'] else 'Retained catalog'
+if len(sys.argv) > 1 and sys.argv[1].endswith('original_four_source_bootstrap.py'):
+    label = 'Original four'
 try:
     launch()
 except Exception:
-    sys.stderr.write('Original four source bootstrap refused; no contents logged.\n')
+    sys.stderr.write(label + ' source bootstrap refused; no contents logged.\n')
     sys.exit(1)
 '@
     return @('-I','-S','-B','-c',$launcher,$ScriptFile)+$digests+@($dependencies -join '')
 }
 
-function Get-PilotPreparationArguments([string]$Stage, [string]$BootstrapSha256, $PurposePins) {
+function Get-PilotPreparationArguments([string]$Stage, [string]$BootstrapSha256, $PurposePins, $CatalogPins, $ServicePins) {
     $scriptFile=if ($Stage -ceq 'original-prepare') { Join-Path $PSScriptRoot 'historical/original_four_source_bootstrap.py' }
         else { Join-Path $PSScriptRoot 'historical/retained_source_bootstrap.py' }
     if ($Stage -cnotin @('catalog','prepare','original-prepare') -or $BootstrapSha256 -cnotmatch '^[a-f0-9]{64}\z' -or
         (Get-HistoricalInputFileHash $scriptFile 1048576).sha256 -cne $BootstrapSha256) {
         throw 'Retained preparation bootstrap refused.'
     }
+    if ($Stage -ceq 'catalog') {
+        if ($null -ne $PurposePins -or $null -ne $ServicePins -or $null -eq $CatalogPins -or
+            -not [object]::Equals($BootstrapSha256,$CatalogPins['retained_source_bootstrap.py'])) {
+            throw 'Retained preparation bootstrap refused.'
+        }
+        return @(Get-PilotPurposeArguments $scriptFile $CatalogPins -Catalog)+@('catalog')
+    }
+    if ($null -ne $CatalogPins) { throw 'Retained preparation bootstrap refused.' }
     if ($Stage -ceq 'original-prepare') {
-        if ($null -eq $PurposePins -or -not [object]::Equals($BootstrapSha256,$PurposePins['original_four_source_bootstrap.py'])) {
+        if ($null -ne $ServicePins -or $null -eq $PurposePins -or -not [object]::Equals($BootstrapSha256,$PurposePins['original_four_source_bootstrap.py'])) {
             throw 'Retained preparation bootstrap refused.'
         }
         return @(Get-PilotPurposeArguments $scriptFile $PurposePins)+@('--prepare')
     }
-    if ($null -ne $PurposePins) { throw 'Retained preparation bootstrap refused.' }
-    $fixed=@('-I','-S','-B',$scriptFile)
-    if ($Stage -ceq 'catalog') { return $fixed+@('catalog') }
-    return $fixed+@('peer','--prepare')
+    if ($null -ne $PurposePins -or $null -eq $ServicePins -or
+        -not [object]::Equals($BootstrapSha256,$ServicePins['retained_source_bootstrap.py'])) {
+        throw 'Retained preparation bootstrap refused.'
+    }
+    return @(Get-PilotPurposeArguments $scriptFile $ServicePins -Service)+@('peer','--prepare')
 }
 
-function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha256,$Pipe,$PurposePins) {
+function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha256,$Pipe,$PurposePins,$CatalogPins,$ServicePins) {
     [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($Child)
     $info=$Child.StartInfo
-    $expected=Get-PilotPreparationArguments $Stage $BootstrapSha256 $PurposePins
+    $expected=Get-PilotPreparationArguments $Stage $BootstrapSha256 $PurposePins $CatalogPins $ServicePins
     if ($info.UseShellExecute -or -not $info.RedirectStandardInput -or -not $info.RedirectStandardOutput -or
         -not $info.RedirectStandardError -or -not [string]::IsNullOrEmpty($info.Arguments) -or
         -not [StringComparer]::Ordinal.Equals($info.WorkingDirectory,$Root) -or
@@ -259,9 +301,11 @@ function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha25
     }
 }
 
-function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]] $InputBytes = $null, [int] $TimeoutSeconds = 90, [scriptblock] $ObserveProcess = $null, [switch] $ClassicDockerEnvironment, [switch] $DockerClientEnvironment, [object] $ExecutableLease = $null, [int] $OutputLimit = 67108864, [switch] $ObserveBeforeInput, [switch] $DirectPython, [string] $RetainedPreparation, [string] $BootstrapSha256, [string] $RetainedRoot, $PurposePins) {
+function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]] $InputBytes = $null, [int] $TimeoutSeconds = 90, [scriptblock] $ObserveProcess = $null, [switch] $ClassicDockerEnvironment, [switch] $DockerClientEnvironment, [object] $ExecutableLease = $null, [int] $OutputLimit = 67108864, [switch] $ObserveBeforeInput, [switch] $DirectPython, [string] $RetainedPreparation, [string] $BootstrapSha256, [string] $RetainedRoot, $PurposePins, $CatalogPins, $ServicePins) {
     $preparing=$PSBoundParameters.ContainsKey('RetainedPreparation')
-    if ($preparing -or $PSBoundParameters.ContainsKey('BootstrapSha256') -or $PSBoundParameters.ContainsKey('RetainedRoot') -or $PSBoundParameters.ContainsKey('PurposePins')) {
+    if ($preparing -or $PSBoundParameters.ContainsKey('BootstrapSha256') -or $PSBoundParameters.ContainsKey('RetainedRoot') -or
+        $PSBoundParameters.ContainsKey('PurposePins') -or $PSBoundParameters.ContainsKey('CatalogPins') -or
+        $PSBoundParameters.ContainsKey('ServicePins')) {
         if (-not $preparing -or $null -ne $Arguments -or $null -ne $ObserveProcess -or $ObserveBeforeInput -or
             $ClassicDockerEnvironment -or $DockerClientEnvironment -or $DirectPython -or
             $TimeoutSeconds -ne 20 -or $OutputLimit -ne 262144 -or
@@ -269,10 +313,12 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
             $InputBytes.Length -gt 262144 -or ($RetainedPreparation -cne 'catalog' -and $InputBytes.Length -gt 184320)) {
             throw 'Retained preparation profile refused.'
         }
-        if ($PSBoundParameters.ContainsKey('PurposePins') -and $RetainedPreparation -cin @('catalog','prepare')) {
+        if (($PSBoundParameters.ContainsKey('PurposePins') -and $RetainedPreparation -cin @('catalog','prepare')) -or
+            ($PSBoundParameters.ContainsKey('CatalogPins') -and $RetainedPreparation -cin @('prepare','original-prepare')) -or
+            ($PSBoundParameters.ContainsKey('ServicePins') -and $RetainedPreparation -cin @('catalog','original-prepare'))) {
             throw 'Retained preparation profile refused.'
         }
-        $Arguments=Get-PilotPreparationArguments $RetainedPreparation $BootstrapSha256 $PurposePins
+        $Arguments=Get-PilotPreparationArguments $RetainedPreparation $BootstrapSha256 $PurposePins $CatalogPins $ServicePins
         if (-not [IO.Path]::IsPathFullyQualified($RetainedRoot) -or
             -not [StringComparer]::Ordinal.Equals([IO.Path]::GetFullPath($RetainedRoot),$RetainedRoot) -or
             -not (Get-ProviderOrdinaryItem $RetainedRoot).PSIsContainer) { throw 'Retained preparation root refused.' }
@@ -309,7 +355,7 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
         $null = $start.Environment.Remove($name)
     }
     foreach ($argument in $Arguments) { $null = $start.ArgumentList.Add($argument) }
-    if ($RetainedPreparation -ceq 'original-prepare') { Assert-PilotPurposeCommand $start }
+    if ($preparing) { Assert-PilotPurposeCommand $start }
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     $stdout = [Fleetory.Tests.PilotCaptureStream]::new($OutputLimit)
@@ -338,7 +384,7 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
         }
         if ($preparing) {
             $observationCancel.Token.ThrowIfCancellationRequested()
-            Assert-PilotPreparationStart $process $ExecutableLease $RetainedRoot $RetainedPreparation $BootstrapSha256 $stdinStream $PurposePins
+            Assert-PilotPreparationStart $process $ExecutableLease $RetainedRoot $RetainedPreparation $BootstrapSha256 $stdinStream $PurposePins $CatalogPins $ServicePins
             [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($process)
             $observationCancel.Token.ThrowIfCancellationRequested()
         }
