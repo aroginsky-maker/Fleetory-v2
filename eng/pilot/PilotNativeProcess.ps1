@@ -38,13 +38,15 @@ function Stop-PilotNativeExchange($Child, [object[]]$Transfers) {
 }
 
 function Get-PilotPreparationArguments([string]$Stage, [string]$BootstrapSha256) {
-    $scriptFile=Join-Path $PSScriptRoot 'historical/retained_source_bootstrap.py'
-    if ($Stage -cnotin @('catalog','prepare') -or $BootstrapSha256 -cnotmatch '^[a-f0-9]{64}\z' -or
+    $scriptFile=if ($Stage -ceq 'original-prepare') { Join-Path $PSScriptRoot 'historical/original_four_source_bootstrap.py' }
+        else { Join-Path $PSScriptRoot 'historical/retained_source_bootstrap.py' }
+    if ($Stage -cnotin @('catalog','prepare','original-prepare') -or $BootstrapSha256 -cnotmatch '^[a-f0-9]{64}\z' -or
         (Get-HistoricalInputFileHash $scriptFile 1048576).sha256 -cne $BootstrapSha256) {
         throw 'Retained preparation bootstrap refused.'
     }
     $fixed=@('-I','-S','-B',$scriptFile)
     if ($Stage -ceq 'catalog') { return $fixed+@('catalog') }
+    if ($Stage -ceq 'original-prepare') { return $fixed+@('--prepare') }
     return $fixed+@('peer','--prepare')
 }
 
@@ -72,7 +74,7 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
             $ClassicDockerEnvironment -or $DockerClientEnvironment -or $DirectPython -or
             $TimeoutSeconds -ne 20 -or $OutputLimit -ne 262144 -or
             $null -eq $ExecutableLease -or $null -eq $InputBytes -or $InputBytes.Length -eq 0 -or
-            $InputBytes.Length -gt 262144 -or ($RetainedPreparation -ceq 'prepare' -and $InputBytes.Length -gt 184320)) {
+            $InputBytes.Length -gt 262144 -or ($RetainedPreparation -cne 'catalog' -and $InputBytes.Length -gt 184320)) {
             throw 'Retained preparation profile refused.'
         }
         $Arguments=Get-PilotPreparationArguments $RetainedPreparation $BootstrapSha256

@@ -1,7 +1,7 @@
 #requires -Version 7.3
 # Generated data through the same native target; no original gate/consent authority is inferred.
 # The generated rehearsal checks the same registration after capture and after host cleanup.
-function Save-NativePeerObservation($Observed,[string]$Nonce,[string]$Interpreter){
+function Save-NativePeerObservation($Observed,[string]$Nonce,[string]$Interpreter,$Frames=$null){
     foreach($entry in $script:RetainedServicePeers){
         $peer=$entry.Key
         if($peer.nonce -cne $Nonce){continue}
@@ -15,6 +15,13 @@ function Save-NativePeerObservation($Observed,[string]$Nonce,[string]$Interprete
             [StringComparer]::Ordinal.Equals($image.Item1,$Interpreter) -and
             $image.Item2 -ceq (Get-HistoricalInputFileHash $Interpreter 67108864).sha256 -and
             $slot.holder.StartInfo.FileName -ceq $slot.pythonLease.GetLaunchPath()) 'generated-peer-live-binding'
+        if($null -ne $Frames){
+            Assert-Pair ($slot.launch.original -and $Frames.Count -eq 2 -and
+                [object]::ReferenceEquals($Frames[0].pipe,$slot.input) -and
+                [object]::ReferenceEquals($Frames[1].pipe,$slot.input) -and
+                $Frames[0].hash -ceq $slot.launch.binding -and $Frames[1].hash -ceq $slot.launch.header -and
+                $Frames[0].hash -cne $Frames[1].hash) 'original-peer-frame-order'
+        }else{Assert-Pair (-not $slot.launch.original) 'generated-peer-profile'}
         $Observed.peer=$peer
         $Observed.lease=$slot.pythonLease
         $Observed.drain=$slot.errorDrain
@@ -23,8 +30,9 @@ function Save-NativePeerObservation($Observed,[string]$Nonce,[string]$Interprete
     Assert-Pair ($Observed.Count -eq 4 -and $Observed.pipes.Count -eq 3 -and
         $Observed.pipes.IsClosed -notcontains $true) 'generated-peer-live-handles'
 }
-function Assert-NativePreparationHandoff($Starts,$Observed){
-    Assert-Pair (($Starts.Keys -join ',') -ceq 'catalog,prepare') 'generated-short-order'
+function Assert-NativePreparationHandoff($Starts,$Observed,[bool]$Original=$false){
+    $order=if($Original){'catalog,original-prepare'}else{'catalog,prepare'}
+    Assert-Pair (($Starts.Keys -join ',') -ceq $order) 'generated-short-order'
     foreach($call in $Starts.Values){
         Assert-Pair ([object]::ReferenceEquals($call.lease,$Observed.lease) -and
             $call.handles.IsClosed -notcontains $false) 'generated-short-handoff'
@@ -69,26 +77,31 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
         $script:stage='retained-service-open'
         $mode=if($expiry){'expire-after-restore'}elseif($loss){'exit-on-request'}else{'normal'}
         $observedPeer=@{}
-        if(-not $OriginalPurpose){
-            . (Join-Path $PSScriptRoot 'NativePipeHandle.ps1')
-            . (Join-Path $PSScriptRoot 'HistoricalOwnerFixture.ps1')
-            $shortStarts=[ordered]@{}
-            $validateShortStart=${function:Assert-PilotPreparationStart}
-            function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha256,$Pipe){
-                & $validateShortStart $Child $Lease $Root $Stage $BootstrapSha256 $Pipe
-                $expectedRoot=if($Stage -ceq 'catalog'){$repo}else{$InputRoot}
-                Assert-Pair ([StringComparer]::Ordinal.Equals($Root,$expectedRoot)) 'generated-short-root'
-                $handles=@($Pipe,$Child.StandardOutput.BaseStream,$Child.StandardError.BaseStream) |
-                    ForEach-Object {Get-ObservedPipeHandle $_}
-                Assert-Pair ($handles.Count -eq 3 -and $handles.IsClosed -notcontains $true) 'generated-short-open'
-                $shortStarts.Add($Stage,@{lease=$Lease;handles=$handles})
+        . (Join-Path $PSScriptRoot 'NativePipeHandle.ps1')
+        . (Join-Path $PSScriptRoot 'HistoricalOwnerFixture.ps1')
+        $shortStarts=[ordered]@{}
+        $validateShortStart=${function:Assert-PilotPreparationStart}
+        function Assert-PilotPreparationStart($Child,$Lease,$Root,$Stage,$BootstrapSha256,$Pipe){
+            & $validateShortStart $Child $Lease $Root $Stage $BootstrapSha256 $Pipe
+            $expectedRoot=if($Stage -ceq 'catalog'){$repo}else{$InputRoot}
+            Assert-Pair ([StringComparer]::Ordinal.Equals($Root,$expectedRoot)) 'generated-short-root'
+            $handles=@($Pipe,$Child.StandardOutput.BaseStream,$Child.StandardError.BaseStream) |
+                ForEach-Object {Get-ObservedPipeHandle $_}
+            Assert-Pair ($handles.Count -eq 3 -and $handles.IsClosed -notcontains $true) 'generated-short-open'
+            $shortStarts.Add($Stage,@{lease=$Lease;handles=$handles})
+        }
+        $observedControlFrames=$null
+        if($OriginalPurpose){
+            $observedControlFrames=[Collections.Generic.List[object]]::new()
+            $sendFrame=${function:Send-IndependentFrame}
+            function Send-IndependentFrame([IO.Stream]$Stream,[byte[]]$Bytes,[Threading.CancellationToken]$Token){
+                if($observedControlFrames.Count -lt 2){$observedControlFrames.Add(@{pipe=$Stream;hash=(Get-ImmuDataHash $Bytes)})}
+                & $sendFrame $Stream $Bytes $Token
             }
         }
         $afterCapture={
-            if(-not $OriginalPurpose){
-                Save-NativePeerObservation $observedPeer $fixture $Python
-                Assert-NativePreparationHandoff $shortStarts $observedPeer
-            }
+            Save-NativePeerObservation $observedPeer $fixture $Python $observedControlFrames
+            Assert-NativePreparationHandoff $shortStarts $observedPeer ([bool]$OriginalPurpose)
             foreach($relative in $Metadata.generatedPaths.Values){
                 $path=Join-Path $InputRoot $relative
                 $null=Get-ProviderOrdinaryItem $path
@@ -116,10 +129,13 @@ function Invoke-NativeRetainedServiceUseWorkflow([string]$InputRoot,[hashtable]$
         }
         $result=Invoke-RetainedDataStageHost $repo $Python $InputRoot $raw $commitments $Expected $AuditPoint $imageContext $material -Mode $mode -GeneratedAfterCapture $afterCapture @hostOptions
         $result.schema='fleetory.native-retained-service-use-stage.v1'
-        if($OriginalPurpose){$result.schema='fleetory.native-original-four-service-use-stage.v1';$result.generatedBindingSha256=$inventoryPin;
-            $result.fullRuntimeCommandResourceInventoryVerified=$false}
-        else{
-            Assert-NativePeerReleased $observedPeer
+        Assert-NativePeerReleased $observedPeer
+        if($OriginalPurpose){
+            $result.schema='fleetory.native-original-four-service-use-stage.v1'
+            $result.generatedBindingSha256=$inventoryPin
+            $result.fullRuntimeCommandResourceInventoryVerified=$false
+            Write-Host "ORIGINAL PURPOSE PASS $mode generated frames in order, single interpreter lease, 9 pipes closed."
+        }else{
             Assert-Pair ($result.actualChildExitVerified -and $result.admissionLossAfterPgRestoreVerified -eq $loss -and
                 $result.admissionOriginalExpiryVerified -eq $expiry) 'generated-peer-outcome'
             Write-Host "GENERATED PREPARATION PASS $mode catalog, prepare and peer used one lease, 6 preparation pipes closed."

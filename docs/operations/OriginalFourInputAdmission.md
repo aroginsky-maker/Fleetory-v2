@@ -49,6 +49,21 @@ The two generated held-parent suites run beneath a live Python parent using the 
 
 The trusted host can call `Open-OriginalFourServiceUsePeer` with a separately supplied `ExpectedBinding`. The existing `Open-RetainedServiceUsePeer` and its five bootstrap CLI targets remain available with their original request/header/command shapes. Shared source-bound setup is a library callback selected by reviewed entry-point code; no wire field selects a factory, executable or new artifact category.
 
+Before registering an original-purpose peer the host now checks the prepared
+reply against the exact request. It verifies both bounded frames and their
+nested plans, including the metadata digests, code references, runtime and
+inventory commitments. It sends the verified binding bytes before the header
+bytes. A malformed reply fails before registration. The generated envelope
+cases in `RetainedPurposeCases.ps1` run from the existing lease test.
+
+The host reconstructs the canonical identity from its own process ID, birth
+token, platform and executable digest. The registration checks the live parent
+again. The operator catalog must match the measured checkout revision. The
+restored application revision stays bound to its own evidence. The policy,
+original peer and both bootstrap files must agree with the catalog on disk.
+The policy also has to match the trusted caller's commitment. Independent
+approval and custody requirements remain open.
+
 The dedicated `original_four_source_bootstrap.py` loads the common bootstrap directly from source, then selects the single literal original peer entry. That peer requires two independent startup pins: its frozen expected-binding frame and the existing service header. The binding carries the exact four commitments, original-purpose plan, policy hash and source-code-plan hash. The source lease, actual parent image/birth and original-purpose consumed attempt are held during the exchange. The parent checks the bound original-plan hash. Capture/status/result/close frames, 108-second lifetime, 256-status limit and actual CWT peer ownership are unchanged.
 
 `ExpectedBinding` must come from the trusted operator's independently checked protected records, rather than from a received selection as evidence of consent. Serialization and matching SHA-256 values establish byte commitments; they do not authenticate user permission, inventory origin, native results or resource custody. The current child inventory callback checks the live public source lease. The trusted native host must still bind and check the complete actual executable/command/resource inventory before original execution. An opaque native creator/client and complete create replies remain necessary for cleanup.
@@ -129,9 +144,13 @@ nor full recovery after host loss.
 
 #### Generated service peer
 
-For the generated service rehearsal, the controller holds one Python executable
-from the catalog call through preparation and the long-lived peer. The two
-short-lived children accept only the fixed catalog and peer preparation commands.
+For both generated rehearsals the controller holds one Python executable
+from the catalog call through preparation and the long-lived peer. Only the
+host can select the preparation profile. The catalog always starts through
+`retained_source_bootstrap.py catalog`. The usual service then uses
+`retained_source_bootstrap.py peer --prepare`. The distinct purpose uses
+`original_four_source_bootstrap.py --prepare`. All three commands require
+`-I -S -B` and an explicit working directory.
 Each keeps its 20-second deadline. The input limits are 262144 and 184320 bytes
 respectively and each output is capped at 262144 bytes. A start check compares
 the registered process, bootstrap digest, command, working directory and input
@@ -143,8 +162,9 @@ interpreter. The peer receives the same lease only after both short calls succee
 in order and the header, plan and working directory still match. An interrupted
 call cannot be replayed. Before the first peer write the controller rechecks
 the registered pipes, launch settings, bootstrap hash, frame bytes and plan
-digest. One write attempt
-consumes the send, even on failure. The child must confirm the same plan and
+digest. For the distinct purpose the first write consumes the entire pair,
+even on failure. The controller repeats these checks after sending the binding
+and before sending the header. The child must confirm the selected plan and
 header together with the existing process and code identities.
 
 On Windows and Linux, `RetainedGeneratedLease.Tests.ps1 -Python <path>` exercises
@@ -172,22 +192,22 @@ It preserves the original operation error, followed by any image and peer
 cleanup errors. `RetainedDataHostBoundary.Tests.ps1` checks six combinations
 with in-memory doubles, including simultaneous failure of all three steps.
 
-The Python isolation test checks each original launch and both generated
-preparation stages. It checks the fixed isolated arguments, stage names,
-lease handoff and generated peer command. An extra native launch fails the
-test even if the existing invocations remain unchanged.
+The Python isolation test checks all three short commands and both peer
+commands, including rejection of ambient interpreter settings. The native
+tests check the six short-lived pipes after preparation and compare both
+lease references with the live peer after capture. They verify the same
+peer handles, drain and lease after cleanup. For the distinct purpose they
+also compare the first two frame digests in order on the registered pipe.
 
-In normal, requested-exit and expiry modes the native generated tests record
-both starts before writing, check the six short-lived pipes closed and compare
-both lease references with the live peer after capture. They verify the same
-peer handles, drain and lease after cleanup. The original-purpose path retains its separate binding frame before
-the header. The focused test also runs `RetainedPreparationCases.ps1`. Its two
-malformed controls, 32 profile refusals and 14 interrupted starts exercise both
-short commands. It checks 48 closed handles and two blocked continuations. A mismatch in the
-nested directory, nonce or catalog digest prevents handoff. A failed parent
-identity check releases the process handle before registration.
-A measured bootstrap can still change between checks. These tests attest neither
-complete runtime provenance nor readiness to admit protected inputs.
+`RetainedPreparationCases.ps1` exercises three invalid controls, 48 profile
+refusals, 21 interrupted starts, 72 closed handles and ten stage refusals.
+`RetainedPurposeCases.ps1` checks 43 malformed or inconsistent envelopes.
+A separate synthetic child receives only the binding after two pre-write
+refusals. Changing the header blocks the second write and restoring the
+bytes cannot reopen the transfer. The test verifies closure of all three
+pipes and the lease. A file can still change between source measurements.
+These checks leave runtime provenance and permission to use protected inputs
+open.
 
 #### Direct inventory and audit children
 

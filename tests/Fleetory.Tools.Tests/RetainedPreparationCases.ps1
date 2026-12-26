@@ -41,7 +41,7 @@ function Test-PrepareRefused($Parameters,[string]$Reason,[string]$Fault='none'){
     }finally{$script:fault='none'}
 }
 function Test-PrepareProfile($Options){
-    $limit=if($Options.RetainedPreparation -ceq 'prepare'){184320}else{262144}
+    $limit=if($Options.RetainedPreparation -ceq 'catalog'){262144}else{184320}
     foreach($override in @(@{ClassicDockerEnvironment=$true},@{DockerClientEnvironment=$true},@{DirectPython=$true},
         @{ExecutableLease=$null},@{ObserveProcess={throw 'forbidden'}},@{ObserveBeforeInput=$true},@{TimeoutSeconds=21},
         @{OutputLimit=262145},@{Arguments=@('-c','unexpected')},@{InputBytes=[byte[]]::new(0)},
@@ -70,13 +70,19 @@ try{
         RetainedPreparation='catalog';BootstrapSha256=$source;RetainedRoot=$repo}
     $prepare=$catalog.Clone()
     $prepare.RetainedPreparation='prepare'
-    foreach($case in @($catalog,$prepare)){
+    $purpose=$catalog.Clone()
+    $purpose.RetainedPreparation='original-prepare'
+    $purpose.BootstrapSha256=(Get-HistoricalInputFileHash (Join-Path $repo 'eng/pilot/historical/original_four_source_bootstrap.py') 1048576).sha256
+    $ambient=[Environment]::CurrentDirectory
+    foreach($case in @($catalog,$prepare,$purpose)){
         $refusal=Invoke-NativeBytes @case
         $expected=if($case.RetainedPreparation -ceq 'catalog'){'Retained public code catalog refused; no contents logged.'}
+            elseif($case.RetainedPreparation -ceq 'original-prepare'){'Original four peer refused; no input contents logged.'}
             else{'Retained service peer refused; no input contents logged.'}
         Assert-ImmuData ($refusal.ExitCode -eq 1 -and $refusal.StdoutBytes.Length -eq 0 -and
             $refusal.Stderr.TrimEnd() -ceq $expected) 'generated-request-refused'
         Test-PrepareProfile $case
+        Assert-ImmuData ([Environment]::CurrentDirectory -ceq $ambient) 'prepare-ambient-cwd'
     }
     $lease.Check()
 }finally{
@@ -87,22 +93,27 @@ Assert-HistoricalLeaseReleased $lease
 foreach($group in $script:proofs){
     Assert-ImmuData ($group.handles.IsClosed -notcontains $false) 'prepare-closed'
 }
-Assert-ImmuData ($script:proofs.Count -eq 16 -and $script:refused -eq 46) 'prepare-proof-counts'
-$ticket=New-RetainedPreparation $exe $hash $source $repo
-$failedLease=$ticket.lease
-try{
-    $refusal=Invoke-RetainedPreparation $ticket 'catalog' $control
-    Assert-ImmuData ($refusal.ExitCode -eq 1 -and $ticket.stage -ceq 'failed') 'catalog-terminal'
-    foreach($phase in 'catalog','prepare'){
-        try{
-            $null=Invoke-RetainedPreparation $ticket $phase $control
-            throw 'Preparation continued after catalog refusal.'
-        }catch{
-            if($_.Exception.GetBaseException().Message -cne 'Audit data fixture refused: service-peer-preparation-order'){throw}
-        }
+Assert-ImmuData ($script:proofs.Count -eq 24 -and $script:refused -eq 69) 'prepare-proof-counts'
+function Assert-PreparationOrder($Ticket,[string]$Stage){
+    try{$null=Invoke-RetainedPreparation $Ticket $Stage $control}
+    catch{
+        if($_.Exception.GetBaseException().Message -cne 'Audit data fixture refused: service-peer-preparation-order'){throw}
+        return
     }
-}finally{Close-RetainedPreparation $ticket}
-Assert-HistoricalLeaseReleased $failedLease
+    throw "Unexpected preparation at $Stage."
+}
+foreach($options in @(@{},@{OriginalBootstrap=$purpose.BootstrapSha256})){
+    $ticket=New-RetainedPreparation $exe $hash $source $repo @options
+    $failedLease=$ticket.lease
+    try{
+        Assert-PreparationOrder $ticket 'original-prepare'
+        Assert-PreparationOrder $ticket 'prepare'
+        $refusal=Invoke-RetainedPreparation $ticket 'catalog' $control
+        Assert-ImmuData ($refusal.ExitCode -eq 1 -and $ticket.stage -ceq 'failed') 'catalog-terminal'
+        foreach($phase in 'catalog','prepare','original-prepare'){Assert-PreparationOrder $ticket $phase}
+    }finally{Close-RetainedPreparation $ticket}
+    Assert-HistoricalLeaseReleased $failedLease
+}
 # The test control has a valid outer digest but the wrong preparation context.
 function Test-PreparationContext($Field,[string]$Substitute){
     $context=New-RetainedPreparation $exe $hash $source $repo
@@ -148,4 +159,4 @@ try{
     Assert-ImmuData ($seenOwner.handle.IsClosed) 'invalid-parent-handle-open'
 }finally{${function:Get-HistoricalNativeBirth}=$measureBirth}
 Write-Output 'PREPARATION CONTEXT PASS 3 context refusals before transfer, rejected parent handle closed.'
-Write-Output 'PREPARATION PROFILE PASS 2 invalid controls, 32 profile refusals, 14 interrupted starts, 48 closed pipes, 2 blocked continuations.'
+Write-Output 'PREPARATION PROFILE PASS 3 invalid controls, 48 profile refusals, 21 interrupted starts, 72 closed pipes, 10 stage refusals.'

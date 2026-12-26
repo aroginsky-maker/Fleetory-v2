@@ -104,7 +104,7 @@ function Get-RetainedGeneratedHeader($Header,[string]$PythonSha256){
         $control.codePlanSha256 -is [string] -and $control.codePlanSha256 -cmatch '^[a-f0-9]{64}\z') 'service-peer-generated-context'
     return @{bytes=$frame;planSha256=$control.planSha256;root=$plan.root;nonce=$plan.nonce;codePlanSha256=$control.codePlanSha256}
 }
-function Assert-RetainedGeneratedPlan($Control,$Bound){
+function Assert-RetainedBoundPlan($Control,$Bound){
     Assert-ImmuData ($Bound.planSha256 -is [string] -and
         [StringComparer]::Ordinal.Equals($Control.planSha256,$Bound.planSha256)) 'service-peer-generated-bound-plan'
 }
@@ -120,23 +120,34 @@ function Start-RetainedPeerProcess($Peer,$Slot,$Child){
         throw
     }
 }
-function New-RetainedPreparation([string]$Python,[string]$Digest,[string]$Bootstrap,[string]$InputRoot){
+function New-RetainedPreparation([string]$Python,[string]$Digest,[string]$Bootstrap,[string]$InputRoot,[string]$OriginalBootstrap){
+    $original=$PSBoundParameters.ContainsKey('OriginalBootstrap')
+    Assert-ImmuData (-not $original -or $OriginalBootstrap -cmatch '^[a-f0-9]{64}\z') 'service-peer-original-bootstrap'
     . (Join-Path $PSScriptRoot '../PilotNativeExecutableLease.ps1')
     $lease=[Fleetory.Pilot.NativeExecutableLease]::new($Python,$Digest)
-    return @{lease=$lease;path=$Python;digest=$Digest;bootstrap=$Bootstrap;root=$InputRoot;stage='catalog'}
+    return @{lease=$lease;path=$Python;digest=$Digest;bootstrap=$Bootstrap;root=$InputRoot;stage='catalog';
+        original=$original;originalBootstrap=$OriginalBootstrap;catalogRevision=$null}
 }
 function Invoke-RetainedPreparation($Preparation,[string]$Stage,[byte[]]$Body){
-    Assert-ImmuData ($Stage -cin @('catalog','prepare') -and $Preparation.stage -ceq $Stage -and
+    $next=if($Preparation.original){'original-prepare'}else{'prepare'}
+    Assert-ImmuData ($Stage -cin @('catalog',$next) -and $Preparation.stage -ceq $Stage -and
         $Preparation.lease -is [Fleetory.Pilot.NativeExecutableLease]) 'service-peer-preparation-order'
     $Preparation.stage='failed'
     $directory=if($Stage -ceq 'catalog'){[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))}else{$Preparation.root}
+    $bootstrapPin=if($Stage -ceq 'original-prepare'){$Preparation.originalBootstrap}else{$Preparation.bootstrap}
     $report=Invoke-NativeBytes -Executable $Preparation.path -InputBytes $Body -TimeoutSeconds 20 -OutputLimit 262144 `
-        -ExecutableLease $Preparation.lease -RetainedPreparation $Stage -BootstrapSha256 $Preparation.bootstrap -RetainedRoot $directory
+        -ExecutableLease $Preparation.lease -RetainedPreparation $Stage -BootstrapSha256 $bootstrapPin -RetainedRoot $directory
     if($report.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($report.Stderr)){
-        if($Stage -ceq 'catalog'){$Preparation.stage='prepare'}
+        if($Stage -ceq 'catalog'){$Preparation.stage=$next}
         else{
-            $header=$report.Stdout|ConvertFrom-Json -AsHashtable -Depth 8
-            $Preparation.control=Get-RetainedGeneratedHeader $header $Preparation.digest
+            if($Preparation.original){
+                $header=Read-RetainedOriginalPreparation $Body $report.Stdout $Preparation.digest $Preparation.catalogRevision
+                $Preparation.control=$header
+                $Preparation.bindingSha256=$header.bindingSha256
+            }else{
+                $header=$report.Stdout|ConvertFrom-Json -AsHashtable -Depth 8
+                $Preparation.control=Get-RetainedGeneratedHeader $header $Preparation.digest
+            }
             $Preparation.header=$header
             $Preparation.headerSha256=$header.sha256
             $Preparation.planSha256=$Preparation.control.planSha256
@@ -164,8 +175,24 @@ function Move-RetainedPreparedPeer($Peer,$Slot,$Preparation,[string]$Root){
         (Get-ImmuDataHash $Preparation.control.bytes) -ceq $Preparation.headerSha256) 'service-peer-preparation-stage'
     $HeaderSha256=$Preparation.headerSha256
     $PlanSha256=$Preparation.planSha256
-    $BootstrapSha256=$Preparation.bootstrap
-    $scriptPath=Join-Path $PSScriptRoot 'retained_source_bootstrap.py'
+    $binding=$null
+    $pins=$null
+    if($Preparation.original){
+        $binding=$Preparation.bindingSha256
+        $pins=$Preparation.control.purposePins
+        Assert-ImmuData ($binding -cmatch '^[a-f0-9]{64}\z' -and
+            (Get-ImmuDataHash $Preparation.control.bindingBytes) -ceq $binding -and
+            $pins['original_four_source_bootstrap.py'] -ceq $Preparation.originalBootstrap -and
+            $pins['retained_source_bootstrap.py'] -ceq $Preparation.bootstrap) 'service-peer-purpose-binding'
+        Assert-RetainedPurposeFiles $pins
+        $BootstrapSha256=$Preparation.originalBootstrap
+        $scriptPath=Join-Path $PSScriptRoot 'original_four_source_bootstrap.py'
+        $argv=@('-I','-S','-B',$scriptPath,'--header-sha256',$HeaderSha256,'--binding-sha256',$binding)
+    }else{
+        $BootstrapSha256=$Preparation.bootstrap
+        $scriptPath=Join-Path $PSScriptRoot 'retained_source_bootstrap.py'
+        $argv=@('-I','-S','-B',$scriptPath,'peer','--header-sha256',$HeaderSha256)
+    }
     Assert-ImmuData ($null -eq $Slot.pythonLease -and $null -eq $Slot.holder -and
         $HeaderSha256 -cmatch '^[a-f0-9]{64}\z' -and $PlanSha256 -cmatch '^[a-f0-9]{64}\z' -and
         (Get-HistoricalInputFileHash $scriptPath 1048576).sha256 -ceq $BootstrapSha256) 'service-peer-generated-launch'
@@ -178,7 +205,7 @@ function Move-RetainedPreparedPeer($Peer,$Slot,$Preparation,[string]$Root){
     $Preparation.lease=$null
     $Preparation.stage='transferred'
     $Slot.launch=@{path=$path;root=$Root;scriptPath=$scriptPath;bootstrap=$BootstrapSha256;header=$HeaderSha256;planSha256=$PlanSha256;sent=$false;
-        argv=@('-I','-S','-B',$scriptPath,'peer','--header-sha256',$HeaderSha256)}
+        argv=$argv;original=$Preparation.original;binding=$binding;purposePins=$pins}
     $start=New-HistoricalChildStart $path
     Assert-ImmuData ($start -is [Diagnostics.ProcessStartInfo] -and -not $start.UseShellExecute -and
         $start.RedirectStandardInput -and $start.RedirectStandardOutput -and $start.RedirectStandardError -and
@@ -190,11 +217,9 @@ function Move-RetainedPreparedPeer($Peer,$Slot,$Preparation,[string]$Root){
     $process.StartInfo=$start
     Start-RetainedPeerProcess $Peer $Slot $process
 }
-function Send-RetainedGeneratedHeader($Peer,$Control){
-    $slot=Get-RetainedServiceRegistration $Peer
-    $launch=$slot['launch']
-    Assert-ImmuData ($null -ne $launch -and -not $launch.sent -and -not $slot.inputClosed -and
-        $null -ne $slot.input) 'service-peer-generated-send'
+function Assert-RetainedFrameTarget($Peer,$Control,$Slot){
+    $launch=$Slot.launch
+    Assert-ImmuData (-not $Slot.inputClosed -and $null -ne $Slot.input) 'service-peer-generated-send'
     Assert-RetainedServicePeer $Peer
     $start=$slot.holder.StartInfo
     Assert-ImmuData (-not $start.UseShellExecute -and $start.RedirectStandardInput -and $start.RedirectStandardOutput -and
@@ -208,11 +233,25 @@ function Send-RetainedGeneratedHeader($Peer,$Control){
     Assert-ImmuData ((Get-HistoricalInputFileHash $launch.scriptPath 1048576).sha256 -ceq $launch.bootstrap) 'service-peer-generated-bootstrap'
     Assert-ImmuData ([StringComparer]::Ordinal.Equals($Control.planSha256,$launch.planSha256) -and
         (Get-ImmuDataHash $Control.bytes) -ceq $launch.header) 'service-peer-generated-frame'
+    if($launch.original){
+        Assert-RetainedPurposeFiles $launch.purposePins
+        Assert-ImmuData ((Get-ImmuDataHash $Control.bindingBytes) -ceq $launch.binding) 'service-peer-purpose-binding'
+    }
     [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($slot.holder)
     Assert-RetainedServicePeerObject $Peer
     $slot.cancel.Token.ThrowIfCancellationRequested()
-    # Consume the send before the first write. A partial write cannot be retried.
+}
+function Send-RetainedPreparedFrames($Peer,$Control){
+    $slot=Get-RetainedServiceRegistration $Peer
+    $launch=$slot['launch']
+    Assert-ImmuData ($null -ne $launch -and -not $launch.sent) 'service-peer-generated-send'
+    Assert-RetainedFrameTarget $Peer $Control $slot
+    # Consume both frames before the first write. A partial pair cannot be retried.
     $launch.sent=$true
+    if($launch.original){
+        Send-IndependentFrame $slot.input $Control.bindingBytes $slot.cancel.Token
+        Assert-RetainedFrameTarget $Peer $Control $slot
+    }
     Send-IndependentFrame $slot.input $Control.bytes $slot.cancel.Token
 }
 function Register-RetainedServicePeer($Header,$Commitments,$Code,$Comparison,[string]$Mode){
@@ -222,8 +261,10 @@ function Register-RetainedServicePeer($Header,$Commitments,$Code,$Comparison,[st
     try{
         $null=$self.Handle
         $selfBirth=Get-HistoricalNativeBirth $self
-        Assert-ImmuData ($header.parent.pid -eq $self.Id -and $header.parent.birthKind -ceq $selfBirth.kind -and
-            $header.parent.birthToken -ceq $selfBirth.token -and $header.nonce -ceq $Commitments.nonce) 'service-peer-header-parent'
+        Assert-ImmuData ($header.parent.pid -is [long] -and $header.parent.pid -eq $self.Id -and
+            [StringComparer]::Ordinal.Equals($header.parent.birthKind,$selfBirth.kind) -and
+            [StringComparer]::Ordinal.Equals($header.parent.birthToken,$selfBirth.token) -and
+            [StringComparer]::Ordinal.Equals($header.nonce,$Commitments.nonce)) 'service-peer-header-parent'
         $originalClock=[Diagnostics.Stopwatch]::StartNew()
         $cancel=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(108))
         $errors=[Fleetory.Tests.PilotCaptureStream]::new(4096)
@@ -239,6 +280,161 @@ function Register-RetainedServicePeer($Header,$Commitments,$Code,$Comparison,[st
         throw
     }
 }
+# The original-purpose reply binds two different plans. Verify the bytes before
+# registering a live consumer. The trusted request remains the source of the expected values.
+function Read-RetainedObject([string]$Json){
+    $opts=[Text.Json.JsonDocumentOptions]::new()
+    $opts.MaxDepth=12
+    $doc=[Text.Json.JsonDocument]::Parse($Json,$opts)
+    try{return $doc.RootElement.Clone()}finally{$doc.Dispose()}
+}
+function Get-RetainedFields([Text.Json.JsonElement]$Object,[string]$Keys){
+    $fields=[hashtable]::new([StringComparer]::Ordinal)
+    foreach($field in $Object.EnumerateObject()){$fields.Add($field.Name,$field.Value)}
+    if($Keys){
+        $required=$Keys.Split(' ')
+        if($fields.Count -ne $required.Length){throw [FormatException]::new()}
+        foreach($key in $required){if(-not $fields.ContainsKey($key)){throw [FormatException]::new()}}
+    }
+    return $fields
+}
+function Assert-RetainedText([string]$Expected,[string]$Actual){
+    if([string]::IsNullOrEmpty($Expected) -or -not [StringComparer]::Ordinal.Equals($Expected,$Actual)){
+        throw [FormatException]::new()
+    }
+}
+function Assert-RetainedSameObject($Expected,$Observed){
+    $left=Get-RetainedFields $Expected
+    $right=Get-RetainedFields $Observed
+    if($left.Count -ne $right.Count){throw [FormatException]::new()}
+    foreach($name in $left.Keys){
+        $field=$left[$name];$other=$right[$name]
+        if($field.ValueKind -ne $other.ValueKind){throw [FormatException]::new()}
+        switch($field.ValueKind){
+            'Object' {Assert-RetainedSameObject $field $other}
+            'String' {Assert-RetainedText $field.GetString() $other.GetString()}
+            'Number' {if($field.GetInt64() -ne $other.GetInt64()){throw [FormatException]::new()}}
+            default {throw [FormatException]::new()}
+        }
+    }
+}
+function Read-RetainedPinnedObject($Text,$Pin,[int]$Limit){
+    $value=$Text.GetString()
+    if($value.Length -gt (4*[Math]::Ceiling($Limit/3))){throw [FormatException]::new()}
+    $raw=[Convert]::FromBase64String($value)
+    if($raw.Length -gt $Limit -or $raw.Length -eq 0){throw [FormatException]::new()}
+    Assert-RetainedText $value ([Convert]::ToBase64String($raw))
+    Assert-RetainedText $Pin.GetString() (Get-ImmuDataHash $raw)
+    return @{bytes=$raw;node=(Read-RetainedObject ([Text.UTF8Encoding]::new($false,$true).GetString($raw)))}
+}
+function Assert-RetainedPurposePlan($Binding,$Purpose,$Control,$Expected,$Request,$Reply){
+    Assert-RetainedText 'fleetory.original-four-peer-binding.v1' $Binding.schema.GetString()
+    Assert-RetainedText 'fleetory.original-four-use-plan.v1' $Purpose.schema.GetString()
+    Assert-RetainedText 'existing-original-four-private-consumer.v1' $Purpose.purpose.GetString()
+    Assert-RetainedText $Reply.originalPlanSha256.GetString() $Binding.planSha256.GetString()
+    Assert-RetainedText $Control.codePlanSha256.GetString() $Binding.sourceCodePlanSha256.GetString()
+    Assert-RetainedText $Control.planSha256.GetString() $Purpose.servicePlanSha256.GetString()
+    Assert-RetainedText $Request.nonce.GetString() $Purpose.nonce.GetString()
+    Assert-RetainedText $Expected.root.GetString() $Purpose.root.GetString()
+    Assert-RetainedText $Expected.executionInventorySha256.GetString() $Purpose.executionInventorySha256.GetString()
+    Assert-RetainedSameObject $Expected.artifacts $Purpose.artifacts
+    # Match the exact sorted ASCII identity hashed by the Python policy.
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{$birth=Get-HistoricalNativeBirth $self}finally{$self.Dispose()}
+    $parent=[ordered]@{birthKind=$birth.kind;birthToken=$birth.token;
+        executableSha256=(Get-HistoricalInputFileHash ([Environment]::ProcessPath) 67108864).sha256;pid=$PID}|ConvertTo-Json -Compress
+    Assert-RetainedText $parent $Control.parent.GetRawText()
+    Assert-RetainedText $parent $Reply.parent.GetRawText()
+    Assert-RetainedText (Get-ImmuDataHash ([Text.Encoding]::UTF8.GetBytes($parent))) $Purpose.consumerIdentitySha256.GetString()
+}
+function Assert-RetainedSourceSet($Catalog,$Observed,[string]$Names){
+    $values=Get-RetainedFields $Observed $Names
+    foreach($name in $values.Keys){
+        $pin=$Catalog['eng/pilot/'+$name]
+        Assert-RetainedText $pin.GetProperty('sha256').GetString() $values[$name].GetString()
+    }
+}
+function Get-RetainedPurposeNames{
+    return 'original_four_source_bootstrap.py','original_four_peer.py','original_four_use.py','retained_source_bootstrap.py'
+}
+function Assert-RetainedPurposeFiles($Pins){
+    foreach($name in Get-RetainedPurposeNames){
+        $file=Get-HistoricalInputFileHash (Join-Path $PSScriptRoot $name) 1048576
+        Assert-ImmuData ([StringComparer]::Ordinal.Equals($file.sha256,$Pins[$name])) 'service-peer-purpose-source'
+    }
+}
+function Get-RetainedPreparationSources($Control,$Service,$Expected,[string]$CatalogRevision){
+    $decoded=Read-RetainedPinnedObject $Control.codePlan $Control.codePlanSha256 131072
+    $code=Get-RetainedFields $decoded.node 'schema revision nonce sourcePins'
+    Assert-RetainedText 'fleetory.retained-code-lease-plan.v1' $code.schema.GetString()
+    Assert-RetainedText $Service.nonce.GetString() $code.nonce.GetString()
+    Assert-RetainedText $CatalogRevision $code.revision.GetString()
+    $catalog=Get-RetainedFields $code.sourcePins
+    Assert-RetainedSourceSet $catalog $Control.sources ('historical/retained_service_peer.py '+
+        'historical/RetainedServiceUseTransport.ps1 historical/retained_source_bootstrap.py')
+    Assert-RetainedSourceSet $catalog $Service.sourcePins ('historical/retained_service_use.py '+
+        'historical/retained_service_inputs.py historical/retained_service_payload.py historical/postgres_pair_capture.py '+
+        'audit_archive_input.py audit_expectation_source.py retained_input_selection.py recovery_files.py '+
+        'audit_cleanup_attempt.py audit_control_identity.py audit_use_transaction.py audit_use_admission.py '+
+        'audit_supervisor_identity.py audit_process_fence.py')
+    $pins=@{}
+    foreach($name in Get-RetainedPurposeNames){
+        $file=Get-RetainedFields $catalog['eng/pilot/historical/'+$name] 'bytes sha256'
+        $pins[$name]=$file.sha256.GetString()
+        if($file.bytes.GetInt64() -ne (Get-ProviderOrdinaryItem (Join-Path $PSScriptRoot $name)).Length){throw [FormatException]::new()}
+    }
+    Assert-RetainedText $Expected.policySha256.GetString() $pins['original_four_use.py']
+    Assert-RetainedPurposeFiles $pins
+    return $pins
+}
+function Assert-RetainedServicePlan($Service,$Control,$Expected,$Request,[string]$PythonSha256){
+    Assert-RetainedText 'fleetory.retained-service-peer-header.v1' $Control.schema.GetString()
+    Assert-RetainedText 'fleetory.retained-service-use-plan.v1' $Service.schema.GetString()
+    Assert-RetainedText 'retained-four-input-private-consumer.v1' $Service.purpose.GetString()
+    Assert-RetainedText $PythonSha256 $Service.pythonSha256.GetString()
+    Assert-RetainedText $Expected.root.GetString() $Service.root.GetString()
+    Assert-RetainedText $Request.nonce.GetString() $Service.nonce.GetString()
+    foreach($field in 'revision','imageId','probeSha256','configurationSha256'){
+        Assert-RetainedText $Expected[$field].GetString() $Request[$field].GetString()
+        Assert-RetainedText $Expected[$field].GetString() $Service[$field].GetString()
+    }
+    foreach($field in 'codePlan','codePlanSha256','mode'){
+        Assert-RetainedText $Request[$field].GetString() $Control[$field].GetString()
+    }
+    Assert-RetainedSameObject $Request.metadata $Control.metadata
+    $names='selection manifest checkpoint ci local'
+    $meta=Get-RetainedFields $Request.metadata $names
+    $pins=Get-RetainedFields $Service.pins $names
+    foreach($name in $meta.Keys){
+        Assert-RetainedText $pins[$name].GetString() (Get-ImmuDataHash ([Convert]::FromBase64String($meta[$name].GetString())))
+    }
+}
+function Read-RetainedOriginalPreparation([byte[]]$Body,[string]$Response,[string]$PythonSha256,[string]$CatalogRevision){
+    try{
+        if($Body.Length -gt 184320 -or [Text.Encoding]::UTF8.GetByteCount($Response) -gt 294912){throw [FormatException]::new()}
+        $raw=Get-RetainedFields (Read-RetainedObject ([Text.UTF8Encoding]::new($false,$true).GetString($Body))) 'request expected'
+        $request=Get-RetainedFields $raw.request 'metadata nonce revision imageId probeSha256 configurationSha256 mode codePlan codePlanSha256'
+        $expected=Get-RetainedFields $raw.expected 'root artifacts revision imageId probeSha256 configurationSha256 executionInventorySha256 policySha256'
+        $reply=Get-RetainedFields (Read-RetainedObject $Response) 'header sha256 nonce parent binding bindingSha256 originalPlanSha256'
+        Assert-RetainedText $request.nonce.GetString() $reply.nonce.GetString()
+        $header=Read-RetainedPinnedObject $reply.header $reply.sha256 184320
+        $control=Get-RetainedFields $header.node 'schema plan planSha256 metadata parent mode sources codePlan codePlanSha256'
+        $service=Read-RetainedPinnedObject $control.plan $control.planSha256 32768
+        $servicePlan=Get-RetainedFields $service.node 'schema purpose nonce revision root pins sourcePins pythonSha256 imageId probeSha256 configurationSha256'
+        Assert-RetainedServicePlan $servicePlan $control $expected $request $PythonSha256
+        $pins=Get-RetainedPreparationSources $control $servicePlan $expected $CatalogRevision
+        $frame=Read-RetainedPinnedObject $reply.binding $reply.bindingSha256 32768
+        $binding=Get-RetainedFields $frame.node 'schema expected plan planSha256 sourceCodePlanSha256'
+        Assert-RetainedSameObject $raw.expected $binding.expected
+        $purpose=Read-RetainedPinnedObject $binding.plan $binding.planSha256 8192
+        $plan=Get-RetainedFields $purpose.node 'schema purpose nonce root artifacts servicePlanSha256 executionInventorySha256 consumerIdentitySha256'
+        Assert-RetainedPurposePlan $binding $plan $control $expected $request $reply
+        return @{sha256=$reply.sha256.GetString();bindingSha256=$reply.bindingSha256.GetString();bindingBytes=$frame.bytes;
+            planSha256=$reply.originalPlanSha256.GetString();bytes=$header.bytes;nonce=$reply.nonce.GetString();
+            root=$servicePlan.root.GetString();codePlanSha256=$control.codePlanSha256.GetString();purposePins=$pins;
+            parent=($reply.parent.GetRawText()|ConvertFrom-Json -AsHashtable -Depth 4)}
+    }catch{throw 'Audit data fixture refused: original-peer-preparation'}
+}
 function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[string]$InputRoot,[hashtable]$Metadata,[hashtable]$Commitments,
     [ValidateSet('normal','exit-after-release','exit-on-request','expire-after-restore')][string]$Mode='normal',
     [hashtable]$OriginalExpected=$null){
@@ -251,24 +447,26 @@ function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[st
     Assert-ImmuData ($Repository -ceq $expected -and $Metadata.Count -eq 5) 'service-peer-repository'
     . (Join-Path $PSScriptRoot '../HistoricalAuditInputPins.ps1')
     $original=$null -ne $OriginalExpected
-    if(-not $original){
-        Assert-ImmuData ([IO.Path]::IsPathFullyQualified($Python)) 'service-peer-generated-path'
-        $interpreter=[IO.FileInfo]::new($Python)
-        $resolved=$interpreter.ResolveLinkTarget($true)
-        $launchPython=if($null -ne $resolved){$resolved.FullName}else{$interpreter.FullName}
-        $digest=(Get-HistoricalInputFileHash $launchPython 67108864).sha256
-    }
+    Assert-ImmuData ([IO.Path]::IsPathFullyQualified($Python)) 'service-peer-generated-path'
+    $interpreter=[IO.FileInfo]::new($Python)
+    $resolved=$interpreter.ResolveLinkTarget($true)
+    $launchPython=if($null -ne $resolved){$resolved.FullName}else{$interpreter.FullName}
+    $digest=(Get-HistoricalInputFileHash $launchPython 67108864).sha256
     $sourceSnapshot=Get-HistoricalAuditCodeSnapshot $Repository -IncludeSourcePins -IncludeComparisonWorkerPins
-    $preparation=$null
-    if(-not $original){
-        $bootstrap=$sourceSnapshot.sourcePins['eng/pilot/historical/retained_source_bootstrap.py'].sha256
-        $preparation=New-RetainedPreparation $launchPython $digest $bootstrap $InputRoot
+    $bootstrap=$sourceSnapshot.sourcePins['eng/pilot/historical/retained_source_bootstrap.py'].sha256
+    $options=@{}
+    if($original){
+        $pins=@{}
+        foreach($name in Get-RetainedPurposeNames){$pins[$name]=$sourceSnapshot.sourcePins['eng/pilot/historical/'+$name].sha256}
+        Assert-ImmuData ([StringComparer]::Ordinal.Equals($pins['original_four_use.py'],$OriginalExpected.policySha256)) 'service-peer-purpose-policy'
+        Assert-RetainedPurposeFiles $pins
+        $options.OriginalBootstrap=$pins['original_four_source_bootstrap.py']
     }
+    $preparation=New-RetainedPreparation $launchPython $digest $bootstrap $InputRoot @options
     try{
+        $preparation.catalogRevision=$sourceSnapshot.revision
         $codeBody=[Text.Encoding]::UTF8.GetBytes((@{snapshot=$sourceSnapshot;nonce=$Commitments.nonce}|ConvertTo-Json -Depth 10 -Compress))
-        $codeReply=if($original){
-            Invoke-NativeBytes $Python @('-I','-S','-B',(Join-Path $PSScriptRoot 'retained_source_bootstrap.py'),'catalog') $codeBody 20
-        }else{Invoke-RetainedPreparation $preparation 'catalog' $codeBody}
+        $codeReply=Invoke-RetainedPreparation $preparation 'catalog' $codeBody
         Assert-ImmuData ($codeReply.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($codeReply.Stderr)) 'service-peer-code-catalog'
         $code=$codeReply.Stdout|ConvertFrom-Json -AsHashtable
         $comparison=New-RetainedComparisonBinding $sourceSnapshot $code $Commitments.nonce $Repository $Python
@@ -279,37 +477,24 @@ function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[st
             $request.metadata[$name]=[Convert]::ToBase64String($Metadata[$name])
         }
         # Only the trusted host wrapper selects this fixed entry. Wire metadata cannot select it.
-        if($original){$entry=@((Join-Path $PSScriptRoot 'original_four_source_bootstrap.py'))}
         $prepareRequest=if($original){@{request=$request;expected=$OriginalExpected}}else{$request}
         $operator=Join-Path (Split-Path $InputRoot -Parent) 'operator'
         if(-not(Test-Path -LiteralPath $operator)){[Fleetory.Pilot.ExclusiveAuditDirectory]::Create($operator)}
-        $oldDirectory=[Environment]::CurrentDirectory
-        try{
-            if($original){[Environment]::CurrentDirectory=$InputRoot}
-            $body=[Text.Encoding]::UTF8.GetBytes(($prepareRequest|ConvertTo-Json -Depth 12 -Compress))
-            $prepared=if($original){
-                Invoke-NativeBytes $Python (@('-I','-S','-B')+$entry+@('--prepare')) $body 20
-            }else{Invoke-RetainedPreparation $preparation 'prepare' $body}
-            $category='unclassified'
-            foreach($stage in @('metadata','parent-runtime','parent-identity')){
-                if($prepared.Stderr.TrimEnd() -ceq ('Retained service preparation refused at '+$stage+'; no input contents logged.')){$category=$stage}
-            }
-            Assert-ImmuData ($prepared.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($prepared.Stderr)) ('service-peer-header-'+$category)
-            $header=if($original){$prepared.Stdout|ConvertFrom-Json -AsHashtable -Depth 8}else{$preparation.header}
-        }finally{if($original){[Environment]::CurrentDirectory=$oldDirectory}}
+        $body=[Text.Encoding]::UTF8.GetBytes(($prepareRequest|ConvertTo-Json -Depth 12 -Compress))
+        $prepared=if($original){
+            Assert-RetainedPurposeFiles $pins
+            Invoke-RetainedPreparation $preparation 'original-prepare' $body
+        }else{Invoke-RetainedPreparation $preparation 'prepare' $body}
+        $category='unclassified'
+        foreach($stage in @('metadata','parent-runtime','parent-identity')){
+            if($prepared.Stderr.TrimEnd() -ceq ('Retained service preparation refused at '+$stage+'; no input contents logged.')){$category=$stage}
+        }
+        Assert-ImmuData ($prepared.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($prepared.Stderr)) ('service-peer-header-'+$category)
+        $header=$preparation.header
         $peer=Register-RetainedServicePeer $header $Commitments $code $comparison $Mode
         try{
             $sealed=Get-RetainedServiceRegistration $peer
-            if($original){
-                $start=New-HistoricalChildStart $Python
-                $start.WorkingDirectory=$InputRoot
-                foreach($part in (@('-I','-S','-B')+$entry+@('--header-sha256',$header.sha256,'--binding-sha256',$header.bindingSha256))){
-                    $start.ArgumentList.Add($part)
-                }
-                $peer.holder=$sealed.holder=[Diagnostics.Process]::Start($start)
-            }else{
-                Move-RetainedPreparedPeer $peer $sealed $preparation $InputRoot
-            }
+            Move-RetainedPreparedPeer $peer $sealed $preparation $InputRoot
             $peer.input=$peer.holder.StandardInput.BaseStream
             $sealed.input=$peer.input
             $null=$peer.holder.Handle
@@ -320,29 +505,14 @@ function Open-RetainedServiceUsePeerCore([string]$Repository,[string]$Python,[st
             $sealed.errorInput=$peer.errorInput
             $peer.errorDrain=$peer.errorInput.CopyToAsync($peer.errorStream)
             $sealed.errorDrain=$peer.errorDrain
-            if($original){
-                Assert-ImmuData ($header.bindingSha256 -cmatch '^[a-f0-9]{64}\z' -and
-                    $header.originalPlanSha256 -cmatch '^[a-f0-9]{64}\z') 'original-peer-binding-pins'
-                $binding=[Convert]::FromBase64String($header.binding)
-                Assert-ImmuData ($binding.Length -gt 0 -and $binding.Length -le 32768 -and
-                    (Get-ImmuDataHash $binding) -ceq $header.bindingSha256) 'original-peer-binding-frame'
-                Assert-RetainedServicePeer $peer
-                Send-IndependentFrame $sealed.input $binding $sealed.cancel.Token
-                Assert-RetainedServicePeer $peer
-                Send-IndependentFrame $sealed.input ([Convert]::FromBase64String($header.header)) $sealed.cancel.Token
-            }else{
-                Send-RetainedGeneratedHeader $peer $preparation.control
-            }
+            Send-RetainedPreparedFrames $peer $preparation.control
             $bound=Read-RetainedServiceMessage $peer
             Assert-ImmuData ($bound.Count -eq 8 -and $bound.codePlanSha256 -ceq $Peer.codePlanSha256 -and $bound.codeFiles -eq $Peer.codeFiles -and $bound.kind -ceq 'bound' -and $bound.nonce -ceq $peer.nonce -and
                 $bound.headerSha256 -ceq $peer.headerSha256 -and $bound.owner.pid -eq $peer.holder.Id -and
                 $bound.owner.birthKind -ceq $peer.childBirth.kind -and $bound.owner.birthToken -ceq $peer.childBirth.token -and
                 $bound.consumer.pid -eq $PID -and $bound.consumer.birthToken -ceq $peer.ownerBirth.token) 'service-peer-bound'
-            if($original){Assert-ImmuData ($bound.planSha256 -ceq $header.originalPlanSha256) 'original-peer-purpose-plan'}
-            else{
-                Assert-RetainedGeneratedPlan $sealed.launch $bound
-                [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($sealed.holder)
-            }
+            Assert-RetainedBoundPlan $sealed.launch $bound
+            [Fleetory.Pilot.NativeExecutableLease]::AssertStarted($sealed.holder)
             $peer.planSha256=$bound.planSha256
             Assert-RetainedServicePeer $peer
             return $peer

@@ -44,9 +44,9 @@ Test-GeneratedRefusal {Get-RetainedGeneratedHeader $wrong $hash} ($prefix+'heade
 Test-GeneratedRefusal {Get-RetainedGeneratedHeader (New-TestHeader $hash -WrongPlan) $hash} ($prefix+'plan')
 Test-GeneratedRefusal {Get-RetainedGeneratedHeader (New-TestHeader $other) $hash} ($prefix+'interpreter')
 $checked=Get-RetainedGeneratedHeader $header $hash
-Assert-RetainedGeneratedPlan $checked @{planSha256=$checked.planSha256}
-Test-GeneratedRefusal {Assert-RetainedGeneratedPlan $checked @{planSha256=$other}} ($prefix+'bound-plan')
-Test-GeneratedRefusal {Assert-RetainedGeneratedPlan $checked @{planSha256=@($checked.planSha256)}} ($prefix+'bound-plan')
+Assert-RetainedBoundPlan $checked @{planSha256=$checked.planSha256}
+Test-GeneratedRefusal {Assert-RetainedBoundPlan $checked @{planSha256=$other}} ($prefix+'bound-plan')
+Test-GeneratedRefusal {Assert-RetainedBoundPlan $checked @{planSha256=@($checked.planSha256)}} ($prefix+'bound-plan')
 # This focused caller opens a real lease but sends a deliberately incomplete control.
 # Only the real generated workflow can confirm a successful preparation and capture.
 function Start-TestPeer($Target,$Holder,$Image,$Digest,$Directory,$Pin,$FrameHash,$PlanHash){
@@ -151,7 +151,7 @@ try{
     Assert-ImmuData ($script:refusals -eq 13) 'generated-refusal-count'
     $wire=@{calls=0}
     $sendOriginal=${function:Send-IndependentFrame}
-    $send={Send-RetainedGeneratedHeader $client $checked}
+    $send={Send-RetainedPreparedFrames $client $checked}
     try{
         function Send-IndependentFrame($Stream,$Bytes,$Token){
             $wire.calls++
@@ -180,7 +180,7 @@ try{
         foreach($field in 'bytes','planSha256'){
             $changed=$checked.Clone()
             $changed[$field]=if($field -ceq 'bytes'){,([byte[]]@(1,2))}else{$other}
-            Test-GeneratedRefusal {Send-RetainedGeneratedHeader $client $changed} ($prefix+'frame')
+            Test-GeneratedRefusal {Send-RetainedPreparedFrames $client $changed} ($prefix+'frame')
         }
         Assert-ImmuData ($wire.calls -eq 0 -and -not $slot.launch.sent -and $script:refusals -eq 21) 'generated-no-early-frame'
         & $send
@@ -196,5 +196,6 @@ try{
 }finally{Close-RetainedServiceUsePeer $client}
 Assert-HistoricalLeaseReleased $lease
 Assert-ImmuData ($pipes.IsClosed -notcontains $false -and $script:RetainedClosingPeers.Count -eq 0) 'peer-clean'
+& (Join-Path $PSScriptRoot 'RetainedPurposeCases.ps1') -InterpreterPin $hash -Interpreter $exe
 & (Join-Path $PSScriptRoot 'RetainedPreparationCases.ps1') -Exe $exe -Hash $hash -Source $source
 Write-Output 'GENERATED SERVICE PEER PASS: 9 initial refusals, 2 startup failures, unbound observation refused, 8 pre-write refusals, 1 send, replay refused, 3 closed pipes.'

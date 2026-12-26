@@ -39,6 +39,14 @@ class PythonIsolationTests(unittest.TestCase):
         self.assertEqual(b'Retained service peer refused; no input contents logged.\n', value.stderr.replace(b'\r\n', b'\n'))
         self.assertFalse(self.marker.exists())
 
+    def test_original_preparation_ignores_ambient_bootstrap(self):
+        entry = str(PILOT / 'historical/original_four_source_bootstrap.py')
+        value = self.run_python(['-I', '-S', '-B', entry, '--prepare'], home=True)
+        self.assertEqual(1, value.returncode)
+        self.assertEqual(b'Original four peer refused; no input contents logged.\n',
+                         value.stderr.replace(b'\r\n', b'\n'))
+        self.assertFalse(self.marker.exists())
+
     def test_inventory_sql_works_without_cwd_site_or_pythonhome(self):
         value = self.run_python(['-I', '-S', '-B', str(PILOT/'historical/retained_source_bootstrap.py'), 'inventory', 'sql', '--database', 'fleetory'], home=True)
         self.assertEqual(0, value.returncode)
@@ -57,30 +65,30 @@ class PythonIsolationTests(unittest.TestCase):
 
     def assert_peer_launches(self, peer, prefix, wrapper):
         native = ' '.join((PILOT / 'PilotNativeProcess.ps1').read_text(encoding='utf-8-sig').split())
-        original = prefix + ")+$entry+@("
-        calls = (
-            f"$Python {prefix},(Join-Path $PSScriptRoot '{wrapper}'),'catalog') $codeBody 20",
-            f"$Python ({original}'--prepare')) $body 20",
-            "-Executable $Preparation.path -InputBytes $Body -TimeoutSeconds 20 -OutputLimit 262144 "
-            "-ExecutableLease $Preparation.lease -RetainedPreparation $Stage "
-            "-BootstrapSha256 $Preparation.bootstrap -RetainedRoot $directory",
-        )
-        self.assertEqual(len(calls), peer.count('Invoke-NativeBytes'))
-        for call in calls:
-            self.assertEqual(1, peer.count('Invoke-NativeBytes ' + call), call)
-        self.assertEqual(2, peer.count(original))
-        self.assertIn("$entry=@((Join-Path $PSScriptRoot 'original_four_source_bootstrap.py'))", peer)
-        self.assertIn(original + "'--header-sha256',$header.sha256,'--binding-sha256',$header.bindingSha256)", peer)
-        self.assertIn(f"$scriptPath=Join-Path $PSScriptRoot '{wrapper}'", peer)
-        self.assertIn("argv=" + prefix + ",$scriptPath,'peer','--header-sha256',$HeaderSha256)", peer)
+        original = 'original_four_source_bootstrap.py'
+        self.assertEqual(1, peer.count('Invoke-NativeBytes'))
+        self.assertIn("Invoke-NativeBytes -Executable $Preparation.path -InputBytes $Body -TimeoutSeconds 20 "
+                      "-OutputLimit 262144 -ExecutableLease $Preparation.lease -RetainedPreparation $Stage "
+                      "-BootstrapSha256 $bootstrapPin -RetainedRoot $directory", peer)
+        self.assertEqual(3, peer.count('Invoke-RetainedPreparation $preparation '))
+        for stage, body in (('catalog', '$codeBody'), ('prepare', '$body'), ('original-prepare', '$body')):
+            self.assertEqual(1, peer.count(f"Invoke-RetainedPreparation $preparation '{stage}' {body}"))
+        self.assertEqual(2, peer.count('$argv='))
+        for name, tail in ((wrapper, "'peer','--header-sha256',$HeaderSha256"),
+                           (original, "'--header-sha256',$HeaderSha256,'--binding-sha256',$binding")):
+            self.assertEqual(1, peer.count(f"$scriptPath=Join-Path $PSScriptRoot '{name}' "
+                                           f"$argv={prefix},$scriptPath,{tail})"))
+        self.assertIn("argv=$argv;original=$Preparation.original;", peer)
         self.assertIn("foreach($part in $Slot.launch.argv){$start.ArgumentList.Add($part)}", peer)
-        self.assertEqual(2, peer.count('Invoke-RetainedPreparation $preparation '))
-        for stage, body in (('catalog', '$codeBody'), ('prepare', '$body')):
-            self.assertIn(f"Invoke-RetainedPreparation $preparation '{stage}' {body}", peer)
+        self.assertIn("try{$Slot.pythonLease.Start($Child)}", peer)
+        self.assertNotIn('[Diagnostics.Process]::Start(', peer)
+        self.assertNotIn('[Environment]::CurrentDirectory=', peer)
         self.assertIn("$Arguments=Get-PilotPreparationArguments $RetainedPreparation $BootstrapSha256", native)
-        self.assertIn(f"$scriptFile=Join-Path $PSScriptRoot 'historical/{wrapper}'", native)
+        self.assertIn("$scriptFile=if ($Stage -ceq 'original-prepare') { Join-Path $PSScriptRoot "
+                      f"'historical/{original}' }} else {{ Join-Path $PSScriptRoot 'historical/{wrapper}' }}", native)
         self.assertIn("$fixed=" + prefix + ",$scriptFile) "
                       "if ($Stage -ceq 'catalog') { return $fixed+@('catalog') } "
+                      "if ($Stage -ceq 'original-prepare') { return $fixed+@('--prepare') } "
                       "return $fixed+@('peer','--prepare')", native)
         self.assertIn("foreach ($argument in $Arguments) { $null = $start.ArgumentList.Add($argument) }", native)
 
