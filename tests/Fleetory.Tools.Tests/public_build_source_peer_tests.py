@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 import base64
 import copy
@@ -52,13 +53,17 @@ class PeerTests(unittest.TestCase):
     def setUp(self):
         self.fixture=input_models.IntakeTests();self.fixture.setUp();self.addCleanup(self.fixture.doCleanups)
         self.root=Path(self.fixture.temp.name)
+        self.prepare_descriptor()
+
+    def prepare_descriptor(self):
         body={'checkout':vars(self.fixture.checkout),'sources':self.fixture.sp,'packages':self.fixture.pp,'crls':copy.deepcopy(self.fixture.cp)}
         for pin in body['crls'].values():
             for key in ('thisUpdate','nextUpdate'):pin[key]=pin[key].isoformat()
         (self.root/'peer-fixture.json').write_text(json.dumps(body),encoding='utf-8')
         self.expected=self.fixture.capture().take()
 
-    def powershell(self, marker, pinned=False, driver='PublicBuildSourceTransaction.Tests.ps1', delivery=None):
+    def powershell(self, marker, pinned=False, driver='PublicBuildSourceTransaction.Tests.ps1',
+                   delivery=None, inventory_case=None):
         # Both pins come from the parent before the isolated child opens its files.
         python=Path(sys.executable).resolve(strict=True)
         pwsh=shutil.which('pwsh')
@@ -79,6 +84,10 @@ class PeerTests(unittest.TestCase):
             script=Path(loader.__file__).read_bytes()
             args.extend(['-PythonPath',str(python),'-BootstrapSha256',hashlib.sha256(script).hexdigest(),
                          '-CodeSha256',hashlib.sha256(frame).hexdigest()])
+        if inventory_case is not None:
+            self.assertTrue(pinned)
+            self.assertIsNone(delivery)
+            args.extend(['-InventoryCase', inventory_case])
         body = None
         if delivery is not None:
             body = json.dumps(delivery, separators=(',', ':')).encode()
@@ -103,6 +112,61 @@ class PeerTests(unittest.TestCase):
 
     def test_pinned_launch_and_original_process_survive_through_transaction(self):
         self.powershell(b'PASS 4 pinned source transactions and 14 launch controls', pinned=True)
+
+    def stage_reviewed_packages(self):
+        from package_inventory_tests import InventoryFixture
+        from package_review import inventory
+
+        model = InventoryFixture()
+        pins, readiness, window = model.seal()
+        review = inventory.review(pins, readiness, window, model.archives, json.dumps(model.observations).encode())
+        self.assertIs(review['generatedOnly'], True)
+        for flag in ('executionAuthorized', 'verifiedPackageSignatures', 'revocationChecked'):
+            self.assertIs(review[flag], False)
+
+        # Only the sealed input supplies paths. The review is evidence, never a launch grant.
+        packages = json.loads(readiness)['packages']
+        self.assertEqual(35, len(packages))
+        self.assertEqual(packages.keys(), review['packages'].keys())
+        fixture = self.fixture
+        checkout = input_models.tested_checkout(fixture.sp, pins.revision)
+        fixture.checkout = replace(checkout, tree=pins.tree)
+        fixture.pp = packages
+        fixture.selection = intake.describe_selection(
+            fixture.checkout, fixture.sp, packages, fixture.cp)['selectionSha256']
+        expected = {}
+        for name, metadata in packages.items():
+            path = metadata['path']
+            data = model.archives[path]
+            self.assertEqual(metadata['bytes'], len(data))
+            self.assertEqual(metadata['sha256'], hashlib.sha256(data).hexdigest())
+            self.assertEqual(metadata['sha256'], review['packages'][name]['sha256'])
+            target = fixture.roots[1] / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            expected['packages/' + name] = data
+        return expected
+
+    def test_pinned_inventory_refuses_same_size_substitution_after_review(self):
+        expected = self.stage_reviewed_packages()
+        self.prepare_descriptor()
+        # The original unselected p.1.nupkg must not appear in the flat context.
+        with tarfile.open(fileobj=io.BytesIO(self.expected), mode='r:') as bundle:
+            members = [m for m in bundle if m.name.startswith('packages/')]
+            self.assertCountEqual(expected, [m.name for m in members])
+            for member in members:
+                self.assertTrue(member.isfile())
+                self.assertEqual(expected[member.name], bundle.extractfile(member).read())
+        self.powershell(b'PASS pinned inventory intact exit 0', pinned=True, inventory_case='intact')
+
+        # Swap in another valid envelope without resealing the plan or updating either pin.
+        donor, victim = sorted(self.fixture.pp)[-2:]
+        replacement = expected['packages/' + donor]
+        original = expected['packages/' + victim]
+        self.assertEqual(len(original), len(replacement))
+        self.assertNotEqual(original, replacement)
+        (self.fixture.roots[1] / self.fixture.pp[victim]['path']).write_bytes(replacement)
+        self.powershell(b'PASS pinned inventory replaced exit 37', pinned=True, inventory_case='replaced')
 
     def test_pinned_source_sdk_lease_handoff(self):
         self.powershell(b'PASS 16 pinned source to SDK transactions with generated replies',

@@ -404,6 +404,15 @@ allocates the body, then verifies every received byte. The child cannot set
 either expected digest. A changed selection prevents the first frame.
 A mismatched header stops the receiver before image creation.
 
+The generated inventory test binds the checkout to the revision and tree
+in the review inputs. It compares all 35 generated ZIP envelopes with the
+flat package members in the expected context. The pinned .NET receiver
+checks that context by digest and the source exits with code 0. Replacing
+one package with a different envelope of equal length under the same pins
+causes `Take` to return no context and the source to exit with code 37.
+Both cases refuse a second read. Neither requests an SDK permit. This test
+does not authenticate package signatures or establish revocation status.
+
 `PublicBuildSourceTransport` measures from the caller's original running
 stopwatch. It bounds the original start with monotonic timestamps at attachment
 so a new child or a restarted stopwatch cannot renew the window. The total

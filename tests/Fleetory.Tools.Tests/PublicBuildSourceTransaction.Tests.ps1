@@ -1,12 +1,19 @@
 param([string]$FixtureRoot,[string]$PythonSha256,[string]$SelectionSha256,[string]$ContextSha256,
-      [string]$PythonPath,[string]$BootstrapSha256,[string]$CodeSha256)
+      [string]$PythonPath,[string]$BootstrapSha256,[string]$CodeSha256,
+      [ValidateSet('intact','replaced')][string]$InventoryCase)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../../eng/pilot/PublicBuildSourceTransaction.ps1')
 $generated=$PSBoundParameters.Count -gt 0
 $pinned=$PSBoundParameters.ContainsKey('PythonPath')
+$inventory=$PSBoundParameters.ContainsKey('InventoryCase')
+if($inventory -and -not $pinned){throw 'Inventory requires a pinned source'}
 if($pinned){
-    if($PSBoundParameters.Count -ne 7){throw 'Incomplete pinned fixture'}
+    if($PSBoundParameters.Count -ne (7 + [int]$inventory)){throw 'Incomplete pinned fixture'}
     . (Join-Path $PSScriptRoot 'PinnedPublicBuildSource.Tests.ps1')
+    if($inventory){
+        Test-PinnedInventorySource $InventoryCase
+        return
+    }
     $controls=Test-PinnedSourceLaunch
     if($controls -ne 14){throw 'Incomplete source controls'}
     $modes=@('normal','bad-selection','bad-context','controller-after-build')

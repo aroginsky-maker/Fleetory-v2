@@ -109,3 +109,37 @@ function Test-PinnedSourceLaunch {
     }
     return $count
 }
+
+
+function Test-PinnedInventorySource([string]$InventoryCase){
+    if($InventoryCase -cnotin @('intact','replaced')){throw 'Invalid inventory case'}
+    $pin=[Convert]::FromHexString($ContextSha256)
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $lease=[Fleetory.Pilot.NativeExecutableLease]::new($PythonPath,$PythonSha256)
+    try{
+        $options=New-PinnedFixtureOptions $lease $clock
+        $transport=Start-PinnedPublicBuildSource @options
+        try{
+            if($InventoryCase -ceq 'intact'){
+                $bytes=$transport.Take($pin)
+                $digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+                if(-not $transport.IsAlive() -or $digest.ToLowerInvariant() -cne $ContextSha256){throw 'Unexpected inventory context'}
+                $expectedExit=0
+            }else{
+                try{
+                    $null=$transport.Take($pin)
+                    throw 'Replaced package admitted'
+                }catch{
+                    $cause=$_.Exception.GetBaseException()
+                    if($cause -isnot [IO.IOException] -or
+                        $cause.Message -cnotin @('Truncated source frame','Source-only peer unavailable')){throw}
+                }
+                if($transport.IsAlive()){throw 'Refused source is still usable'}
+                $expectedExit=37
+            }
+            Assert-PinnedRefusal {$transport.Take($pin)} 'Source frame attempt refused'
+        }finally{$transport.Dispose()}
+        if($transport.SourceExitCode -ne $expectedExit){throw 'Unexpected inventory source exit'}
+    }finally{$lease.Dispose()}
+    return "PASS pinned inventory $InventoryCase exit $($transport.SourceExitCode)"
+}
