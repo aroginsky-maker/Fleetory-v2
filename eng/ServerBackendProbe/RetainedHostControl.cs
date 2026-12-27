@@ -35,7 +35,16 @@ internal static class RetainedHostControl
         AuditExpectationSnapshot.Require(historical ? nulls == 1 : nulls == 0);
         var derived = JsonSerializer.SerializeToElement(await AuditEventExpectations.FromSnapshotAsync(snapshot,
             packet.GetProperty("snapshotSha256").GetString()!, nonce.ToString("D"), historical, cancellation));
-        AuditExpectationSnapshot.Require(JsonElement.DeepEquals(derived.GetProperty("knownEvents"), packet.GetProperty("observation").GetProperty("knownEvents")));
+        var observation = packet.GetProperty("observation");
+        AuditExpectationSnapshot.Require(JsonElement.DeepEquals(derived.GetProperty("knownEvents"), observation.GetProperty("knownEvents")));
+        if (historical)
+        {
+            var comparison = observation.GetProperty("comparison");
+            AuditExpectationSnapshot.Require(
+                comparison.GetProperty("snapshotSha256").GetString() == derived.GetProperty("snapshotSha256").GetString() &&
+                comparison.GetProperty("sourceNonce").GetString() == derived.GetProperty("nonce").GetString() &&
+                comparison.GetProperty("sourceExpectationSha256").GetString() == AuditObservation.JsonHash(derived));
+        }
         using var expectedDocument = JsonDocument.Parse(snapshot);
         var before = await InspectAsync(packet, expectedDocument.RootElement, platform, historical, cancellation);
         var stopMilliseconds = await NativeHostLifecycle.ExecuteAsync(app, cancellation);

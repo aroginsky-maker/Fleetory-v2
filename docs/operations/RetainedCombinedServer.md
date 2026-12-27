@@ -27,9 +27,15 @@ The normal case restores both databases and audit, compares four known events
 and five transactions, verifies fresh-target audit signatures, authenticates
 both runtime roles over TLS/SCRAM, and checks bounded role privileges. Wrong
 password and plaintext access fail for each role. A generic Server preflight
-compares the separate snapshot to actual PostgreSQL rows and known audit values;
-it does not require generated fixture identities. Three invalid admission
-frames are refused with ports closed. The actual application starts, becomes
+compares the separate snapshot to actual PostgreSQL rows and known audit values.
+Both profiles reject a wrong snapshot pin, an altered known value and a
+consistently re-derived snapshot that disagrees with PostgreSQL. In the
+historical profile Server also compares the observation's snapshot digest,
+source nonce and SHA-256 of the complete compact expectation JSON against its
+own derivation before any database comparison. Changing each field alone
+must fail. The test checks all three ports remain closed after each refusal
+(three frames for strict, six for historical). This binds the comparison to
+the supplied input without authenticating its origin. The application starts, becomes
 healthy, stops and closes its listeners. Complete database inventories and audit
 signatures are checked again after shutdown. Audit access is read-only.
 

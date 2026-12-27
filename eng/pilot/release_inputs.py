@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -108,21 +109,22 @@ def read_verified(root, name, expected):
         with os.fdopen(files.relative_open(directory, root_fd, name), 'rb') as stream:
             before = os.fstat(stream.fileno())
             archive.require(0 < before.st_size <= MAX_COMPRESSED)
-            digest, count = hashlib.sha256(), 0
+            # Hash and expand the same bytes, even if the file changes between reads.
+            compressed = bytearray()
+            digest = hashlib.sha256()
             while True:
-                block = stream.read(min(64 * 1024, MAX_COMPRESSED + 1 - count))
+                block = stream.read(min(64 * 1024, MAX_COMPRESSED + 1 - len(compressed)))
                 if not block:
                     break
-                count += len(block)
-                archive.require(count <= MAX_COMPRESSED)
+                archive.require(len(compressed) + len(block) <= MAX_COMPRESSED)
+                compressed.extend(block)
                 digest.update(block)
-            archive.require(count == before.st_size and digest.hexdigest() == expected)
-            stream.seek(0)
-            expanded = expand(stream)
+            archive.require(len(compressed) == before.st_size and digest.hexdigest() == expected)
+            expanded = expand(io.BytesIO(compressed))
             members = inventory_tar(expanded)
             archive.require(files.file_state(before) == files.file_state(os.fstat(stream.fileno())))
     inventory = {'schema': 'fleetory.release-input-inventory.v1', 'archiveSha256': expected,
-            'compressedBytes': count, 'expandedBytes': len(expanded), 'files': members,
+            'compressedBytes': len(compressed), 'expandedBytes': len(expanded), 'files': members,
             'releaseSignatureVerified': False, 'sourceRevisionAuthenticated': False,
             'fullSystemRecoveryVerified': False, 'phase7Complete': False}
     return inventory, expanded

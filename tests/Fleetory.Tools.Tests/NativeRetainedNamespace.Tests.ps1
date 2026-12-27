@@ -22,6 +22,23 @@ function Remove-NamespaceStore($Context,$Store){
     $null=Invoke-AuditDataContainerOperation $Context $Store 'Remove' @('rm','--force',$id)
     $null=Invoke-AuditDataContainerOperation $Context $Store 'ConfirmRemoval' @('inspect',$id)
 }
+function Stop-NamespaceStore($Context,$Store){
+    $id=[Fleetory.Pilot.AuditContainerCustody]::Id($Context,$Store,${function:Invoke-Docker})
+    $stop=Invoke-Docker @('stop','--timeout','0',$id) -TimeoutSeconds 5
+    # Resolve the original claim before asserting the CLI acknowledgement. Never remove twice.
+    for($attempt=0;$attempt -lt 5;$attempt++){
+        $inspection=Invoke-AuditDataContainerOperation $Context $Store 'Inspect' @('inspect',$id) -TimeoutSeconds 5
+        if($inspection.ExitCode -ne 0){break}
+        Start-Sleep -Milliseconds 100
+    }
+    [Fleetory.Pilot.AuditContainerCustody]::Absent($Context,$Store,${function:Invoke-Docker})
+    Assert-ImmuData ([Fleetory.Pilot.AuditContainerCustody]::Closed($Context,$Store,${function:Invoke-Docker})) 'namespace-auto-remove-closed'
+    Assert-ImmuData ($stop.ExitCode -eq 0 -and $stop.StderrBytes.Length -eq 0 -and
+        $stop.Stdout -cmatch ('\A'+$id+'\r?\n\z')) 'namespace-auto-remove-stop'
+    $list=Invoke-Docker @('container','ls','-a','--no-trunc','--filter',('id='+$id),'--format','{{.ID}}') -TimeoutSeconds 5
+    Assert-ImmuData ($list.ExitCode -eq 0 -and $list.StdoutBytes.Length -eq 0 -and
+        $list.StderrBytes.Length -eq 0) 'namespace-auto-remove-list'
+}
 $session=[Guid]::NewGuid().ToString('D');$root=Join-Path $repo ('artifacts/retained-namespace-'+$session)
 $imageContext=@{Fixture=$session;Root=$root;ImageName='retained-namespace';ProbeHash=('0'*64);ImageId=$null;ImageClaimed=$false}
 $parents=[Collections.Generic.List[object]]::new();$children=[Collections.Generic.List[object]]::new();$results=@()
@@ -34,8 +51,10 @@ try{
     Assert-ImmuData ($tar.ExitCode -eq 0 -and $tar.StdoutBytes.Length -le 65536) 'namespace-public-build-context'
     $native=New-AuditDataNativeCall @('build','--quiet','--network','none','--pull=false','-') $tar.StdoutBytes
     $null=[Fleetory.Pilot.AuditImageCustody]::Build($imageContext,$native.Client,$tar.StdoutBytes,$native.Invoke)
-    $pgImage=@((Invoke-Docker @('image','inspect',$script:nativeJournalImage)).Stdout|ConvertFrom-Json -AsHashtable)[0].Id
-    foreach($flow in @('reverse-cleanup','parent-removed','parent-stopped')){
+    # Resolve the pinned digest even on engines that cannot inspect the tag@digest form.
+    $reference=$script:nativeJournalImage -creplace '^postgres:[0-9.]+@','postgres@'
+    $pgImage=@((Invoke-Docker @('image','inspect',$reference)).Stdout|ConvertFrom-Json -AsHashtable)[0].Id
+    foreach($flow in @('reverse-cleanup','parent-removed','parent-stopped','owner-live-auto-remove')){
         $nonce=[Guid]::NewGuid().ToString('D')
         $parentContext=@{Fixture=$nonce;ImageName=$script:nativeJournalImage;ImageId=$pgImage;LifetimeSeconds=3300;Stores=[Collections.Generic.List[object]]::new()}
         $parent=@{Session=$nonce;Name=('fleetory-native-journal-'+$nonce.Replace('-',''));Role='retained-postgres-target';Started=[DateTimeOffset]::UtcNow;Id=$null}
@@ -57,6 +76,14 @@ try{
         Assert-ImmuData ($refused -eq 4 -and $nativeMeter.calls -eq $beforeRefusals) 'namespace-copy-refused-before-native'
         $store.Id=Invoke-AuditDataContainerOperation $context $store 'Create' (Get-RetainedAuditArguments $context $store)
         $null=Read-RetainedAuditNamespace $context $store
+        $pair=@(@{Context=$context;Store=$store},@{Context=$parentContext;Store=$parent})
+        $expectedCommand=[Text.Encoding]::ASCII.GetBytes(('/bin/sleep'+[char]0+'3300'+[char]0))
+        foreach($owned in $pair){
+            $id=[Fleetory.Pilot.AuditContainerCustody]::Id($owned.Context,$owned.Store,${function:Invoke-Docker})
+            $command=Invoke-Docker @('exec',$id,'/bin/cat','/proc/1/cmdline') -TimeoutSeconds 5
+            Assert-ImmuData ($command.ExitCode -eq 0 -and $command.StderrBytes.Length -eq 0 -and
+                [Linq.Enumerable]::SequenceEqual[byte]($command.StdoutBytes,$expectedCommand)) 'namespace-pid1-command'
+        }
         # Each process sees the same isolated network namespace, without opening service ports.
         $parentNet=(Invoke-Docker @('exec',$parent.Id,'readlink','/proc/self/ns/net')).Stdout.Trim()
         $childNet=(Invoke-Docker @('exec',$store.Id,'readlink','/proc/self/ns/net')).Stdout.Trim()
@@ -68,16 +95,22 @@ try{
             Assert-ImmuData $parentLossRefused 'namespace-dead-parent-work-refusal'
         }elseif($flow -ceq 'parent-stopped'){
             # Stop removes this --rm parent without closing its in-process claim: native liveness must also be checked.
-            $null=Invoke-Docker @('stop','--time','0',$parent.Id)
+            $null=Invoke-Docker @('stop','--timeout','0',$parent.Id)
             try{$null=Read-RetainedAuditNamespace $context $store}catch{$parentLossRefused=$true}
             Assert-ImmuData $parentLossRefused 'namespace-absent-parent-work-refusal'
             $null=Invoke-AuditDataContainerOperation $parentContext $parent 'Inspect' @('inspect',$parent.Id)
             [Fleetory.Pilot.AuditContainerCustody]::Absent($parentContext,$parent,${function:Invoke-Docker})
         }
-        $null=Read-RetainedAuditNamespace $context $store -CleanupOnly
+        if($flow -ceq 'owner-live-auto-remove'){
+            # The creator stays alive and stops each container. This exercises --rm on exit only.
+            foreach($owned in $pair){Stop-NamespaceStore $owned.Context $owned.Store}
+        }else{
+            $null=Read-RetainedAuditNamespace $context $store -CleanupOnly
+        }
         Remove-NamespaceStore $context $store
         Remove-NamespaceStore $parentContext $parent
         $results+=@{flow=$flow;copiedContextsRefused=$refused;kernelNamespaceEqual=$true;parentLossWorkRefused=$parentLossRefused;
+            parentPid1CommandVerified=$true;childPid1CommandVerified=$true;ownerLiveAutoRemovalVerified=($flow -ceq 'owner-live-auto-remove')
             childId=$store.Id;parentId=$parent.Id;childCleanupVerified=$true;parentCleanupVerified=$true}
     }
 }finally{

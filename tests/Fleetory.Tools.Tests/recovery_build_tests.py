@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'eng/pilot'))
 import recovery_build as build
@@ -99,6 +100,67 @@ class RecoveryBuildTests(unittest.TestCase):
             for name, packet in context.items():
                 if name.startswith('publish/') or name == 'entrypoint.sh':
                     self.assertEqual(packet, originals[role + '/' + name])
+
+    def test_build_contexts_use_only_the_pinned_archive_on_short_reads(self):
+        targets = ('server/publish/Fleetory.Server.dll', 'signer/publish/Fleetory.CommandSigner.Host.dll')
+        replacement = [(name, b'changed' if name in targets else data, kind)
+                       for name, data, kind in self.members]
+        alternate = gzip.compress(self.fixture.tar(replacement))
+        pinned = self.fixture.path.read_bytes()
+        original_fdopen = build.release.os.fdopen
+
+        class ChangingStream(io.BytesIO):
+            def read(self, size=-1):
+                return super().read(17 if size < 0 else min(size, 17))
+
+            def seek(self, offset, whence=0):
+                if offset == 0 and whence == 0:
+                    super().seek(0)
+                    self.truncate()
+                    self.write(alternate)
+                return super().seek(offset, whence)
+
+        def open_stream(fd, mode):
+            # Keep the original descriptor and stat metadata across a simulated rewind.
+            stream = ChangingStream(pinned)
+            stream.file = original_fdopen(fd, mode)
+            self.addCleanup(stream.file.close)
+            stream.fileno = stream.file.fileno
+            return stream
+
+        with patch.object(build.release.os, 'fdopen', side_effect=open_stream):
+            inventory, packets = self.contexts()
+
+        self.assertEqual(inventory['archiveSha256'], self.fixture.digest)
+        self.assertEqual(inventory['compressedBytes'], len(pinned))
+        originals = {name: data for name, data, _ in self.members}
+        for target in targets:
+            role, name = target.split('/', 1)
+            self.assertEqual(self.unpack(packets[role])[name], originals[target])
+            self.assertEqual(inventory['files'][target], build.release.record_bytes(originals[target]))
+
+    def test_build_contexts_reject_growth_past_compressed_limit_before_expansion(self):
+        limit = self.fixture.path.stat().st_size
+        original_fdopen = build.release.os.fdopen
+
+        def open_stream(fd, mode):
+            stream = original_fdopen(fd, mode)
+            read = stream.read
+
+            extra = io.BytesIO(b'x')
+
+            def growing_read(size):
+                return read(min(size, 17)) or extra.read(size)
+
+            stream.read = growing_read
+            return stream
+
+        with patch.object(build.release, 'MAX_COMPRESSED', limit), \
+                patch.object(build.release.os, 'fdopen', side_effect=open_stream), \
+                patch.object(build.release, 'expand') as expand:
+            with self.assertRaises(build.archive.ArchiveError):
+                self.contexts()
+            expand.assert_not_called()
 
     def test_contexts_are_deterministic_even_if_archive_order_changes(self):
         _, first = self.contexts()

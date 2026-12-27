@@ -30,10 +30,15 @@ function Invoke-RetainedServerStage($Namespace,$AuditStore,$Material,[byte[]]$Sn
     $frame=@{fixture=$Nonce;snapshotBase64=[Convert]::ToBase64String($Snapshot);snapshotSha256=(Get-ImmuDataHash $Snapshot);
         profile=$(if($Historical){'historical-one-null-readonly'}else{'strict-readonly'});observation=$AuditExpectation}
     $refused=0
-    foreach($mutation in @('snapshot-pin','known-value','coherent-wrong-snapshot')){
+    $mutations=@('snapshot-pin','known-value','coherent-wrong-snapshot')
+    if($Historical){$mutations+=@('comparison-snapshot','comparison-nonce','comparison-source')}
+    foreach($mutation in $mutations){
         $bad=($frame|ConvertTo-Json -Depth 14 -Compress)|ConvertFrom-Json -AsHashtable -Depth 20
         if($mutation -ceq 'snapshot-pin'){$bad.snapshotSha256='0'*64}
         elseif($mutation -ceq 'known-value'){$bad.observation.knownEvents[0].valueSha256='0'*64}
+        elseif($mutation -ceq 'comparison-snapshot'){$bad.observation.comparison.snapshotSha256='0'*64}
+        elseif($mutation -ceq 'comparison-nonce'){$bad.observation.comparison.sourceNonce=[Guid]::NewGuid().ToString('D')}
+        elseif($mutation -ceq 'comparison-source'){$bad.observation.comparison.sourceExpectationSha256='0'*64}
         else{
             $altered=[System.Text.Json.Nodes.JsonNode]::Parse([Text.Encoding]::UTF8.GetString($Snapshot))
             $altered['events'][0]['action']=[System.Text.Json.Nodes.JsonNode]::Parse('"Generated.Preflight.Refused"')
@@ -57,6 +62,7 @@ function Invoke-RetainedServerStage($Namespace,$AuditStore,$Material,[byte[]]$Sn
         Assert-ImmuData ($closed.closedPorts -eq 3) 'retained-server-refused-ports'
         $refused++
     }
+    Assert-ImmuData ($refused -eq $(if($Historical){6}else{3})) 'retained-server-refused-ports'
     $pgId=[Fleetory.Pilot.AuditContainerCustody]::Id($context,$store,${function:Invoke-Docker})
     $null=Invoke-RetainedPgNative @('exec',$pgId,'pg_ctl','-D','/var/lib/postgresql/18/recovery','stop','-m','fast','-w','-t','5')
     $null=Invoke-RetainedServerProbe 'retained-readonly-host' $frame -ExpectedType 'NpgsqlException'

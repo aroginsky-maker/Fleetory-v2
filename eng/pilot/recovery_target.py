@@ -9,13 +9,18 @@ import sys
 import uuid
 
 import audit_archive as archive
+import recovery_build as build
+import recovery_composition as composition
 import recovery_files as files
 import recovery_isolation as isolation
+import release_inputs as release
 
 PREFIX = 'fleetory-recovery-target-'
 SESSION = 'fleetory.recovery.target.session'
 ROLE = 'fleetory.recovery.target.role'
-CUSTOM = {'server', 'signer', 'keycloak'}
+ENTRYPOINTS = {'server': ['dotnet', '/app/Fleetory.Server.dll'], 'signer': ['/app/entrypoint.sh'],
+               'keycloak': ['/opt/keycloak/bin/kc.sh']}
+CUSTOM = set(ENTRYPOINTS)
 PUBLIC = {
     'postgres': 'postgres:18.6@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336',
     'openbao': 'ghcr.io/openbao/openbao:2.7.1@sha256:6d2b93856e3fcf7b18ad855a0b51eaba474dc8b79cf554379ea32034797d2acf',
@@ -48,16 +53,96 @@ def validate_images(images):
     archive.require(len({reference.rsplit('sha256:', 1)[1] for reference in images.values()}) == 8)
 
 
-def load_images(root, name, expected):
+def load_pinned(root, name, expected):
     archive.require(type(expected) is str and archive.HEX.fullmatch(expected))
     with files.rooted(root) as (directory, descriptor):
         digest, _, packet = files.inspect_file(directory, descriptor, name, MAX_INPUT, retain=True)
     archive.require(digest == expected)
-    record = archive.parse(packet, MAX_INPUT)
+    return archive.parse(packet, MAX_INPUT)
+
+
+def load_images(root, name, expected):
+    record = load_pinned(root, name, expected)
     archive.fields(record, ('schema', 'images'))
     archive.require(record['schema'] == 'fleetory.recovery-target-images.v1')
     validate_images(record['images'])
     return record['images']
+
+
+def check_source(review):
+    composition.release(review)
+    inventory = review['archiveInventory']
+    composition.expect(inventory, {'schema': 'fleetory.release-input-inventory.v1'})
+    entries = inventory['files']
+    archive.require(type(entries) is dict and release.REQUIRED <= entries.keys() and len(entries) <= release.MAX_ENTRIES)
+    for name, item in entries.items():
+        archive.require(release.allowed_file(name))
+        archive.fields(item, ('bytes', 'sha256'))
+        archive.require(type(item['bytes']) is int and 0 < item['bytes'] <= release.MAX_MEMBER)
+        composition.digest(item['sha256'])
+    observed = review['runtime']
+    composition.expect(review['continuity'], release.compare_runtime(inventory, observed))
+    archive.fields(review['recipes'], release.RECIPES)
+    recipes = {'keycloak/Dockerfile': composition.digest(review['keycloakRecipe']['sha256'])}
+    for name, recipe in review['recipes'].items():
+        composition.expect(recipe, {'archiveSha256': entries[name]['sha256'],
+                                    'matchesAfterLineEndingNormalization': True})
+        recipes[name] = composition.digest(recipe['gitBlobSha256'])
+        archive.require(recipes[name] == recipe['archiveSha256'])
+    return sorted(name for name, digest in recipes.items() if digest != build.RECIPE_PINS[name])
+
+
+def check_role(role, review, rebuilt, images):
+    source = review['bases'][role]
+    context = rebuilt['contexts']['contexts'][role]
+    entry = rebuilt['images'][role]
+    image = entry['metadata']
+    archive.require(re.fullmatch(r'sha256:[0-9a-f]{64}', source['imageId']))
+    registry, _, digest = context['pinnedBase'].partition('@')
+    archive.require(registry == build.BASES[role].split('@')[0] and re.fullmatch(r'sha256:[a-f0-9]{64}', digest))
+    archive.require(source['pinnedBase'] == context['pinnedBase'])
+    composition.digest(context['sha256'])
+    archive.require(type(context['bytes']) is int and 0 < context['bytes'] <= release.MAX_EXPANDED)
+    archive.require(entry['reference'] == 'fleetory-recovery-code-' + rebuilt['session'] + ':' + role)
+    composition.expect(image, {'id': images[role], 'cmd': None, 'entrypoint': ENTRYPOINTS[role],
+                               'workdir': '/' if role == 'keycloak' else '/app',
+                               'user': '1000:0' if role == 'keycloak' else '1654'})
+    layers = image['layers']
+    archive.require(type(layers) is list and len(layers) > composition.integer(entry['baseLayers'], 1))
+    archive.require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', value) for value in layers))
+    if role == 'keycloak':
+        archive.require('payloadFilesMatched' not in entry)
+    else:
+        observed = review['runtime'][role]
+        archive.require(observed['imageId'] == source['imageId'])
+        archive.require(len(observed['files']) == entry['payloadFilesMatched'])
+    return context['pinnedBase'] == build.BASES[role]
+
+
+def review_lineage(root, images, release_pin, build_pin):
+    """Correlate retained reports only. Policy drift is visible even for internally consistent history."""
+    validate_images(images)
+    review = load_pinned(root, composition.REPORTS['release'], release_pin)
+    rebuilt = load_pinned(root, composition.REPORTS['images'], build_pin)
+    for record in (review, rebuilt, review['archiveInventory'], rebuilt['contexts']):
+        composition.partial(record)
+    different_recipes = check_source(review)
+    composition.images(rebuilt, review)
+    composition.expect(rebuilt['contexts'], {'schema': 'fleetory.code-build-contexts.v1',
+                                             'dockerInvoked': False, 'servicesStarted': False})
+    archive.fields(review['bases'], CUSTOM)
+    archive.fields(rebuilt['contexts']['contexts'], CUSTOM)
+    archive.require(re.fullmatch(r'[a-f0-9]{32}', rebuilt['session']))
+    different_bases = sorted(role for role in CUSTOM if not check_role(role, review, rebuilt, images))
+    archive.require(len({v['imageId'] for v in review['bases'].values()}) == len(CUSTOM))
+    return {'schema': 'fleetory.recovery-target-lineage.v1', 'metadataOnly': True,
+            'rebuiltImageIdsMatched': len(CUSTOM), 'payloadFilesByRole': {
+                role: len(value['files']) for role, value in review['runtime'].items()},
+            'differentBasePins': different_bases, 'differentRecipePins': different_recipes,
+            'currentPinsMatched': not different_bases and not different_recipes,
+            'releaseSignatureVerified': False, 'sourceRevisionAuthenticated': False,
+            'historicalSourceImageReproduced': False, 'executionAuthorized': False,
+            'fullSystemRecoveryVerified': False, 'phase7Complete': False}
 
 
 def render(project, images):
@@ -108,7 +193,14 @@ def verify_created(role, service, container, image, project):
     archive.require(state['Status'] == 'created' and state['Running'] is False and
                     state['StartedAt'].startswith('0001-') and state['FinishedAt'].startswith('0001-'))
     archive.require(type(container['restartCount']) is int and container['restartCount'] == 0)
-    archive.require(container['imageReference'] == service['image'] and container['imageId'] == image['id'])
+    # A public manifest digest can differ from the local image configuration ID.
+    image_id = image['id']
+    archive.require(type(image_id) is str and re.fullmatch(r'sha256:[a-f0-9]{64}', image_id))
+    archive.require(type(container['imageId']) is str and container['imageId'] == image_id)
+    archive.require(container['imageReference'] == service['image'])
+    if role in CUSTOM:
+        archive.require(image_id == service['image'])
+        archive.require(image['entrypoint'] == ENTRYPOINTS[role] and image['command'] is None)
     archive.require(container['entrypoint'] == image['entrypoint'] and container['command'] == image['command'])
     archive.require(container['user'] == service['user'] and container['healthcheck']['Test'] == ['NONE'])
     host = container['host']
@@ -135,10 +227,15 @@ def main():
     parser.add_argument('--expected-images-sha256', required=True)
     parser.add_argument('--project')
     parser.add_argument('--validate', action='store_true')
+    parser.add_argument('--review-lineage', nargs=2, metavar=('RELEASE_SHA256', 'BUILD_SHA256'),
+                        help='Review the two fixed metadata reports without rendering a target')
     args = parser.parse_args()
     try:
         images = load_images(Path.cwd(), args.images, args.expected_images_sha256)
-        if args.validate:
+        if args.review_lineage:
+            archive.require(args.project is None and not args.validate)
+            result = review_lineage(Path.cwd(), images, *args.review_lineage)
+        elif args.validate:
             archive.require(args.project is None)
             result = validate(archive.parse(sys.stdin.buffer.read(MAX_INPUT + 1), MAX_INPUT), images)
         else:

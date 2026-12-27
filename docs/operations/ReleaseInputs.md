@@ -13,8 +13,10 @@ python -B tests/Fleetory.Tools.Tests/release_inputs_tests.py
 The archive name is limited to `release-<7..40 lowercase hex>[-verified].tar.gz`.
 Opening reuses the [recovery file boundary](RecoveryFiles.md): protected ancestor
 directories, regular single-link inputs, no reparse/link traversal, canonical
-containment and descriptor checks. The same open descriptor is hashed, rewound,
-decompressed and checked again for size/state changes. Compressed input is
+containment and descriptor checks. One bounded pass captures the compressed
+bytes and hashes the same chunks. The parser expands this in-memory copy only
+after its length and pin match. It checks the open descriptor again for
+size and state changes without rereading the source. Compressed input is
 limited to 16 MiB, expanded input to 32 MiB, individual files to 8 MiB and tar
 entries to 128. Decompression reads bounded chunks into bounded memory.
 

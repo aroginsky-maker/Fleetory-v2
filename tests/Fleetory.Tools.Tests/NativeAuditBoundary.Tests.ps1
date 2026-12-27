@@ -8,12 +8,15 @@ $session=[Guid]::NewGuid().ToString('D');$id='a'*64;$database='b'*64;$imageId='s
 $null=Get-NativeAuditArguments $session $database
 $base=@{Id=$id;Name=('/fleetory-native-audit-'+$session.Replace('-',''));Image=$imageId;Created=$now.ToString('O');
     Config=@{Image=(Get-NativeAuditImageName $session);Labels=@{'fleetory.native-audit.session'=$session};User='3322:3322';Entrypoint=@('/bin/sh');Cmd=@('-c','exec /bin/sleep 3300')};
-    State=@{Running=$true};NetworkSettings=@{Networks=@{}};Mounts=@();HostConfig=@{AutoRemove=$true;NetworkMode=('container:'+$database);ReadonlyRootfs=$true;Privileged=$false;PublishAllPorts=$false;PortBindings=@{};
+    Path='/bin/sh';Args=@('-c','exec /bin/sleep 3300');RestartCount=0;
+    State=@{Status='running';Running=$true;Paused=$false;Restarting=$false;Dead=$false;Pid=351};NetworkSettings=@{Networks=@{}};Mounts=@();HostConfig=@{RestartPolicy=@{Name='no';MaximumRetryCount=0};AutoRemove=$true;NetworkMode=('container:'+$database);ReadonlyRootfs=$true;Privileged=$false;PublishAllPorts=$false;PortBindings=@{};
         PidMode='';IpcMode='private';CapAdd=@();CapDrop=@('ALL');SecurityOpt=@('no-new-privileges');Memory=402653184;NanoCpus=1000000000;PidsLimit=128;
         Binds=@();Devices=@();DeviceRequests=@();VolumesFrom=@();Tmpfs=$script:nativeAuditTmpfs.Clone();Ulimits=@(@{Name='core';Soft=0;Hard=0})}}
 Assert-NativeAudit $base $id $session $imageId $database $now.AddSeconds(-1)
 $refused=0
 foreach($mutation in @(
+    {param($x)$x.State.Paused=$true},{param($x)$x.RestartCount='0'},
+    {param($x)$x.Args=@('exec /bin/sleep 3300')},{param($x)$x.HostConfig.RestartPolicy.Name='unless-stopped'},
     {param($x)$x.Name='/source'},{param($x)$x.Id='b'*64},{param($x)$x.Config.Labels['fleetory.native-audit.session']=[Guid]::NewGuid().ToString('D')},
     {param($x)$x.Config.User='0'},{param($x)$x.HostConfig.NetworkMode='host'},{param($x)$x.HostConfig.NetworkMode='container:source'},
     {param($x)$x.HostConfig.Privileged=$true},{param($x)$x.HostConfig.ReadonlyRootfs=$false},{param($x)$x.HostConfig.AutoRemove=$false},
@@ -27,8 +30,8 @@ foreach($mutation in @(
     catch{if($_.Exception.Message -cnotmatch '^Native signer fixture refused: audit-'){throw};$refused++;continue}
     throw 'Unsafe native audit runtime accepted.'
 }
-if($refused -ne 17){throw 'Audit boundary checks incomplete.'}
-Write-Host 'NATIVE AUDIT BOUNDARY PASS: 17 unsafe runtime mutations refused; no Docker or original inputs.'
+if($refused -ne 21){throw 'Audit boundary checks incomplete.'}
+Write-Host 'NATIVE AUDIT BOUNDARY PASS: 21 unsafe runtime mutations refused; no Docker or original inputs.'
 $pair=$base|ConvertTo-Json -Depth 12|ConvertFrom-Json -AsHashtable
 $pair.HostConfig.Tmpfs['/run/fleetory-native']=$script:nativeAuditPairSecretsTmpfs
 Assert-NativeAudit $pair $id $session $imageId $database $now.AddSeconds(-1) -PairSecrets

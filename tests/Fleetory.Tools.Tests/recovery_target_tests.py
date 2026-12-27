@@ -52,6 +52,110 @@ class TargetTests(unittest.TestCase):
         self.assertEqual(before, (self.root / 'images.json').read_bytes())
         self.assertEqual(len(list(self.root.iterdir())), 1)
 
+    def lineage(self):
+        from recovery_composition_tests import synthetic_reports
+        reports = synthetic_reports()
+        review, build = reports['release'], reports['images']
+        recipes = target.build.RECIPE_PINS
+        entries = {name: dict(bytes=1, sha256=recipes.get(name, '4' * 64)) for name in target.release.REQUIRED}
+        inventory = review['archiveInventory']
+        inventory.update(schema='fleetory.release-input-inventory.v1', files=entries)
+        review['runtime'] = {role: dict(imageId='sha256:' + str(index) * 64, readOnlyImageCodePathVerified=True,
+                                        files=copy.deepcopy(payload))
+                             for index, (role, payload) in enumerate(target.release.payloads(inventory).items(), 5)}
+        review['continuity'] = target.release.compare_runtime(inventory, review['runtime'])
+        review['recipes'] = {name: dict(archiveSha256=recipes[name], gitBlobSha256=recipes[name],
+                                        matchesAfterLineEndingNormalization=True) for name in target.release.RECIPES}
+        review['keycloakRecipe'] = dict(sha256=recipes['keycloak/Dockerfile'])
+        review['bases'] = {}
+        build['session'] = '4' * 32
+        build['contexts'].update(schema='fleetory.code-build-contexts.v1', dockerInvoked=False, servicesStarted=False,
+                                 contexts={})
+        for role, entry in build['images'].items():
+            base = target.build.BASES[role]
+            old_id = review['runtime'][role]['imageId'] if role != 'keycloak' else 'sha256:' + '7' * 64
+            review['bases'][role] = dict(imageId=old_id, pinnedBase=base)
+            build['contexts']['contexts'][role] = dict(sha256='e' * 64, bytes=10240, pinnedBase=base)
+            entry.update(reference='fleetory-recovery-code-' + build['session'] + ':' + role, baseLayers=1)
+            entry['metadata'].update(id=self.images[role], cmd=None, entrypoint=list(target.ENTRYPOINTS[role]),
+                                     layers=['sha256:' + c * 64 for c in '89'], user='1000:0' if role == 'keycloak' else '1654',
+                                     workdir='/' if role == 'keycloak' else '/app')
+            if role in review['runtime']:
+                entry['payloadFilesMatched'] = len(review['runtime'][role]['files'])
+        return review, build
+
+    def pin_lineage(self, review, build):
+        pins = []
+        for key, document in (('release', review), ('images', build)):
+            data = json.dumps(document).encode()
+            (self.root / target.composition.REPORTS[key]).write_bytes(data)
+            pins.append(hashlib.sha256(data).hexdigest())
+        return pins
+
+    def test_lineage_compares_historical_records_separately_from_current_policy(self):
+        review, build = self.lineage()
+        pins = self.pin_lineage(review, build)
+        report = target.review_lineage(self.root, self.images, *pins)
+        self.assertIs(report['currentPinsMatched'], True)
+        self.assertEqual(report['payloadFilesByRole'], {'server': 5, 'signer': 11})
+        historical = target.build.BASES['server'].split('@')[0] + '@sha256:' + '8' * 64
+        review['bases']['server']['pinnedBase'] = build['contexts']['contexts']['server']['pinnedBase'] = historical
+        review['keycloakRecipe']['sha256'] = '0' * 64
+        current = self.pin_lineage(review, build)
+        result = self.cli(('--review-lineage', *current))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['rebuiltImageIdsMatched'], 3)
+        self.assertEqual(report['differentBasePins'], ['server'])
+        self.assertEqual(report['differentRecipePins'], ['keycloak/Dockerfile'])
+        self.assertNotIn('services', report)
+        for key in ('currentPinsMatched', 'executionAuthorized', 'historicalSourceImageReproduced',
+                    'sourceRevisionAuthenticated', 'releaseSignatureVerified', 'fullSystemRecoveryVerified', 'phase7Complete'):
+            self.assertIs(report[key], False)
+        for pair in ((pins[0], current[1]), (current[0], pins[1]), current[::-1], current[:1],
+                     (*current, '--validate'), (*current, '--project', self.project)):
+            result = self.cli(('--review-lineage', *pair))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b'')
+
+    def test_lineage_refuses_cross_role_substitutions_with_recomputed_report_pins(self):
+        def mismatches(review, build):
+            server = build['images']['server']
+            signer = build['images']['signer']
+            entries = review['archiveInventory']['files']
+            return (
+                ((server['metadata'], 'id', self.images['signer']), (signer['metadata'], 'id', self.images['server'])),
+                ((server, 'payloadFilesMatched', 4), (signer, 'payloadFilesMatched', 12)),
+                ((review['bases']['server'], 'pinnedBase', target.build.BASES['keycloak']),),
+                ((review['runtime']['server'], 'imageId', self.images['server']),),
+                ((review['recipes']['signer/entrypoint.sh'], 'archiveSha256', '0' * 64),),
+                ((build['contexts']['contexts']['signer'], 'sha256', 'invalid'),),
+                ((review['runtime']['server']['files']['Fleetory.Server.dll'], 'sha256', '0' * 64),),
+                ((server['metadata'], 'entrypoint', signer['metadata']['entrypoint']),),
+                ((server, 'payloadFilesMatched', True),),
+                ((entries['server/publish/Fleetory.Server.dll'], 'bytes', True),),
+                ((entries, 'server/.env', dict(bytes=1, sha256='0' * 64)),),
+                ((build, 'session', '2' * 32),),
+                ((review, 'fullSystemRecoveryVerified', True),),
+            )
+
+        review, build = self.lineage()
+        for edits in mismatches(review, build):
+            with self.subTest(field=edits[0][1]):
+                changed_review, changed_build, changes = copy.deepcopy((review, build, edits))
+                for record, field, value in changes:
+                    record[field] = value
+                with self.assertRaises(target.archive.ArchiveError):
+                    target.review_lineage(self.root, self.images, *self.pin_lineage(changed_review, changed_build))
+
+    def test_changed_executable_with_matching_container_and_image_is_refused(self):
+        for role in target.CUSTOM:
+            for key, replacement in (('command', ['run']), ('entrypoint', ['/bin/sh'])):
+                service, container, image = self.metadata(role)
+                container[key] = image[key] = replacement
+                with self.assertRaises(target.archive.ArchiveError):
+                    target.verify_created(role, service, container, image, self.project)
+
     def test_image_manifest_pin_cannot_be_rebaselined(self):
         self.images['server'] = 'sha256:' + 'd' * 64
         previous = self.pin_hash
@@ -160,7 +264,9 @@ class TargetTests(unittest.TestCase):
 
     def metadata(self, role):
         service = self.model['services'][role]
-        image = {'id': 'sha256:' + 'f' * 64, 'entrypoint': ['/image-entrypoint'], 'command': ['image-command'],
+        image_id = service['image'] if role in target.CUSTOM else 'sha256:' + 'f' * 64
+        image = {'id': image_id, 'entrypoint': target.ENTRYPOINTS.get(role, ['/image-entrypoint']),
+                 'command': None if role in target.CUSTOM else ['image-command'],
                  'volumes': {'/var/lib/postgresql': {}} if role == 'postgres' else None}
         state = {'Status': 'created', 'Running': False, 'StartedAt': '0001-01-01T00:00:00Z',
                  'FinishedAt': '0001-01-01T00:00:00Z'}
@@ -181,6 +287,36 @@ class TargetTests(unittest.TestCase):
     def test_never_started_metadata_of_all_eight_roles_is_accepted(self):
         for role in self.images:
             target.verify_created(role, *self.metadata(role), self.project)
+
+    def test_custom_images_cannot_substitute_another_role_with_matching_metadata(self):
+        for role in sorted(target.CUSTOM):
+            for other in sorted(target.CUSTOM - {role}):
+                with self.subTest(role=role, other=other):
+                    service, container, image = self.metadata(role)
+                    container['imageId'] = image['id'] = self.images[other]
+                    with self.assertRaises(target.archive.ArchiveError):
+                        target.verify_created(role, service, container, image, self.project)
+
+    def test_public_manifest_and_local_image_id_may_differ(self):
+        for role in target.PUBLIC:
+            with self.subTest(role=role):
+                service, container, image = self.metadata(role)
+                self.assertNotEqual(service['image'].split('@')[1], image['id'])
+                target.verify_created(role, service, container, image, self.project)
+
+    def test_all_roles_require_canonical_raw_ids_even_when_metadata_agrees(self):
+        for role in self.images:
+            for invalid in (None, 123, 'sha256:' + 'A' * 64, 'sha256:' + 'g' * 64,
+                            'sha256:' + 'a' * 63, 'sha256:' + 'a' * 65, 'a' * 64,
+                            'sha256:' + 'a' * 64 + '\n', target.PUBLIC['postgres']):
+                with self.subTest(role=role, invalid=invalid):
+                    service, container, image = self.metadata(role)
+                    if role in target.CUSTOM:
+                        service = dict(service, image=invalid)
+                        container['imageReference'] = invalid
+                    container['imageId'] = image['id'] = invalid
+                    with self.assertRaises(target.archive.ArchiveError):
+                        target.verify_created(role, service, container, image, self.project)
 
     def test_any_start_restart_or_command_override_is_rejected(self):
         for field, value in (('Status', 'running'), ('Running', True), ('StartedAt', '2026-11-03T00:00:00Z')):

@@ -24,6 +24,31 @@ independently retained manifest pin and review image ownership/build evidence.
 Manifest reads reuse the regular-file, no-link, canonical/descriptor boundary;
 there is no CLI root or destination override.
 
+## Review release and image continuity
+
+Run this separate read-only check before selecting a build for recovery. Supply
+three independently retained SHA-256 values. The last two refer to the fixed
+files `release-input-review.json` and `recovery-code-images.json` in the same
+protected directory. The check reads metadata only and produces no Compose model.
+
+```text
+python -B <repo>/eng/pilot/recovery_target.py --images recovery-target-images.json --expected-images-sha256 <manifest-pin> --review-lineage <release-pin> <build-pin>
+```
+
+The check recomputes the recorded Server and signer file comparison by role,
+including the signer entrypoint. Exchanges that preserve the aggregate file
+count fail. Source image IDs belong to the recorded source observation. Each
+rebuilt ID must instead match its role in the separately pinned target manifest.
+All three roles bind the build session, recipe evidence, base reference and
+expected executable. Keycloak has no application payload count.
+
+Inconsistent reports fail. A consistent historical set can still have outdated
+pins. Check `currentPinsMatched`, `differentBasePins` and `differentRecipePins`
+before reuse. If current pins differ, review the build separately. The output grants
+no startup permission and proves neither archive availability, byte-for-byte
+reproduction, source revision nor a release signature. Render and validate
+alone only check the pinned model and cannot establish this lineage.
+
 ## Boundary
 
 The model uses a fresh `fleetory-recovery-target-<32 lowercase hex>` namespace
@@ -48,7 +73,11 @@ The private operator workflow uses only `docker compose create --no-build
 --pull never`, never `up`, `start`, `run` or `exec`. It disables default `.env`
 loading, strips Compose overrides/profiles and explicitly selects the reviewed
 local Docker endpoint. It checks image-declared volumes before creation.
-Cleanup verifies exact project/session/role/name ownership and never-started
+Creation inspection requires canonical local image IDs for all eight roles.
+The three local IDs must equal their respective model references, even when
+image and container metadata agree. Entrypoints are fixed and arguments must
+be absent for these three images. Public manifest digests can differ from local
+configuration IDs. Cleanup verifies exact project/session/role/name ownership and never-started
 state before removing only its containers and networks. No global pruning or
 image/archive deletion occurs.
 
@@ -64,8 +93,8 @@ port publications**, **zero bind or persistent-volume mounts** and **zero named
 or anonymous volumes**. All eight owned containers and three networks were
 removed. Accepted images and their archive were preserved.
 
-Seventeen synthetic regression tests pass on Windows and unprivileged Linux,
-without skips. They reject image-set substitution, malformed/bounded inputs,
+The original seventeen portable tests passed on Windows and Linux without skips.
+They reject image-set substitution, malformed/bounded inputs,
 unsafe model fields, numeric/boolean substitutions, namespace/ownership changes,
 unexpected image volumes, evidence of startup/restart and leaked privileges,
 mounts or ports. Both existing CI jobs run this portable suite; they do not
