@@ -11,8 +11,16 @@ internal sealed record Device(Guid Id, string Name, string Site, string Status, 
 internal sealed record Activity(Guid DeviceId, string Name, string Action, DateTimeOffset At);
 internal sealed record Snapshot(Device[] Devices, Activity[] Events);
 
-internal sealed class WorkbenchStore
+internal sealed record Registration(Device[] Devices, Activity[] Events, bool RegisteredNow);
+
+internal sealed partial class WorkbenchStore
 {
+    // Versions are read and returned by JavaScript numbers.
+    private const long MaxVersion = (1L << 53) - 1;
+    private const string Created = "Устройство добавлено";
+    private const string Registered = "Компьютер зарегистрирован";
+    private const string Collected = "Данные компьютера обновлены";
+    private const string Edited = "Карточка обновлена";
     private readonly string connectionString;
 
     public WorkbenchStore(string dbPath)
@@ -72,7 +80,7 @@ internal sealed class WorkbenchStore
             throw new ArgumentException("У новой карточки версия должна быть равна нулю.");
         return Write((_, now) =>
             (new Device(Guid.NewGuid(), input.Name, input.Site, input.Status, input.Notes,
-                1, false, null, null, now), "Устройство добавлено"));
+                1, false, null, null, now), Created));
     }
 
     public Snapshot Update(Guid id, DeviceInput input)
@@ -89,10 +97,12 @@ internal sealed class WorkbenchStore
                 Notes = input.Notes,
                 UpdatedAt = now,
                 Version = checked(current.Version + 1)
-            }, current.Status == input.Status ? "Карточка обновлена" :
-                $"{Title(current.Status)} → {Title(input.Status)}");
+            }, Change(current.Status, input.Status));
         });
     }
+
+    private static string Change(string previous, string current) =>
+        previous == current ? Edited : $"{Title(previous)} → {Title(current)}";
 
     private static string Title(string status) => status switch
     {
@@ -110,25 +120,28 @@ internal sealed class WorkbenchStore
             var current = Find(devices, id, version);
             if (!current.IsLocal)
                 throw new InvalidOperationException("Сбор данных доступен только для этого компьютера.");
-            return (WithInventory(current, machine, now), "Данные компьютера обновлены");
+            return (WithInventory(current, machine, now), Collected);
         });
     }
 
-    public Snapshot RegisterLocal(MachineSnapshot machine)
+    public Registration RegisterLocal(MachineSnapshot machine)
     {
         machine = Validate(machine);
-        return Write((devices, now) =>
+        var added = false;
+        var snapshot = Write((devices, now) =>
         {
             var local = devices.SingleOrDefault(device => device.IsLocal);
             if (local is not null)
                 return null;
+            added = true;
             var localName = "Этот компьютер";
             var names = devices.Select(device => device.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             for (var index = 2; names.Contains(localName); index++)
                 localName = $"Этот компьютер ({index})";
             return (new Device(Guid.NewGuid(), localName, "Локально", "active", "",
-                1, true, machine, now, now), "Компьютер зарегистрирован");
+                1, true, machine, now, now), Registered);
         });
+        return new Registration(snapshot.Devices, snapshot.Events, added);
     }
 
     private static Device WithInventory(Device current, MachineSnapshot machine, DateTimeOffset now) =>
@@ -146,6 +159,8 @@ internal sealed class WorkbenchStore
             ?? throw new KeyNotFoundException("Устройство не найдено.");
         if (version != current.Version)
             throw new InvalidOperationException("Карточка уже изменилась. Обновите страницу и повторите действие.");
+        if (current.Version >= MaxVersion)
+            throw new InvalidOperationException("Достигнут предел версий карточки.");
         return current;
     }
 
@@ -153,7 +168,7 @@ internal sealed class WorkbenchStore
     {
         ArgumentNullException.ThrowIfNull(input);
         var status = Clean(input.Status, 11, "Статус");
-        if (status is not ("active" or "maintenance" or "retired"))
+        if (!Statuses.Contains(status))
             throw new ArgumentException("Выберите допустимый статус устройства.");
         return input with
         {
@@ -214,6 +229,21 @@ internal sealed class WorkbenchStore
             StringComparer.OrdinalIgnoreCase.Equals(other.Name, device.Name)))
             throw new InvalidOperationException("Устройство с таким названием уже существует.");
 
+        StoreDevice(transaction, device);
+        StoreEvent(transaction, new Activity(device.Id, device.Name, action, now));
+        using var prune = Command(transaction, """
+            DELETE FROM events WHERE sequence IN (
+                SELECT sequence FROM events ORDER BY sequence DESC LIMIT -1 OFFSET 200
+            );
+            """);
+        prune.ExecuteNonQuery();
+        var snapshot = Load(transaction);
+        transaction.Commit();
+        return snapshot;
+    }
+
+    private static void StoreDevice(SqliteTransaction transaction, Device device)
+    {
         using var command = Command(transaction, """
             INSERT INTO devices(id,name,site,status,notes,version,local,os,architecture,
                 processors,memory_mb,collected_at,updated_at)
@@ -223,10 +253,6 @@ internal sealed class WorkbenchStore
                 status=excluded.status, notes=excluded.notes, version=excluded.version,
                 os=excluded.os, architecture=excluded.architecture, processors=excluded.processors,
                 memory_mb=excluded.memory_mb, collected_at=excluded.collected_at, updated_at=excluded.updated_at;
-            INSERT INTO events(device_id,name,action,happened_at) VALUES ($id,$name,$action,$now);
-            DELETE FROM events WHERE sequence IN (
-                SELECT sequence FROM events ORDER BY sequence DESC LIMIT -1 OFFSET 200
-            );
             """);
         var parameters = command.Parameters;
         parameters.AddWithValue("$id", device.Id.ToString("D"));
@@ -241,12 +267,20 @@ internal sealed class WorkbenchStore
         parameters.AddWithValue("$processors", (object?)device.Inventory?.Processors ?? DBNull.Value);
         parameters.AddWithValue("$memory", (object?)device.Inventory?.MemoryMb ?? DBNull.Value);
         parameters.AddWithValue("$collected", (object?)device.CollectedAt?.ToString("O") ?? DBNull.Value);
-        parameters.AddWithValue("$now", now.ToString("O"));
-        parameters.AddWithValue("$action", action);
+        parameters.AddWithValue("$now", device.UpdatedAt.ToString("O"));
         command.ExecuteNonQuery();
-        var snapshot = Load(transaction);
-        transaction.Commit();
-        return snapshot;
+    }
+
+    private static void StoreEvent(SqliteTransaction transaction, Activity activity)
+    {
+        using var command = Command(transaction, """
+            INSERT INTO events(device_id,name,action,happened_at) VALUES ($id,$name,$action,$now);
+            """);
+        command.Parameters.AddWithValue("$id", activity.DeviceId.ToString("D"));
+        command.Parameters.AddWithValue("$name", activity.Name);
+        command.Parameters.AddWithValue("$action", activity.Action);
+        command.Parameters.AddWithValue("$now", activity.At.ToString("O"));
+        command.ExecuteNonQuery();
     }
 
     private static Device[] ReadDevices(SqliteTransaction transaction)

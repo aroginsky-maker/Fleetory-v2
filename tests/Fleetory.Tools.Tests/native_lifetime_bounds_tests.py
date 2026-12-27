@@ -1,10 +1,12 @@
 from dataclasses import replace
 import json
 import unittest
+from unittest.mock import patch
 
 from native_pair_expiry_tests import AUDIT, MINIMUM, OPENED, POSTGRES, SECOND, SESSION, encode, events
 from native_pair_expiry import Pair, Window
-from native_lifetime_bounds import LifetimeSample, verify_lifetimes
+from native_lifetime_bounds import LifetimeSample, StartReceipt, capture_running, capture_start, verify_lifetimes
+from native_service_events import service_event_args
 
 
 def service(role, identifier, offset):
@@ -29,16 +31,19 @@ def service(role, identifier, offset):
     return records, sample
 
 
-class LifetimeBoundsTests(unittest.TestCase):
+class LifetimeCase(unittest.TestCase):
     def setUp(self):
+        self.pair = Pair(SESSION, POSTGRES, AUDIT)
         self.pg, self.journal = service('journal', POSTGRES, 2)
         self.audit, self.child = service('audit', AUDIT, 10)
         self.window = Window(OPENED, OPENED + 20, OPENED + 30, OPENED + 40,
                              OPENED + MINIMUM + 12, 40, MINIMUM + 10)
 
+
+class LifetimeBoundsTests(LifetimeCase):
     def verify(self, samples=None, opened_ns=1, **options):
         return verify_lifetimes(
-            Pair(SESSION, POSTGRES, AUDIT), self.window, encode(self.pg), encode(self.audit),
+            self.pair, self.window, encode(self.pg), encode(self.audit),
             opened_ns=opened_ns, samples=(self.journal, self.child) if samples is None else samples,
             runtime_starts_ns=(OPENED + 1, OPENED + 9), expected_exec_counts=(1, 2), **options)
 
@@ -103,7 +108,7 @@ class LifetimeBoundsTests(unittest.TestCase):
             self.verify()
 
     @staticmethod
-    def schedule( records, elapsed):
+    def schedule(records, elapsed):
         start = next(row for row in records if row['action'] == 'exec_start')
         end = next(row for row in records if row['action'] == 'exec_die'
                    and row['exec'] == start['exec'])
@@ -150,6 +155,97 @@ class LifetimeBoundsTests(unittest.TestCase):
         daemon['exec'], probe['exec'] = probe['exec'], daemon['exec']
         with self.assertRaises(ValueError):
             self.verify()
+
+
+class LifetimeCaptureTests(LifetimeCase):
+    def capture(self, role, sample):
+        identifier = self.pair.postgres if role == 'journal' else self.pair.audit
+        trace = []
+
+        def clock():
+            trace.append('clock')
+            return next(ticks)
+
+        def read_start(args):
+            trace.append('start')
+            self.assertEqual(args[0], 'events')
+            self.assertIn('event=start', args)
+            self.assertNotIn('.build=', ' '.join(args))
+            self.assertIn('type=container', args)
+            self.assertIn('label=fleetory.native-' + role + '.session=' + SESSION, args)
+            self.assertEqual(args[args.index('--format') + 1],
+                             service_event_args(role, SESSION, self.window)[-1])
+            return sample.start_event + b'\n'
+
+        def inspect(args):
+            trace.append('inspect')
+            self.assertEqual(tuple(args[:3]), ('container', 'inspect', '--format'))
+            self.assertEqual(tuple(args[4:]), (identifier,))
+            self.assertIn('fleetory.native-' + role + '.session', args[3])
+            for field in ('"id"', '"nonce"', '"name"', '"running"', '.State.Running'):
+                self.assertIn(field, args[3])
+            return sample.running_reply + b'\n'
+
+        ticks = iter((sample.received_ns, sample.requested_ns, sample.completed_ns))
+        with patch('native_lifetime_bounds.monotonic_ns', side_effect=clock):
+            receipt = capture_start(role, SESSION, OPENED, read_start)
+            self.assertEqual(receipt, StartReceipt(role, sample.start_event, sample.received_ns))
+            result = capture_running(self.pair, receipt, inspect)
+        self.assertEqual(trace, ['start', 'clock', 'clock', 'inspect', 'clock'])
+        self.assertEqual(result, sample)
+        return result
+
+    def test_captured_pair_verifies_at_exact_deadline(self):
+        samples = (self.capture('journal', self.journal), self.capture('audit', self.child))
+        proof = verify_lifetimes(
+            self.pair, self.window, encode(self.pg), encode(self.audit), opened_ns=1,
+            samples=samples, runtime_starts_ns=(OPENED + 1, OPENED + 9),
+            expected_exec_counts=(1, 2))
+        self.assertIs(proof['passed'], True)
+        self.assertEqual(proof['monotonicLowerBoundNs'], {'postgres': MINIMUM, 'audit': MINIMUM})
+
+    def test_only_session_scoped_start_within_startup_window(self):
+        for stamp in (OPENED - 1, OPENED + 75 * SECOND):
+            line = encode([dict(self.pg[1], ns=stamp)])
+            with self.subTest(stamp=stamp), self.assertRaises(ValueError):
+                capture_start('journal', SESSION, OPENED, lambda args: line)
+        for role, session in [('build', SESSION), ('audit', SESSION.upper()), ('journal', SESSION + ' ')]:
+            with self.subTest(role=role), self.assertRaises(ValueError):
+                capture_start(role, session, OPENED, lambda args: self.fail('unexpected read'))
+
+    def test_refuse_before_inspection(self):
+        sample = self.journal
+        receipt = StartReceipt('journal', sample.start_event, sample.received_ns)
+        for pair, received, now in (
+                (self.pair, receipt, sample.requested_ns - 1),
+                (self.pair, replace(receipt, role='audit'), sample.requested_ns),
+                (replace(self.pair, postgres=AUDIT), receipt, sample.requested_ns),
+                (replace(self.pair, postgres='f' * 64), receipt, sample.requested_ns)):
+            with self.subTest(pair=pair, role=received.role, now=now), \
+                    patch('native_lifetime_bounds.monotonic_ns', return_value=now), self.assertRaises(ValueError):
+                capture_running(pair, received, lambda args: self.fail('unexpected inspect'))
+
+    def test_reject_invalid_lines_and_identity(self):
+        sample = self.journal
+        receipt = StartReceipt('journal', sample.start_event, sample.received_ns)
+        start = json.loads(sample.start_event)
+        reply = json.loads(sample.running_reply)
+        cases = (
+            (sample.start_event, lambda read: capture_start('journal', SESSION, OPENED, read),
+             (dict(start, action='die'), dict(start, nonce=SESSION.upper()),
+              dict(start, name=json.loads(self.child.start_event)['name']))),
+            (sample.running_reply, lambda read: capture_running(self.pair, receipt, read),
+             (dict(reply, running=False), dict(reply, running=1), dict(reply, id=AUDIT),
+              dict(reply, nonce=SESSION.upper()), dict(reply, name='/' + reply['name']),
+              dict(reply, extra=True))))
+        for raw, capture, invalid in cases:
+            line = raw + b'\n'
+            for data in (raw, line + line, raw + b'\r\n', b'{\n', b'\xff\n',
+                         b' ' * 2048 + line, *(encode([row]) for row in invalid)):
+                ticks = (sample.requested_ns, sample.completed_ns)
+                with self.subTest(data=data), patch('native_lifetime_bounds.monotonic_ns', side_effect=ticks):
+                    with self.assertRaises(ValueError):
+                        capture(lambda args: data)
 
 
 if __name__ == '__main__':

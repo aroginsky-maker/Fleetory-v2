@@ -238,6 +238,24 @@ Late receipt or loss of the process before inspection can leave the lower
 bound unproven. Do not extend the resource deadline, convert timestamps
 across clocks or give the observer cleanup authority to force a pass.
 
+For an observer using the native fixtures, start two independent bounded reads
+with `capture_start` **before** launch. Use the same session and opening wall
+timestamp as the trial. Each callback accepts the supplied Docker arguments
+and returns the first complete line as bytes with LF. Limit stdout to 2049
+bytes per line, enforce the existing startup deadline, and close the reader
+without waiting for the full event window. Keep the audit image's `.build`
+label separate from the containers' role-specific `.session` labels. Filtering
+on a shared image label can pick up a short-lived build helper.
+
+After receiving both original create IDs, schedule `capture_running` for each
+receipt independently at `received_ns + 3300 * 10**9` on the same monotonic
+clock. The bounded callback must perform a fresh inspection using exactly
+the supplied arguments. An early call, a different identity, a stopped
+container, a missing line or a failed read cannot establish the bound.
+Pass both samples to `verify_lifetimes` with the complete histories.
+A sample by itself is insufficient. Never reconstruct a receipt from
+a history replay, a profile inspection or the engine's wall clock.
+
 These are fixture contracts. The Linux timer tests signal inert child
 processes over shortened test intervals. No test accelerates the accepted
 3300 s lifetime or authorizes a full service-loss trial.

@@ -66,6 +66,10 @@ details p{white-space:pre-wrap;margin-top:8px}
 .event{display:grid;grid-template-columns:1fr 1fr auto;gap:16px;padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 #events{margin-top:16px}
 dialog{width:470px;max-width:94vw;border:none;border-radius:16px;padding:24px;color:inherit;box-shadow:0 20px 80px #12263c33}
+#backupDialog{overflow-wrap:anywhere}
+#backupDialog .actions{justify-content:flex-start}
+#backupFile{font-size:13px}
+#backupPreview{margin-bottom:0}
 dialog::backdrop{background:#10253f75}
 dialog label{display:block;margin-top:16px;font-weight:600}
 dialog input,dialog select,textarea{display:block;width:100%;margin-top:5px;font-weight:400}
@@ -133,7 +137,7 @@ dialog{padding:18px}
 <span id="count" class="muted" role="status">Загрузка…</span>
 <select id="status" aria-label="Статус"><option value="">Все статусы</option><option value="active">В работе</option><option value="maintenance">На обслуживании</option><option value="retired">Списано</option></select>
 <select id="sort" aria-label="Сортировка"><option value="recent">Сначала новые изменения</option><option value="name">По имени</option><option value="site">По площадке</option><option value="oldest">Сначала старые изменения</option></select>
-<button id="refresh">Обновить</button><button id="csv" disabled>Экспорт CSV</button>
+<button id="refresh">Обновить</button><button id="backup" disabled>Резервная копия</button><button id="csv" disabled>Экспорт CSV</button>
 </div>
 <div class="row head" id="columns" hidden><span>Устройство</span><span>Площадка</span><span>Статус</span><span>Изменено</span><span>Действия</span></div>
 <div id="devices"></div>
@@ -161,6 +165,18 @@ dialog{padding:18px}
 <p class="muted">Сведения остаются на этом компьютере. Fleetory не собирает имя учётной записи, IP-адрес и серийные номера.</p>
 <div id="consentError" class="notice error" role="alert" hidden></div>
 <div class="actions"><button id="decline">Отмена</button><button class="primary" id="collect">Разрешить и сохранить</button></div>
+</dialog>
+<dialog id="backupDialog" aria-labelledby="backupTitle">
+<h2 id="backupTitle">Резервная копия</h2>
+<p>Копия включает все устройства и историю изменений, независимо от фильтров.</p>
+<p class="notice error">Файл содержит конфиденциальные данные без шифрования. Храните его в защищённом месте.</p>
+<button id="downloadBackup">Скачать копию</button>
+<label>Проверить копию (JSON, до 6 МиБ)<input id="backupFile" type="file" accept=".json,application/json"></label>
+<p class="muted">Выбирайте только собственные копии с этого компьютера. Контрольная сумма помогает обнаружить повреждение данных. Она не подтверждает автора.</p>
+<p id="backupPreview" class="notice" role="status" hidden></p>
+<p id="restoreHint" class="muted"></p>
+<p id="backupDialogError" class="notice error" role="alert" hidden></p>
+<div class="actions"><button id="closeBackup">Закрыть</button><button class="primary" id="restore" disabled>Подтвердить восстановление</button></div>
 </dialog>
 </body>
 </html>

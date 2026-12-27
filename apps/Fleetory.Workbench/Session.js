@@ -19,7 +19,8 @@ async function request(path, body) {
     if (body !== undefined) {
         headers['Content-Type'] = 'application/json';
         options.method = 'POST';
-        options.body = JSON.stringify(body);
+        // Keep the original backup JSON so duplicate fields also reach the strict server parser.
+        options.body = typeof body === 'string' ? body : JSON.stringify(body);
     }
     let response;
     try {
@@ -36,6 +37,17 @@ async function request(path, body) {
         throw error;
     }
     return data;
+}
+
+async function readBackup(file) {
+    if (file.size > 6 * 1024 * 1024) throw new Error('Размер файла превышает 6 МиБ.');
+    try {
+        const data = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+        if (!data.trim()) throw new Error();
+        return data;
+    } catch {
+        throw new Error('Не удалось прочитать файл. Выберите резервную копию Fleetory в формате JSON.');
+    }
 }
 
 async function stopWorkbench() {

@@ -7,7 +7,7 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
-from time import monotonic_ns
+from time import get_clock_info, perf_counter_ns
 from urllib.parse import urlsplit
 
 
@@ -82,14 +82,14 @@ def drill(dll, root, checks):
 
     database = source / "fixture.db"
     backup = root / "backup.db"
-    capture_start = monotonic_ns()
+    capture_start = perf_counter_ns()
     require(not any(source.glob("fixture.db-*")), "SQLite sidecar remains after stop")
     contents = database.read_bytes()
     require(contents.startswith(b"SQLite format 3\x00"), "Missing SQLite database")
     expected = digest(contents)
     backup.write_bytes(contents)
     require(digest(backup.read_bytes()) == expected, "Backup verification failed")
-    captured = monotonic_ns()
+    captured = perf_counter_ns()
     reject_damage(root, backup, expected)
 
     with checks.workbench(dll, str(source), interrupt=True) as request:
@@ -98,8 +98,8 @@ def drill(dll, root, checks):
         require(origin.hostname == "127.0.0.1" and origin.port, "Unexpected endpoint")
         later = edit(request, manual, "after capture")
         require(len(later["events"]) == len(baseline["events"]) + 1, "Missing edit history")
-        fault = monotonic_ns()
-    stopped = monotonic_ns()
+        fault = perf_counter_ns()
+    stopped = perf_counter_ns()
     # Probe only the former listener, without sending credentials or HTTP data.
     try:
         with socket.create_connection(("127.0.0.1", origin.port), timeout=6):
@@ -112,18 +112,18 @@ def drill(dll, root, checks):
     require(restore(backup, expected, recovered), "Recovery digest mismatch")
     with checks.workbench(dll, str(recovered)) as request:
         snapshot = request("/api/desk")
-        readback = monotonic_ns()
+        readback = perf_counter_ns()
         require(snapshot == baseline and snapshot != later, "Recovery snapshot mismatch")
         changed = edit(request, manual, "after recovery")
         require(request("/api/desk") == changed and changed != baseline, "Target edit missing")
 
-    rollback_start = monotonic_ns()
+    rollback_start = perf_counter_ns()
     rollback = root / "rollback"
     rollback.mkdir()
     require(restore(backup, expected, rollback), "Rollback digest mismatch")
     with checks.workbench(dll, str(rollback)) as request:
         original = request("/api/desk")
-        rollback_readback = monotonic_ns()
+        rollback_readback = perf_counter_ns()
         require(original == baseline and original != changed, "Rollback snapshot mismatch")
 
     return {
@@ -139,6 +139,7 @@ def drill(dll, root, checks):
         "events": len(baseline["events"]),
         "acknowledged_source_edits_missing_from_restored_copy": 1,
         "loss_scope": "Only the edit after backup, no inference about source durability",
+        "clock": {"name": "perf_counter", "resolution_seconds": get_clock_info("perf_counter").resolution},
         "intervals_ns": {
             "offline_capture_through_digest_verification": captured - capture_start,
             "verified_backup_age_at_kill_request": fault - captured,

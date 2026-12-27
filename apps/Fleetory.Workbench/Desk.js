@@ -8,6 +8,7 @@ const normalize = value => value.normalize('NFC').toLocaleLowerCase('ru')
 let snapshot = null
 let visible = []
 let selected = null
+let checkedBackup = null
 let busy = false
 let stopped = false
 
@@ -30,6 +31,10 @@ function setBusy(value) {
     button.disabled = busy || stopped
   }
   if (stopped) return
+  byId('backupFile').disabled = busy
+  byId('backup').disabled = busy || !snapshot
+  byId('downloadBackup').disabled = busy || !snapshot?.devices.length
+  byId('restore').disabled = busy || !checkedBackup || !emptyRegistry()
   byId('add').disabled = byId('local').disabled = busy || stopped || !snapshot
   byId('csv').disabled = busy || stopped || visible.length === 0
   for (const input of document.querySelectorAll('#form input, #form select, #form textarea')) {
@@ -137,10 +142,16 @@ async function load(path, body, dialog, feedback) {
   let focusAfterSave
   try {
     const data = body ? await request(path, body) : await request(path)
+    const existing = path === '/api/local' && data.registeredNow === false
+    if (existing || path === '/api/restore') clearFilters()
+    if (existing) feedback = 'Этот компьютер уже учтён. Снимок оставлен без изменений.'
     if (dialog) dialog.close()
     render(data)
-    if (dialog) {
-      const saved = selected?.id || data.events[0]?.deviceId
+    if (path === '/api/restore') {
+      focusAfterSave = byId('feedback')
+    } else if (dialog) {
+      const saved = existing ? data.devices.find(device => device.isLocal)?.id
+        : selected?.id || data.events[0]?.deviceId
       focusAfterSave = Array.from(byId('devices').children)
         .find(row => row.dataset.id === saved)?.querySelector('[data-action=edit]')
       if (!focusAfterSave) {
@@ -154,7 +165,10 @@ async function load(path, body, dialog, feedback) {
     if (dialog) {
       const notice = byId(dialog.id + 'Error')
       showNotice(notice.id, message)
-      if (selected && error.status === 409) offerComparison(dialog, notice)
+      if (path === '/api/restore') {
+        showNotice('backupPreview', '')
+        showNotice(notice.id, message + ' Обновите данные перед повторной проверкой.')
+      } else if (selected && error.status === 409) offerComparison(dialog, notice)
     } else {
       byId('message').textContent = message
       byId('error').hidden = false
@@ -260,9 +274,13 @@ byId('add').onclick = byId('emptyAdd').onclick = () => openEditor(null)
 byId('local').onclick = byId('emptyLocal').onclick = () => openConsent(null)
 byId('retry').onclick = byId('refresh').onclick = reload
 byId('search').oninput = byId('sort').onchange = byId('status').onchange = renderDevices
-byId('reset').onclick = () => {
+function clearFilters() {
   byId('search').value = ''
   byId('status').value = ''
+}
+
+byId('reset').onclick = () => {
+  clearFilters()
   renderDevices()
 }
 for (const button of document.querySelectorAll('[data-status]')) {
@@ -290,12 +308,86 @@ byId('csv').onclick = () => {
       device.collectedAt, device.updatedAt])
   }
   const content = rows.map(row => row.map(csvField).join(';')).join('\r\n')
-  const url = URL.createObjectURL(new Blob(['\uFEFF', content], { type: 'text/csv;charset=utf-8' }))
+  downloadFile(new Blob(['\uFEFF', content], { type: 'text/csv;charset=utf-8' }), 'Fleetory.csv')
+}
+
+function downloadFile(blob, name) {
+  const url = URL.createObjectURL(blob)
   const link = element('a')
   link.href = url
-  link.download = 'Fleetory.csv'
+  link.download = name
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 30000)
+}
+
+const backupDialog = byId('backupDialog')
+
+function emptyRegistry() {
+  return snapshot && !snapshot.devices.length && !snapshot.events.length
+}
+
+function resetBackup(keepSelection = false) {
+  checkedBackup = null
+  if (!keepSelection) byId('backupFile').value = ''
+  showNotice('backupPreview', '')
+  showNotice('backupDialogError', '')
+  setBusy(busy)
+}
+
+byId('backup').onclick = () => {
+  if (busy || stopped || !snapshot) return
+  resetBackup()
+  byId('restoreHint').textContent = emptyRegistry()
+    ? 'После проверки подтвердите восстановление устройств и истории в пустой реестр.'
+    : 'Восстановление доступно только для пустого реестра. Здесь можно скачать и проверить копию.'
+  backupDialog.showModal()
+}
+
+backupDialog.onclose = () => resetBackup()
+byId('closeBackup').onclick = () => backupDialog.close()
+
+async function backupAction(action, keepSelection = false) {
+  if (busy || stopped || !backupDialog.open) return
+  resetBackup(keepSelection)
+  setBusy(true)
+  try {
+    await action()
+  } catch (error) {
+    byId('backupFile').value = ''
+    showNotice('backupDialogError', error.message)
+  } finally {
+    setBusy(false)
+  }
+}
+
+byId('downloadBackup').onclick = () => backupAction(async () => {
+  const data = await request('/api/backup')
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' })
+  const stamp = new Date().toISOString().slice(0, 19).replaceAll(':', '-')
+  downloadFile(blob, 'Fleetory-' + stamp + 'Z.fleetory.json')
+})
+
+byId('backupFile').onchange = event => {
+  const file = event.target.files[0]
+  if (!file) return resetBackup()
+  backupAction(async () => {
+    const data = await readBackup(file)
+    const preview = await request('/api/backup/check', data)
+    if (!Number.isSafeInteger(preview.devices) || preview.devices < 0 ||
+        !Number.isSafeInteger(preview.events) || preview.events < 0 || typeof preview.local !== 'boolean') {
+      throw new Error('Не удалось подтвердить проверку копии.')
+    }
+    showNotice('backupPreview', file.name + ' · Проверка пройдена. Устройств — ' + preview.devices +
+      ', событий — ' + preview.events + '. ' + (preview.local ? 'Есть снимок компьютера.' : 'Снимка компьютера нет.'))
+    checkedBackup = data
+  }, true)
+}
+
+byId('restore').onclick = () => {
+  if (busy || stopped || !checkedBackup || !emptyRegistry() || !backupDialog.open) return
+  const data = checkedBackup
+  checkedBackup = null
+  load('/api/restore', data, backupDialog, 'Реестр и история восстановлены из резервной копии.')
 }
 
 byId('stop').onclick = async () => {

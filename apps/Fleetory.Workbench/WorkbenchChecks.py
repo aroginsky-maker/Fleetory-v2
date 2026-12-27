@@ -1,12 +1,15 @@
 """Run with python -I -B WorkbenchChecks.py <published DLL>."""
 
+import base64
 import concurrent.futures
 import contextlib
+import hashlib
 import http.client
 import json
 import pathlib
 import queue
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -64,8 +67,9 @@ def workbench(dll, directory, interrupt=False):
                 status = response.status
                 require(not any(key.lower().startswith("access-control-allow-")
                                 for key, _ in response.getheaders()), "Unexpected CORS")
-                data = response.read(4 * 1024 * 1024 + 1)
-                require(len(data) <= 4 * 1024 * 1024, "Oversized response")
+                limit = (6 if path == "/api/backup" else 4) * 1024 * 1024
+                data = response.read(limit + 1)
+                require(len(data) <= limit, "Oversized response")
             finally:
                 connection.close()
             allowed = (expected,) if isinstance(expected, int) else expected
@@ -78,7 +82,8 @@ def workbench(dll, directory, interrupt=False):
             if path == "/api/stop":
                 return None
             snapshot = json.loads(data)
-            validate(snapshot)
+            if path not in ("/api/backup", "/api/backup/check"):
+                validate(snapshot)
             return snapshot
 
         request.origin = origin
@@ -182,9 +187,13 @@ def exercise(request, report):
     report.append("concurrent updates and stale version")
 
     registered = request("/api/local", {})
+    require(registered.pop("registeredNow") is True, "Missing first registration flag")
     locals_found = [item for item in registered["devices"] if item["isLocal"]]
     require(len(locals_found) == 1 and len(registered["devices"]) == 2, "Local registration")
-    require(request("/api/local", {}) == registered, "Local registration changed on retry")
+    require(len(registered["events"]) == len(winner["events"]) + 1, "Registration history")
+    retry = request("/api/local", {})
+    require(retry.pop("registeredNow") is False and retry == registered
+            and request(desk) == registered, "Local registration changed on retry")
     local = locals_found[0]
     local_path = f"/api/local/{local['id']}"
     version = {"version": local["version"]}
@@ -198,6 +207,116 @@ def exercise(request, report):
     return collected
 
 
+def backup_checks(dll, request, saved, report):
+    backup = "/api/backup"
+    check = backup + "/check"
+    restore = "/api/restore"
+    desk = "/api/desk"
+    denied = (400, 401, 403, 421)
+    request(backup, expected=denied, session=False)
+    envelope = request(backup)
+    raw = base64.b64decode(envelope["payload"], validate=True)
+    require(envelope["format"] == "fleetory.workbench/1"
+            and envelope["sha256"] == hashlib.sha256(raw).hexdigest()
+            and json.loads(raw.decode("utf-8")) == saved, "Incorrect backup")
+    report.append("backup format, digest and full snapshot")
+
+    def rehash(snapshot):
+        data = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
+        return dict(envelope, payload=base64.b64encode(data).decode("ascii"),
+                    sha256=hashlib.sha256(data).hexdigest())
+
+    devices = saved["devices"]
+    events = saved["events"]
+    bad_id = dict(devices[0], id="invalid")
+    duplicate = dict(devices[0], id=devices[1]["id"])
+    dangling = dict(events[0], deviceId="00000000-0000-4000-8000-000000000001")
+    invalid = (
+        dict(envelope, format="fleetory.workbench/2"),
+        dict(envelope, unexpected=True),
+        dict(envelope, sha256="0" * 64),
+        dict(envelope, payload="!"),
+        rehash(dict(saved, devices=[bad_id, devices[1]])),
+        rehash(dict(saved, devices=[duplicate, devices[1]])),
+        rehash(dict(saved, events=[dangling, *events[1:]])),
+        rehash(dict(saved, events=events[:-1])),
+        rehash(dict(saved, events=[dict(events[0], action="unknown"), *events[1:]])),
+        rehash(dict(saved, devices=[None, devices[1]])),
+        rehash(dict(saved, devices=[dict(devices[0], name=devices[1]["name"].lower()), devices[1]])),
+        rehash(dict(saved, devices=[dict(devices[0], isLocal=devices[1]["isLocal"]), devices[1]])),
+        rehash(dict(saved, devices=[dict(devices[0], version=-1), devices[1]])),
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        with workbench(dll, directory) as target:
+            empty = target(desk)
+            target(backup, expected=409)
+            for path in (check, restore):
+                target(path, envelope, denied, session=False)
+                target(path, envelope, denied, source="https://other.invalid")
+                for candidate in invalid:
+                    target(path, candidate, 400)
+                    require(target(desk) == empty, "Invalid backup changed destination")
+            summary = target(check, envelope)
+            require(summary == dict(devices=len(devices), events=len(events), local=True)
+                    and type(summary["devices"]) is int and type(summary["events"]) is int
+                    and summary["local"] is True and target(desk) == empty,
+                    "Incorrect backup preview or unexpected write")
+            report.append("backup isolation, rejection and read-only preview")
+
+            # Fail on the first event after writing devices. No card may survive a rollback.
+            with contextlib.closing(sqlite3.connect(pathlib.Path(directory) / "fixture.db")) as fixture:
+                fixture.execute("CREATE TRIGGER stop_event BEFORE INSERT ON events "
+                                "BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+                target(restore, envelope, 500)
+                require(target(desk) == empty, "Partial restore survived transaction rollback")
+                fixture.execute("DROP TRIGGER stop_event")
+            report.append("rollback on interrupted restore transaction")
+
+            barrier = threading.Barrier(2, timeout=5)
+
+            def compete(_):
+                barrier.wait()
+                return target(restore, envelope, (200, 409))
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(compete, range(2)))
+            require(results.count(saved) == 1 and results.count(None) == 1
+                    and target(desk) == saved, "Concurrent restore changed snapshot")
+        with workbench(dll, directory) as target:
+            require(target(desk) == saved, "Restored snapshot changed after restart")
+            manual = next(item for item in devices if not item["isLocal"])
+            path = f"/api/devices/{manual['id']}"
+            edit = {key: manual[key] for key in ("name", "site", "status", "version")}
+            edit["notes"] = "After restore"
+            changed = target(path, edit)
+            updated = device_for(changed, manual["id"])
+            require(updated["version"] == manual["version"] + 1
+                    and updated["notes"] == edit["notes"]
+                    and len(changed["events"]) == len(events) + 1, "Restore edit failed")
+            target(path, edit, 409)
+            target(restore, envelope, 409)
+            require(target(desk) == changed, "Rejected restore or stale edit changed data")
+        report.append("concurrent restore, restart, versioned edit and overwrite protection")
+
+
+def retained_history(dll, request, report):
+    desk = request("/api/desk")
+    row = next(device for device in desk["devices"] if not device["isLocal"])
+    path = "/api/devices/" + row["id"]
+    edit = {key: row[key] for key in ("name", "site", "status", "version")}
+    for number in range(201):
+        saved = request(path, dict(edit, notes=str(number)))
+        edit["version"] += 1
+    require(len(saved["events"]) == 200, "Incorrect history limit")
+    archive = request("/api/backup")
+    require(len(archive["payload"]) > 16384, "Expected a large copy")
+    with tempfile.TemporaryDirectory() as directory:
+        with workbench(dll, directory) as target:
+            require(target("/api/backup/check", archive)["events"] == 200, "Truncated preview")
+            require(target("/api/restore", archive) == saved, "Lost or reordered retained events")
+    report.append("restore after history truncation with over 16 KiB of JSON")
+
+
 def main():
     report = []
     try:
@@ -207,6 +326,7 @@ def main():
             directory = str(pathlib.Path(directory).resolve())
             with workbench(dll, directory, interrupt=True) as request:
                 saved = exercise(request, report)
+                backup_checks(dll, request, saved, report)
             with workbench(dll, directory) as request:
                 require(request("/api/desk") == saved, "Restart changed devices or history")
             report.append("restart after abrupt exit and persistence")
@@ -215,6 +335,7 @@ def main():
                 row = request("/api/devices", dict(name="Камера", site="Склад", notes="Учёт",
                                                    version=0, status="active"))
                 require(len(row["events"]) == 5, "Database not writable after restart")
+                retained_history(dll, request, report)
             report.append("restart after orderly exit and new write")
     except Exception as error:
         # Never include process output, headers or arbitrary exception text.

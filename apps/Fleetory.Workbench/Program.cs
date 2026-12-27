@@ -50,6 +50,22 @@ try
     app.MapPost("/api/devices", (DeviceInput device) => store.Create(device));
     app.MapPost("/api/devices/{id:guid}", (Guid id, DeviceInput device) => store.Update(id, device));
     app.MapPost("/api/local", () => store.RegisterLocal(Machine(check)));
+    app.MapGet("/api/backup", () => WorkbenchBackup.From(store.Read()));
+    app.MapPost("/api/backup/check", async (HttpContext context) =>
+    {
+        var copy = await WorkbenchBackup.ReadAsync(context);
+        return Results.Ok(new
+        {
+            Devices = copy.Devices.Length,
+            Events = copy.Events.Length,
+            Local = copy.Devices.Any(item => item.IsLocal)
+        });
+    });
+    app.MapPost("/api/restore", async (HttpContext context) =>
+    {
+        var copy = await WorkbenchBackup.ReadAsync(context);
+        return Results.Ok(store.Restore(copy));
+    });
     app.MapPost("/api/local/{id:guid}", (Guid id, CollectionRequest input) =>
         store.Collect(id, input.Version, Machine(check)));
     app.MapPost("/api/stop", (HttpContext context) =>
@@ -160,7 +176,8 @@ internal static class LocalSession
             return;
         }
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
-            limit.MaxRequestBodySize = 16384;
+            limit.MaxRequestBodySize = post && (request.Path == "/api/restore" ||
+                request.Path == "/api/backup/check") ? WorkbenchBackup.MaxRequestSize : 16384;
         try
         {
             await next(context);
