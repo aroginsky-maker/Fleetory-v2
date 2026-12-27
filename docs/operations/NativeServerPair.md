@@ -197,6 +197,51 @@ to an exclusive 0600 file in tmpfs. The observer needs no immudb login.
    ID, label and exact name for each store. Preserve any refusal even if the
    original build owner subsequently verifies and removes its own image.
 
+### Service shutdown before timer expiry
+
+The two service launches under `Start-ExpiryServices` use fixed arguments for
+`/usr/bin/timeout --foreground --preserve-status`. The creator starts these
+supervisors in place of its two detached service commands. No new exec is
+permitted after its loss. Normal pair launches retain their prior argv. Keep
+the image pins, TLS environment, ownership checks, network isolation and
+`--rm` with `exec /bin/sleep 3300` unchanged.
+
+| Service | Signal | Delay from its exec start | Forced-stop deadline |
+| --- | --- | ---: | ---: |
+| immudb | TERM | 3100 s | 3115 s |
+| PostgreSQL | INT | 3200 s | 3215 s |
+
+The 75 s cap on startup leaves room for the audit process to exit first and
+both processes to stop before either container expires. A timeout launcher
+must verify the exact argv above with the corresponding service executable
+and arguments. A launcher pinned to the old direct daemon starts cannot
+authorize this variant. Record the supervisor index in the original launch
+order. Its exit code is the child status reported by timeout. It does not
+independently attest that a database flushed data.
+
+Use `scheduled=True` for these histories. The verifier requires the supervisor
+to report zero in the 15 s interval beginning at the signal deadline and
+strictly before container death. An early zero, a late exit, status 137
+or an additional caller-supplied teardown time fails. The older unsupervised
+histories retain their original rules.
+
+For a separate conservative runtime bound, use `verify_lifetimes` from
+`native_lifetime_bounds.py` with both raw histories, trusted execution counts
+and indices, and two `LifetimeSample` values in journal, audit order. A trusted
+observer timestamps receipt of the complete projected start record, the
+beginning of a fresh read-only running-state inspection and its completion
+on the same monotonic clock as the enclosing observation. Project exactly
+`id`, `nonce`, `name` without the initial slash, and boolean `running`. Keep
+the original projected start line without LF. Require 3300 s from receipt
+to request for each matching ID, in addition to the Docker event interval.
+Late receipt or loss of the process before inspection can leave the lower
+bound unproven. Do not extend the resource deadline, convert timestamps
+across clocks or give the observer cleanup authority to force a pass.
+
+These are fixture contracts. The Linux timer tests signal inert child
+processes over shortened test intervals. No test accelerates the accepted
+3300 s lifetime or authorizes a full service-loss trial.
+
 ### Portable checks
 
 Run from the repository root in PowerShell 7.3 or later with Python 3
@@ -205,9 +250,13 @@ Run from the repository root in PowerShell 7.3 or later with Python 3
 ```powershell
 python -B ./tests/Fleetory.Tools.Tests/native_pair_expiry_tests.py
 python -B ./tests/Fleetory.Tools.Tests/native_service_events_tests.py
+python -B ./tests/Fleetory.Tools.Tests/native_lifetime_bounds_tests.py
+# Linux only
+python3 -B ./tests/Fleetory.Tools.Tests/native_service_timer_linux_tests.py
 ./tests/Fleetory.Tools.Tests/NativePairExpiryCreator.Tests.ps1
 ./tests/Fleetory.Tools.Tests/NativePairExpiryPipe.Tests.ps1
 ./tests/Fleetory.Tools.Tests/NativePairExpiryServices.Tests.ps1
+./tests/Fleetory.Tools.Tests/NativeServiceTimers.Tests.ps1
 ```
 
 CI uses simulated Docker replies and real PowerShell children. Retain separate

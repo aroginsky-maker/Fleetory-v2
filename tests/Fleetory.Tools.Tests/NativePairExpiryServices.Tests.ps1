@@ -52,7 +52,8 @@ function New-PilotDisposableTlsMaterial([switch]$IncludeClient){
     if($script:caseName -eq 'tls-error'){throw 'stub failure'}
     return 'test-tls'
 }
-function Initialize-PairPostgres($State,$Side){
+function Initialize-PairPostgres($State,$Side,[switch]$Expiry){
+    Check $Expiry.IsPresent 'unbounded postgres'
     $script:trace.Add('init-db')
     $script:captured=$Side.Secrets
     Check ($State.Tls -ceq 'test-tls' -and $State.SigningPem -ceq 'test-key' -and
@@ -70,7 +71,8 @@ function Pair-Sql($State,$Side,$Database,$Text){
     }
     return $reply
 }
-function Initialize-PairAudit($State,$Side,[switch]$HealthOnly){
+function Initialize-PairAudit($State,$Side,[switch]$HealthOnly,[switch]$Expiry){
+    Check $Expiry.IsPresent 'unbounded audit'
     $script:trace.Add('health')
     Check ($HealthOnly -and [object]::ReferenceEquals($Side.Audit,$script:audit)) 'health-only audit'
     if($script:caseName -eq 'health-error'){throw 'stub failure'}

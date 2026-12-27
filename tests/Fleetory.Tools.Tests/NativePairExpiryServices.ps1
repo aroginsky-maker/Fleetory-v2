@@ -57,11 +57,11 @@ function Start-ExpiryServices($Context,[string]$ProbeHash){
         foreach($slot in @('database','admin')){
             $side.Secrets[$slot]=[Convert]::ToHexString((New-ExpiryRandomBytes)).ToLowerInvariant()
         }
-        Initialize-PairPostgres $Context $side
+        Initialize-PairPostgres $Context $side -Expiry
         $sql=Pair-Sql $Context $side 'fleetory' 'SELECT 1;'
         Assert-Pair ($sql.ExitCode -eq 0 -and $sql.Stderr.Length -eq 0 -and $sql.Stdout.Trim() -ceq '1') 'expiry-sql'
         Write-ExpiryDatabasePacket $Context
-        Initialize-PairAudit $Context $side -HealthOnly
+        Initialize-PairAudit $Context $side -HealthOnly -Expiry
     }catch{
         throw 'Native pair refused: expiry-service-startup'
     }finally{

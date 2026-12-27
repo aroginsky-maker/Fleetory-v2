@@ -2,7 +2,7 @@
 import json
 
 from fresh_server_pair import PairError, digest, hex_value, keys, require, strict_json
-from native_pair_expiry import Pair, Window, _absent, _event_args, measure_events
+from native_pair_expiry import Pair, SECOND, Window, _absent, _event_args, measure_events
 
 MAX_EXEC = 256
 
@@ -22,7 +22,9 @@ def _records(raw, count, window):
         yield record
 
 
-def _service(raw, window, count, codes, daemon, audit, seen, teardown):
+def _service(raw, window, codes, daemon, audit, seen, teardown, scheduled):
+    count = len(codes)
+    started = None
     lifecycle = []
     running = {}
     created = []
@@ -55,14 +57,21 @@ def _service(raw, window, count, codes, daemon, audit, seen, teardown):
             require(stamp < window.before and running.get(identifier) is False)
             require(record['exit'] == '')
             running[identifier] = True
+            if len(created) == daemon + 1 and identifier == created[daemon]:
+                started = stamp
         else:
             require(action == 'exec_die' and running.get(identifier) is True)
             del running[identifier]
             index = created.index(identifier)
             require(record['exit'] == str(codes[index]))
             if index == daemon:
-                require(stamp > window.after and (len(lifecycle) == 3 or
-                        (teardown is not None and stamp >= teardown)))
+                require(stamp > window.after)
+                if scheduled:
+                    # exec_die belongs to timeout, which preserves the service status.
+                    limit = (3100 if audit else 3200) * SECOND
+                    require(len(lifecycle) == 2 and limit <= stamp - started < limit + 15 * SECOND)
+                else:
+                    require(len(lifecycle) == 3 or (teardown is not None and stamp >= teardown))
             elif audit and index == count - 1:
                 require(len(lifecycle) == 2 and stamp > window.killed)
             else:
@@ -74,11 +83,12 @@ def _service(raw, window, count, codes, daemon, audit, seen, teardown):
 
 def measure_services(pair, window, pg_bytes, audit_bytes, *, runtime_starts_ns,
                      expected_exec_counts, expected_exit_codes=None,
-                     daemon_indices=(0, 0), teardown_started_ns=None):
+                     daemon_indices=(0, 0), teardown_started_ns=None, scheduled=False):
     """Counts, codes and zero-based daemon positions come from the launcher.
 
     Codes follow exec_create order. The last audit creation is the held probe.
     A trusted teardown timestamp permits daemon exit before container die.
+    Scheduled launches instead require the fixed interval and a clean exit before PID 1.
     """
     try:
         require(type(pair) is Pair and type(window) is Window)
@@ -90,6 +100,7 @@ def measure_services(pair, window, pg_bytes, audit_bytes, *, runtime_starts_ns,
         pg_count, audit_count = expected_exec_counts
         require(1 <= pg_count <= MAX_EXEC and 2 <= audit_count <= MAX_EXEC)
         require(0 <= daemon_indices[0] < pg_count and 0 <= daemon_indices[1] < audit_count - 1)
+        require(type(scheduled) is bool and not (scheduled and teardown_started_ns is not None))
         if teardown_started_ns is not None:
             require(type(teardown_started_ns) is int and
                     window.after < teardown_started_ns <= window.closed)
@@ -105,8 +116,8 @@ def measure_services(pair, window, pg_bytes, audit_bytes, *, runtime_starts_ns,
             require(type(codes) is tuple and len(codes) == count)
             require(all(type(code) is int and 0 <= code <= 255 for code in codes))
             require(codes[daemon] == 0 and (index == 0 or codes[-1] == 0))
-            streams.append(_service(raw, window, count, codes, daemon, index == 1,
-                                    seen, teardown_started_ns))
+            streams.append(_service(raw, window, codes, daemon, index == 1,
+                                    seen, teardown_started_ns, scheduled))
         return measure_events(pair, window, *streams, runtime_starts_ns=runtime_starts_ns)
     except (ValueError, TypeError, RecursionError, OverflowError):
         raise PairError('Fresh native pair refused.') from None
@@ -123,7 +134,7 @@ def service_event_args(role, nonce, window):
 
 
 def observe_services(pair, window, read, *, runtime_starts_ns, expected_exec_counts,
-                     expected_exit_codes=None, daemon_indices=(0, 0), teardown_started_ns=None):
+                     expected_exit_codes=None, daemon_indices=(0, 0), teardown_started_ns=None, scheduled=False):
     """Use bounded reads. Only the image owner can act on the results."""
     require(type(pair) is Pair and type(window) is Window)
     pair.check()
@@ -137,7 +148,7 @@ def observe_services(pair, window, read, *, runtime_starts_ns, expected_exec_cou
     result = measure_services(
         pair, window, *streams, runtime_starts_ns=runtime_starts_ns,
         expected_exec_counts=expected_exec_counts, expected_exit_codes=expected_exit_codes,
-        daemon_indices=daemon_indices, teardown_started_ns=teardown_started_ns)
+        daemon_indices=daemon_indices, teardown_started_ns=teardown_started_ns, scheduled=scheduled)
     result.update(eventBytesSha256=[digest(raw) for raw in streams],
                   absenceChecks=6, observerRemovals=0)
     return result

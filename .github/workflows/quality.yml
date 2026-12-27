@@ -79,9 +79,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B ./tests/Fleetory.Tools.Tests/native_service_events_tests.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B ./tests/Fleetory.Tools.Tests/native_lifetime_bounds_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tests/Fleetory.Tools.Tests/NativePairExpiryCreator.Tests.ps1
           ./tests/Fleetory.Tools.Tests/NativePairExpiryPipe.Tests.ps1
           ./tests/Fleetory.Tools.Tests/NativePairExpiryServices.Tests.ps1
+          ./tests/Fleetory.Tools.Tests/NativeServiceTimers.Tests.ps1
 
       - name: Verify PostgreSQL v2 transcript contract on Windows
         shell: pwsh
@@ -794,9 +797,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python3 -B ./tests/Fleetory.Tools.Tests/native_service_events_tests.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python3 -B ./tests/Fleetory.Tools.Tests/native_lifetime_bounds_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python3 -B ./tests/Fleetory.Tools.Tests/native_service_timer_linux_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tests/Fleetory.Tools.Tests/NativePairExpiryCreator.Tests.ps1
           ./tests/Fleetory.Tools.Tests/NativePairExpiryPipe.Tests.ps1
           ./tests/Fleetory.Tools.Tests/NativePairExpiryServices.Tests.ps1
+          ./tests/Fleetory.Tools.Tests/NativeServiceTimers.Tests.ps1
 
       - name: Verify PostgreSQL v2 transcript contract
         shell: pwsh

@@ -72,12 +72,14 @@ function Pair-Sql($State,$Side,[string]$Database,[string]$Text,[switch]$AllowFai
     Read-PairStore $State $Side 'postgres'
     return Invoke-Docker @('exec','-i',$Side.Id,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d',$Database) ([Text.Encoding]::UTF8.GetBytes($Text)) -AllowFailure:$AllowFailure
 }
-function Start-PairPostgres($State,$Side){
+function Start-PairPostgres($State,$Side,[switch]$Expiry){
     Read-PairStore $State $Side 'postgres'
-    $null=Invoke-Docker @('exec','-d',$Side.Id,'postgres','-D','/var/lib/postgresql/18/recovery','-c','listen_addresses=127.0.0.1',
+    $launch=@('exec','-d',$Side.Id)
+    if($Expiry){$launch+=@('/usr/bin/timeout','--foreground','--preserve-status','--signal=INT','--kill-after=15s','3200s')}
+    $null=Invoke-Docker ($launch+@('postgres','-D','/var/lib/postgresql/18/recovery','-c','listen_addresses=127.0.0.1',
         '-c','unix_socket_directories=/var/run/postgresql','-c','hba_file=/tmp/hba.conf','-c','password_encryption=scram-sha-256',
         '-c','ssl=on','-c','ssl_cert_file=/tmp/server.crt','-c','ssl_key_file=/tmp/server.key','-c','ssl_min_protocol_version=TLSv1.2',
-        '-c','shared_buffers=32MB','-c','max_connections=20','-c','log_statement=none','-c','log_min_error_statement=panic')
+        '-c','shared_buffers=32MB','-c','max_connections=20','-c','log_statement=none','-c','log_min_error_statement=panic'))
     $ready=$false
     for($n=0;$n -lt 40;$n++){$r=Invoke-Docker @('exec',$Side.Id,'pg_isready','-q','-U','postgres') -AllowFailure;if($r.ExitCode -eq 0){$ready=$true;break};Start-Sleep -Milliseconds 200}
     Assert-Pair $ready 'postgres-ready'
@@ -97,12 +99,12 @@ function New-PairSide($State,[string]$Role){
     Initialize-PairPostgres $State $side
     return $side
 }
-function Initialize-PairPostgres($State,$Side){
+function Initialize-PairPostgres($State,$Side,[switch]$Expiry){
     Read-PairStore $State $side 'postgres'
     $null=Invoke-Docker @('exec',$side.Id,'initdb','-D','/var/lib/postgresql/18/recovery','--auth-local=peer','--auth-host=reject','--no-instructions')
     foreach($entry in @(@('/tmp/ca.pem',$State.Tls.RootCertificatePem),@('/tmp/server.crt',$State.Tls.ServerCertificatePem),@('/tmp/server.key',$State.Tls.ServerPrivateKeyPem),
         @('/tmp/hba.conf',"local all postgres peer`nlocal all all reject`nhostssl fleetory fleetory_server 127.0.0.1/32 scram-sha-256`nhost all all 0.0.0.0/0 reject`nhost all all ::/0 reject`n"))){Write-PairFile $State $side 'postgres' $entry[0] $entry[1]}
-    Start-PairPostgres $State $side
+    Start-PairPostgres $State $side -Expiry:$Expiry
     $null=Pair-Sql $State $side 'postgres' ("SET password_encryption='scram-sha-256';CREATE ROLE fleetory_migrator NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;CREATE ROLE fleetory_server LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '"+$side.Secrets.database+"';")
     New-PairDatabase $State $side
 }
@@ -121,11 +123,13 @@ function Invoke-PairProbe($State,$Side,[string]$Mode,[switch]$Refusal){
     }
     return $value
 }
-function Start-PairAudit($State,$Side){
+function Start-PairAudit($State,$Side,[switch]$Expiry){
     $a=$Side.Audit;Read-PairStore $State $a 'audit'
-    $null=Invoke-Docker @('exec','-d','-e','SSL_CERT_FILE=/tmp/ca.pem','-e','SSL_CERT_DIR=/tmp/empty-ca-dir',$a.Id,'/usr/sbin/immudb','--config=/tmp/immudb.toml','--dir=/data','--address=127.0.0.1','--port=3322',
+    $launch=@('exec','-d','-e','SSL_CERT_FILE=/tmp/ca.pem','-e','SSL_CERT_DIR=/tmp/empty-ca-dir',$a.Id)
+    if($Expiry){$launch+=@('/usr/bin/timeout','--foreground','--preserve-status','--signal=TERM','--kill-after=15s','3100s')}
+    $null=Invoke-Docker ($launch+@('/usr/sbin/immudb','--config=/tmp/immudb.toml','--dir=/data','--address=127.0.0.1','--port=3322',
         '--auth=true','--devmode=false','--web-server=true','--web-server-port=8090','--pgsql-server=false','--metrics-server=false','--certificate=/tmp/server.crt','--pkey=/tmp/server.key',
-        '--clientcas=/tmp/ca.pem','--signingKey=/tmp/state.key','--pidfile=/tmp/immudb.pid','--logdir=/tmp','--logfile=fixture.log','--max-active-databases=3')
+        '--clientcas=/tmp/ca.pem','--signingKey=/tmp/state.key','--pidfile=/tmp/immudb.pid','--logdir=/tmp','--logfile=fixture.log','--max-active-databases=3'))
     $ready=$false
     for($n=0;$n -lt 20;$n++){try{$null=Invoke-PairProbe $State $Side 'audit-health';$ready=$true;break}catch{Start-Sleep -Milliseconds 200}}
     Assert-Pair $ready 'audit-ready'
@@ -142,7 +146,7 @@ function New-PairAudit($State,$Side){
     Initialize-PairAudit $State $Side
     $null=Invoke-Docker (Get-ImmuDataCliArguments $a.Id 'login') ([Text.Encoding]::UTF8.GetBytes($Side.Secrets.admin))
 }
-function Initialize-PairAudit($State,$Side,[switch]$HealthOnly){
+function Initialize-PairAudit($State,$Side,[switch]$Expiry,[switch]$HealthOnly){
     $a=$Side.Audit
     Read-PairStore $State $a 'audit'
     $null=Invoke-Docker @('exec',$a.Id,'/bin/mkdir','-m','700','/tmp/empty-ca-dir','/run/fleetory-native/server')
@@ -152,7 +156,7 @@ function Initialize-PairAudit($State,$Side,[switch]$HealthOnly){
         @('/tmp/immudb.toml',('admin-password = "'+$Side.Secrets.admin+'"'+"`n")),@('/tmp/cli.toml',"# Fixed fresh-only CLI profile`n"),
         @('/run/fleetory-native/infrastructure-ca',$State.Tls.RootCertificatePem))){Write-PairFile $State $a 'audit' $entry[0] $entry[1]}
     if($HealthOnly){$Side.Secrets.Clear()}
-    Start-PairAudit $State $Side
+    Start-PairAudit $State $Side -Expiry:$Expiry
 }
 function Write-PairHostFiles($State,$Side){
     $a=$Side.Audit
