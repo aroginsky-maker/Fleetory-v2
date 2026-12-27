@@ -1,5 +1,10 @@
 #requires -Version 7.3
 # The creator is our own PowerShell child. Only its original process handle can be signalled.
+if($IsLinux){
+    . (Join-Path $PSScriptRoot '../../eng/pilot/ImmuDataRoundtripPolicy.ps1')
+    . (Join-Path $PSScriptRoot '../../eng/pilot/HistoricalRecoveryInFlight.ps1')
+}
+
 function Get-ExpiryWallNs {
     return ([DateTimeOffset]::UtcNow.UtcTicks - [DateTimeOffset]::UnixEpoch.UtcTicks) * 100L
 }
@@ -29,8 +34,20 @@ function Send-ExpiryFrame([IO.TextWriter]$Writer,[string]$Frame){
 }
 
 function Get-ExpiryHello([Diagnostics.Process]$Peer){
-    Assert-NativeSigner (-not $Peer.HasExited -and $Peer.StartTime.ToUniversalTime().Ticks -gt 0) 'expiry-peer'
-    return "expiry-v1 $($Peer.Id) $($Peer.StartTime.ToUniversalTime().Ticks)"
+    Assert-NativeSigner (-not $Peer.HasExited -and $Peer.Id -gt 0) 'expiry-peer'
+    # Linux peers must compare kernel start ticks without estimating the UTC boot time.
+    if($IsLinux){
+        $birth=(Get-HistoricalNativeBirth $Peer).token
+    }else{
+        Assert-NativeSigner ($IsWindows -and $Peer.StartTime.ToUniversalTime().Ticks -gt 0) 'expiry-platform'
+        $birth=$Peer.StartTime.ToUniversalTime().Ticks
+    }
+    return "expiry-v1 $($Peer.Id) $birth"
+}
+
+function Confirm-ExpiryHello([Diagnostics.Process]$Peer,[string]$Frame){
+    Assert-NativeSigner ($Frame -ceq (Get-ExpiryHello $Peer)) 'expiry-greeting'
+    return [long]($Frame.Split(' ')[2])
 }
 
 function Read-ExpiryRequest([Diagnostics.Stopwatch]$Clock){
@@ -72,8 +89,7 @@ function Invoke-ExpiryInterruption([string]$EntryPoint,$Context,[DateTimeOffset]
     try{
         $err=$peer.StandardError.ReadToEndAsync()
         $hello=Read-ExpiryFrame $peer.StandardOutput $Clock
-        Assert-NativeSigner ($hello -ceq (Get-ExpiryHello $peer)) 'expiry-greeting'
-        $birth=$peer.StartTime.ToUniversalTime().Ticks
+        $birth=Confirm-ExpiryHello $peer $hello
         $request='launch',$Context.Fixture,$Context.ImageId,$Context.PgImageId
         Send-ExpiryFrame $peer.StandardInput ($request -join ' ')
         $ready=Read-ExpiryFrame $peer.StandardOutput $Clock
@@ -91,9 +107,10 @@ function Invoke-ExpiryInterruption([string]$EntryPoint,$Context,[DateTimeOffset]
         $after=Get-ExpiryWallNs
         foreach($key in $first.Keys){Assert-NativeSigner ([object]::Equals($first[$key],$second[$key])) 'expiry-drift'}
         $begin=($Opened.UtcTicks-[DateTimeOffset]::UnixEpoch.UtcTicks)*100L
+        $activeNs=$Clock.Elapsed.Ticks * 100L
         Assert-NativeSigner ($begin -lt $before -and $before -lt $killed -and $killed -lt $after -and
-            $after-$begin -lt 75000000000L -and $Clock.IsRunning -and $Clock.ElapsedMilliseconds -lt 75000) 'expiry-order'
-        return [ordered]@{opened=$begin;before=$before;killed=$killed;after=$after;active_ns=$Clock.Elapsed.Ticks*100L
+            $after-$begin -lt 75000000000L -and $Clock.IsRunning -and $activeNs -gt 0 -and $activeNs -lt 75000000000L) 'expiry-order'
+        return [ordered]@{opened=$begin;before=$before;killed=$killed;after=$after;active_ns=$activeNs
             creatorPid=$peer.Id;creatorBirth=$birth;exitCode=$peer.ExitCode;bothLive=$second}
     }finally{
         if(-not $peer.HasExited){$peer.Kill();$null=$peer.WaitForExit(3000)}

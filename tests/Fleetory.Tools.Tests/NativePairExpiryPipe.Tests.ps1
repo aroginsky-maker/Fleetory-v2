@@ -28,6 +28,19 @@ function Read-ExpiryMembers($Nonce,$PgImage,$Image,$Parent,$Child,$Opened){
 $report=Invoke-ExpiryInterruption $PSCommandPath $profile ([DateTimeOffset]::UtcNow) $timer
 if($report.creatorPid -eq $PID -or $report.creatorBirth -lt 1 -or $script:reads -ne 2 -or
     $report.bothLive.parent -cne $dbId -or $report.bothLive.child -cne $auditId){throw 'Child identity proof'}
+$self=[Diagnostics.Process]::GetCurrentProcess()
+try{
+    $actual=Get-ExpiryHello $self
+    $expected=if($IsLinux){(Get-HistoricalNativeBirth $self).token}else{$self.StartTime.ToUniversalTime().Ticks}
+    if((Confirm-ExpiryHello $self $actual) -ne [long]$expected){throw 'Wrong process birth'}
+    $denied=0
+    foreach($bad in @("expiry-v1 $PID 0","expiry-v1 0 $expected","$actual 0")){
+        try{$null=Confirm-ExpiryHello $self $bad;throw 'Accepted changed greeting'}
+        catch{if($_.Exception.Message -cne 'Native signer fixture refused: expiry-greeting'){throw};$denied++}
+    }
+    if($denied -ne 3){throw 'Missing process identity checks'}
+    Write-Host "NATIVE PAIR HELLO PASS $denied refusals on $([Environment]::OSVersion.Platform)"
+}finally{$self.Dispose()}
 $timer.Restart()
 $count=0
 foreach($bad in @("x","x`r`n","yes`nno`n","wrong`tframe`n",("a"*512+"`n"),"`n")){

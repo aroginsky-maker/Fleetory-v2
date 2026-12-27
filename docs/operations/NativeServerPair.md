@@ -128,7 +128,10 @@ original inputs, credentials or PKI.
 1. A separate owner retains the original untagged audit image build claim.
    It starts a PowerShell child with redirected pipes and holds that process
    handle throughout the exchange. The greeting must match the child's PID
-   and start time. The owner sends a fresh UUIDv4 and two distinct image IDs.
+   and birth value before dispatch and again before termination. Windows uses
+   UTC ticks. Linux uses the kernel start ticks in field 22 of the held
+   process's `/proc/<pid>/stat` record. The owner sends a fresh UUIDv4 and
+   two distinct image IDs.
 2. The child validates the PostgreSQL parent before creating the audit child
    in its network namespace. Both original create replies must be admitted
    before the child can report readiness. A missing reply ends the attempt.
@@ -157,8 +160,8 @@ python -B ./tests/Fleetory.Tools.Tests/native_pair_expiry_tests.py
 ```
 
 These CI tests exercise ten event cases, fourteen creation scenarios with
-replay refusals, seventeen pipe refusals and a real local PowerShell child
-exit with simulated inspections. They allocate no Docker resources. A live
+replay refusals, three greeting refusals, seventeen pipe refusals and a real
+local PowerShell child exit with simulated inspections. They allocate no Docker resources. A live
 trial needs separate operator evidence for the full timers and final absence.
 It cannot prove cleanup after loss of the image owner, daemon or host, or
 recovery from an unknown create outcome with active services.
