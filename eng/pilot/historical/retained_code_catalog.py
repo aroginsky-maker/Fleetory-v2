@@ -28,9 +28,9 @@ def names(repository):
                     packet.require(not (Path(directory)/name).is_symlink()
                                    and not getattr(info, 'st_file_attributes', 0) & 0x400)
             children[:] = [n for n in children if n not in SKIP]
+            relative = Path(directory).relative_to(root).as_posix()
             for filename in filenames:
-                relative = (Path(directory)/filename).relative_to(root).as_posix()
-                found.add(lease._name(relative))
+                found.add(lease._name(relative + '/' + filename))
     packet.require(0 < len(found) <= lease.MAX_FILES)
     return tuple(sorted(found))
 

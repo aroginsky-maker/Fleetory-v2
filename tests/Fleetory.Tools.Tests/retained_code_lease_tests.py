@@ -115,13 +115,62 @@ class CodeLeaseTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 os.fstat(descriptor)
 
+    def test_positioned_read_reassembles_fragments_to_eof_or_one_extra_byte(self):
+        content = b'abcdef'
+        with (self.root/self.names[0]).open('rb') as stream:
+            fd = stream.fileno()
+            os.lseek(fd, 3, os.SEEK_SET)
+
+            def fragment(descriptor, count, offset):
+                self.assertEqual(fd, descriptor)
+                return content[offset:offset + min(2, count)]
+
+            with patch.object(os, 'pread', side_effect=fragment, create=True) as read:
+                self.assertEqual(policy._read_source(fd, 6), content)
+                self.assertEqual([call.args[2] for call in read.call_args_list], [0, 2, 4, 6])
+                read.reset_mock()
+                self.assertEqual(policy._read_source(fd, 4), content[:5])
+                self.assertEqual([call.args[2] for call in read.call_args_list], [0, 2, 4])
+                self.assertEqual(os.lseek(fd, 0, os.SEEK_CUR), 3)
+
+    def test_positioned_read_io_error_is_not_retried_via_fallback(self):
+        with (self.root/self.names[0]).open('rb') as stream:
+            failure = OSError('positioned read failed')
+            with patch.object(os, 'pread', side_effect=[b'a', failure], create=True), \
+                    patch.object(os, 'dup') as duplicate:
+                with self.assertRaises(OSError) as caught:
+                    policy._read_source(stream.fileno(), 4)
+                self.assertIs(caught.exception, failure)
+                duplicate.assert_not_called()
+
+    def test_without_pread_fallback_reads_from_start_with_one_extra_byte(self):
+        with (self.root/self.names[0]).open('rb') as stream:
+            fd = stream.fileno()
+            os.lseek(fd, 2, os.SEEK_SET)
+            with patch.object(os, 'pread', None, create=True):
+                self.assertEqual(policy._read_source(fd, 4), b'publi')
+                self.assertEqual(policy._read_source(fd, 100), (self.root/self.names[0]).read_bytes())
+
+    def test_held_check_refuses_short_long_and_same_length_changed_reads(self):
+        with self.opened() as lease:
+            source = lease._state()['sources'][0]
+            data = source.path.read_bytes()
+            for altered in (data[:-1], data + b'x', b'x' + data[1:]):
+                with self.subTest(length=len(altered)), \
+                        patch.object(policy, '_read_source', return_value=altered) as read:
+                    with self.assertRaises(REFUSALS):
+                        source.check()
+                    read.assert_called_once_with(source.fd, len(data))
+            source.check()
+
     def test_wrong_actual_length_refuses_before_content_read(self):
         (self.root/self.names[0]).write_bytes(b'larger file than declared')
-        with patch.object(policy.os, 'fdopen', wraps=policy.os.fdopen) as read:
+        with patch.object(policy, '_read_source', wraps=policy._read_source) as read:
             with self.assertRaises(REFUSALS), self.opened():
                 self.fail('wrong actual length yielded')
             # Sorted .editorconfig is read first; the changed file must not be read.
-            self.assertLessEqual(read.call_count, 1)
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(read.call_args.args[1], self.plan['sourcePins']['.editorconfig']['bytes'])
 
     def test_hardlink_alias_is_not_read_as_public_code(self):
         source=self.root/self.names[0]

@@ -27,13 +27,14 @@ def _name(value):
     packet.require(type(value) is str and 0 < len(value) <= 240)
     if value in prep.ROOTS:
         return value
+    path = Path(value)
     packet.require(re.fullmatch(r'(?:eng|src|tests/Fleetory\.Tools\.Tests)/[A-Za-z0-9_./-]+', value)
                    and not any(part in ('', '.', '..') for part in value.split('/'))
-                   and (Path(value).suffix in EXTENSIONS or Path(value).name == '.gitattributes'))
+                   and (path.suffix in EXTENSIONS or path.name == '.gitattributes'))
     # Match the actual held-file reader before emitting a plan. Namespace-only
     # directories need no __init__.py; unsupported basenames must fail preflight.
-    if Path(value).name != '.gitattributes':
-        files.relative_parts(Path(value).name)
+    if path.name != '.gitattributes':
+        files.relative_parts(path.name)
     return value
 
 
@@ -58,6 +59,28 @@ def _plan(data, expected, trusted_names):
         references.append(CodeReference(name, entry['bytes'], packet.hex_value(entry['sha256'])))
     packet.require(sum(r.size for r in references) <= MAX_TOTAL)
     return value['revision'], value['nonce'], expected, tuple(references)
+
+
+def _read_source(fd, size):
+    """Read the held file from byte zero, including room to detect growth."""
+    read_at = getattr(os, 'pread', None)
+    if read_at is None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        with os.fdopen(os.dup(fd), 'rb') as stream:
+            return stream.read(size + 1)
+
+    first = read_at(fd, size + 1, 0)
+    if len(first) == size:
+        return first + read_at(fd, 1, size)
+    if not first or len(first) > size:
+        return first
+    data = bytearray(first)
+    while len(data) <= size:
+        part = read_at(fd, size + 1 - len(data), len(data))
+        if not part:
+            break
+        data.extend(part)
+    return bytes(data)
 
 
 class _HeldCode:
@@ -100,9 +123,7 @@ class _HeldCode:
         held, current = os.fstat(self.fd), self.path.lstat()
         packet.require(files.regular_single_file(held) and files.regular_single_file(current)
                        and files.file_state(held) == self.state and files.file_state(current) == self.path_state)
-        os.lseek(self.fd, 0, os.SEEK_SET)
-        with os.fdopen(os.dup(self.fd), 'rb') as stream:
-            data = stream.read(self.reference.size + 1)
+        data = _read_source(self.fd, self.reference.size)
         packet.require(len(data) == self.reference.size and packet.digest(data) == self.reference.sha256
                        and files.file_state(os.fstat(self.fd)) == self.state)
 

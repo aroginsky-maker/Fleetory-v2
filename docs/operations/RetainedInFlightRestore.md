@@ -41,7 +41,7 @@ with its original 15-minute job limit. Native/work/supervisor/transport limits a
 the 256-status bound are unchanged. Per-OS actual execution evidence is retained
 separately; a successful Windows-parent run does not establish Linux execution.
 
-The controller pins `NativePairFailure.ps1` with the other nine sources.
+The controller pins `NativePairFailure.ps1` with ten other sources.
 The pair catch reports an allowlisted phase, numeric line and exit code,
 a source label, a cause, a lease stage and a coarse client error class.
 It walks at most eight exceptions. Unknown labels remain `unknown`. A
@@ -50,10 +50,18 @@ paths, command arguments, SQL and row data. These labels describe where
 the fault surfaced. They cannot establish a root cause or permit a retry.
 
 Run `pwsh -NoProfile -File ./tests/Fleetory.Tools.Tests/NativePairFailure.Tests.ps1`
-on Windows or Linux. The 49 checks include identical line numbers in
+on Windows or Linux. The diagnostic checks include identical line numbers in
 different synthetic scripts, nested method failures and refusal to echo
 unrecognized input. The existing injected failure after store creation
 also requires the pair source and stores phase before accepting cleanup.
+
+The generated `retained-service-open` stage spans preparation through teardown.
+For an audit-policy assertion the reported line may belong to the common throw
+helper. An exact prefix and an allowlisted refusal label can distinguish direct
+work, namespace inspection, catalog and header preparation, payload checks and
+cleanup. The last Docker exit may come from a cleanup inspection. It cannot
+establish the service process exit status. Unrecognized labels and messages
+with extra characters remain `unknown`.
 All live process checks, budgets and cleanup obligations still apply.
 
 This proves the tested COPY-stage cancellation and own-resource cleanup. It does

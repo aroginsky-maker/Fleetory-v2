@@ -7,6 +7,16 @@ independently. Every live check verifies those handles and re-enumerates the
 fixed source namespace. A changed or additional source refuses admission with
 a bounded typed frame before further native work.
 
+For each live check the peer walks the current directories and checks every
+source name. It computes the relative directory once per walk entry. A platform
+with positioned reads uses the held descriptor at offset zero, without
+duplicating it or changing its shared file position. A short read continues
+from the first unread byte up to EOF or one byte beyond the declared size.
+Platforms without `pread` retain the seek and duplicate path. An I/O error
+never switches paths. Size, digest, handle and path checks still run for every
+file. No bytes or directory results are cached across checks. The work, peer
+and status limits remain 75 seconds, 108 seconds and 256 checks.
+
 The catalog uses the existing HistoricalAuditInputPins source hashes. Its
 namespace is eng/src, eight active root build inputs and ten literal runtime
 helpers; build/cache directories are excluded. Wire metadata cannot choose a

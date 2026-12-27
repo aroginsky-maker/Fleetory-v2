@@ -161,6 +161,24 @@ foreach ($category in @(
     'retained-postgres-outage-before-host', 'retained-audit-owned-daemon', 'retained-audit-outage-observed',
     'retained-audit-outage-before-host', 'retained-audit-restart-ready', 'retained-runtime-role-proof',
     'retained-host-own-image-removed', 'original-host-binding-fields', 'original-host-binding-drift',
+    'direct-work-window', 'direct-admission-peer',
+    'direct-source-context', 'retained-namespace-native-ids',
+    'retained-namespace-image', 'retained-namespace-store',
+    'retained-namespace-ownership', 'retained-namespace-network',
+    'retained-namespace-tmpfs', 'retained-namespace-inspect',
+    'retained-namespace-single-object', 'retained-namespace-lifetime',
+    'retained-namespace-closure', 'retained-audit-create-unconfirmed',
+    'retained-pair-unexpected-absence', 'service-peer-binding-stage',
+    'service-peer-capture-replay', 'retained-pg-removal-replay',
+    'coordinator-evidence', 'coordinator-exit-unconfirmed',
+    'service-peer-code-catalog', 'service-peer-generated-header',
+    'service-peer-header-parent', 'service-peer-header-metadata',
+    'service-peer-header-parent-runtime', 'service-peer-header-parent-identity',
+    'service-peer-header-unclassified', 'service-peer-bound',
+    'service-peer-payload', 'service-peer-payload-pin',
+    'service-peer-exchange', 'service-peer-result-receipt',
+    'service-peer-trailing-output', 'service-peer-drain-unverified',
+    'service-peer-close-pending',
     'service-peer-closed', 'service-peer-exit', 'service-peer-result-stage',
     'service-peer-exit-unverified',
     'external-loss-before-native-client-exit', 'controller-original-work-window',
@@ -181,6 +199,8 @@ foreach ($category in @(
     Assert-RetainedDiagnostic ($pairPrefix + $category) $category
     Assert-RetainedDiagnostic ($prefix + $category) 'unknown'
 }
+Assert-RetainedDiagnostic ($prefix + 'service-peer-result-receipt' + $canary) 'unknown'
+Assert-RetainedDiagnostic ($prefix + 'retained-pair-unexpected-absence' + "`n") 'unknown'
 foreach ($exact in (($prefix + 'retained-work-window'), ($pairPrefix + 'docker-operation'))) {
     foreach ($message in @(
         $canary, ($canary + $exact), ($exact + $canary), $exact.ToUpperInvariant(),
@@ -196,6 +216,7 @@ foreach ($exact in (($prefix + 'retained-work-window'), ($pairPrefix + 'docker-o
 . (Join-Path $PSScriptRoot 'NativePairFixture.ps1')
 foreach ($case in @(
     @{check='Assert-ImmuData'; source='audit-policy'; label='retained-work-window'},
+    @{check='Assert-ImmuData'; source='audit-policy'; label='retained-pair-unexpected-absence'},
     @{check='Assert-Pair'; source='pair-fixture'; label='docker-operation'}
 )) {
     $failureRecord = $null
@@ -231,5 +252,5 @@ foreach ($case in @(
     }
     $script:checks++
 }
-if ($script:checks -ne 240) { throw 'Unexpected diagnostic check count.' }
-Write-Output 'PASS NativePairFailure.Tests 240'
+if ($script:checks -ne 314) { throw 'Unexpected diagnostic check count.' }
+Write-Output 'PASS NativePairFailure.Tests 314'
