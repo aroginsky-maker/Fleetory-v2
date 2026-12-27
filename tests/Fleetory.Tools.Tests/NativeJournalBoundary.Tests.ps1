@@ -1,4 +1,5 @@
 #requires -Version 7.3
+param([switch]$PassThru)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../../eng/pilot/ProviderRecoveryCredential.ps1')
@@ -36,3 +37,4 @@ foreach($mutation in @(
 }
 if($refused -ne 30){throw 'Journal boundary checks incomplete.'}
 Write-Host 'NATIVE JOURNAL BOUNDARY PASS: 30 unsafe runtime mutations refused; no Docker or original inputs.'
+if($PassThru){return $refused}

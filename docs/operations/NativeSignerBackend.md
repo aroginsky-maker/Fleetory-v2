@@ -55,10 +55,32 @@ use private tmpfs permissions; the
 process-scoped trust bundle and empty certificate directory do not alter host
 trust. Tokens are never Docker arguments, environment variables or mounted
 files. Both containers expire independently after 3,300 seconds with
-auto-removal. Cleanup also handles a lost worker-run response by inspecting
-only its fresh UUID name and verifying ownership before removal. It attempts
-both cleanups even after an error; success is emitted only after verified
-absence and removal of the owned public payload directory.
+auto-removal.
+
+## Worker cleanup
+
+The signer, journal and Server fixtures use the same live container owner.
+The initial name check only establishes freshness. A successful quiet run
+must return the full lowercase ID on one terminated line. The owner retains
+the original reply and binds the exact context, Docker client, parent,
+mount and runtime settings. A later probe failure still permits cleanup of
+that verified ID. A lost or ambiguous reply leaves the attempt unresolved.
+Looking up a UUID name, importing a record or cloning the context grants no
+removal rights. Cleanup cannot succeed during the initial name check. The
+worker ID is checked again after writing a file and before checking its mode.
+
+The fixture verifies the worker before consuming its removal claim. It
+requires the matching removal reply and an exact absence check for the same
+ID, or verified prior absence. An unconfirmed worker blocks removal of its
+parent namespace and public payload. A failed payload cleanup after worker
+absence leaves parent cleanup available. Any unresolved step prevents a
+successful report. Expiry alone supplies no live cleanup receipt.
+
+The public payload directory must be created exclusively. A pre-existing
+directory is left untouched. Cleanup starts only after the fixture has
+received its own directory. The portable worker suite checks 56 refusals
+including a real directory collision, malformed replies, context or client
+changes, repeated removal and early parent cleanup.
 
 The portable boundary contract rejects 23 unsafe metadata mutations, including
 wrong source namespace/identity, privileged execution, ports, writable/live

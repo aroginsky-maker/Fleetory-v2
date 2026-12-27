@@ -2,13 +2,18 @@
 # Fresh Server DI components, PostgreSQL and immudb. No retained material or VPS.
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
-foreach($test in @('NativeJournalBoundary.Tests.ps1','NativeSignerBoundary.Tests.ps1','NativeAuditBoundary.Tests.ps1','NativeWorkerRuntime.Tests.ps1','DisposableClientTls.Tests.ps1','NativeLiveHost.Tests.ps1')){& (Join-Path $PSScriptRoot $test)}
+$boundary=@{}
+foreach($kind in 'JournalBoundary','SignerBoundary','AuditBoundary','WorkerRuntime'){
+    $result=& (Join-Path $PSScriptRoot ("Native$kind.Tests.ps1")) -PassThru
+    if($result -isnot [int] -or $result -lt 1){throw 'Missing native boundary count.'}
+    $boundary[$kind]=$result
+}
+foreach($test in 'DisposableClientTls.Tests.ps1','NativeLiveHost.Tests.ps1'){& (Join-Path $PSScriptRoot $test)}
 $repoRoot=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 foreach($helper in @('PilotNativeProcess.ps1','../../eng/pilot/ProviderRecoveryTransport.ps1','../../eng/pilot/ProviderRecoveryPolicy.ps1',
-    'PilotDisposableTls.ps1','NativeSignerFixture.ps1','NativeJournalFixture.ps1','NativeAuditFixture.ps1','NativeWorkerRuntime.ps1','NativeOutboxPipeline.ps1','NativeOutboxWorker.ps1','NativeLiveHost.ps1','NativeServerHost.ps1')){. (Join-Path $PSScriptRoot $helper)}
-$session=[Guid]::NewGuid().ToString('D');$dbId=$auditId=$worker=$null;$dbStarted=$auditStarted=$null;$dbImageId=$auditImageId=$null;$dbClaimed=$auditClaimed=$false
-$publicRoot=Join-Path $repoRoot ('artifacts/native-server-'+$session);$proof=$null;$stage='publish'
-$auditBuildClaimed=$false
+    'PilotDisposableTls.ps1','NativeSignerFixture.ps1','NativeJournalFixture.ps1','NativeAuditFixture.ps1','NativeAuditDataFixture.ps1','NativeWorkerRuntime.ps1','NativeStandaloneStores.ps1','NativeOutboxPipeline.ps1','NativeOutboxWorker.ps1','NativeLiveHost.ps1','NativeServerHost.ps1')){. (Join-Path $PSScriptRoot $helper)}
+$session=[Guid]::NewGuid().ToString('D');$dbId=$auditId=$worker=$stores=$null
+$publicRoot=$null;$proof=$null;$stage='publish'
 $previousBuildKit=$env:DOCKER_BUILDKIT
 $canaries=[Collections.Generic.List[string]]::new();$secrets=@{}
 foreach($name in @('database','wrong','admin','writer','reader')){$secrets[$name]=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant();$canaries.Add($secrets[$name])}
@@ -28,12 +33,11 @@ function Invoke-Docker([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$Time
     }
     return $result
 }
-function Read-Store([string]$Role,[switch]$CleanupOnly){
-    $id=if($Role -ceq 'postgres'){$dbId}else{$auditId}
-    $info=@((Invoke-Docker @('inspect',$id)).Stdout|ConvertFrom-Json -AsHashtable)
-    Assert-True ($info.Count -eq 1) 'Store identity ambiguous.'
-    if($Role -ceq 'postgres'){Assert-NativeJournal $info[0] $id $session $dbImageId $dbStarted -CleanupOnly:$CleanupOnly}
-    else{Assert-NativeAudit $info[0] $id $session $auditImageId $dbId $auditStarted -CleanupOnly:$CleanupOnly}
+function Read-Store([string]$Role){
+    Read-StandaloneStore $stores $Role
+    $expected=if($Role -ceq 'postgres'){$stores.Database.Id}else{$stores.Audit.Id}
+    $actual=if($Role -ceq 'postgres'){$dbId}else{$auditId}
+    Assert-True ([object]::Equals($actual,$expected)) 'Store ID changed.'
 }
 function Write-StoreFile([string]$Role,[string]$Path,[string]$Value){
     $allowed=if($Role -ceq 'postgres'){@('/tmp/ca.pem','/tmp/server.crt','/tmp/server.key','/tmp/hba.conf')}else{@('/tmp/ca.pem','/tmp/server.crt','/tmp/server.key','/tmp/immudb.toml')}
@@ -73,25 +77,11 @@ function Assert-DatabaseCount([int]$Expected){
     $sql='SELECT (SELECT count(*) FROM platform.audit_events)='+$Expected+' AND (SELECT count(*) FROM platform.audit_export_queue)='+$Expected+' AND (SELECT count(*) FROM platform.audit_events e JOIN platform.audit_export_queue q ON q.audit_event_id=e.event_id)='+$Expected+';'
     Assert-True ((Invoke-Database 'fleetory' $sql).Stdout.Trim() -ceq 't') 'Audit/outbox transaction count mismatch.'
 }
-function Remove-Store([string]$Role){
-    $claimed=if($Role -ceq 'postgres'){$dbClaimed}else{$auditClaimed};if(-not $claimed){return}
-    $id=if($Role -ceq 'postgres'){$dbId}else{$auditId}
-    $name=if($Role -ceq 'postgres'){'fleetory-native-journal-'}else{'fleetory-native-audit-'}
-    $lookup=if($id){$id}else{$name+$session.Replace('-','')}
-    $i=Invoke-Docker @('inspect',$lookup) -AllowFailure
-    if($i.ExitCode -eq 0){
-        $found=@($i.Stdout|ConvertFrom-Json -AsHashtable);Assert-True ($found.Count -eq 1) 'Cleanup identity ambiguous.';$ownedId=[string]$found[0].Id
-        if($Role -ceq 'postgres'){Assert-NativeJournal $found[0] $ownedId $session $dbImageId $dbStarted -CleanupOnly}
-        else{Assert-NativeAudit $found[0] $ownedId $session $auditImageId $dbId $auditStarted -CleanupOnly}
-        $null=Invoke-Docker @('rm','-f','-v',$ownedId);$i=Invoke-Docker @('inspect',$ownedId) -AllowFailure
-    }
-    Assert-True ($i.ExitCode -ne 0 -and ($i.Stderr+$i.Stdout) -match '(?i)no such (object|container)') 'Store absence unverified.'
-}
 try{
     # Keep the existing closed CLI-config wrapper empty; buildx writes state there.
     # This code-only multi-stage build requires no BuildKit-only instruction.
     $env:DOCKER_BUILDKIT='0'
-    $null=New-Item -ItemType Directory -Path $publicRoot
+    $publicRoot=New-NativeWorkerPayload $repoRoot 'server' $session
     $published=Publish-NativeProbe $repoRoot 'ServerBackendProbe' $publicRoot
     $stage='images';$images=@{}
     foreach($image in @($script:nativeJournalImage,$script:nativeAuditSourceImage,$script:nativeSignerImage)){
@@ -99,21 +89,10 @@ try{
         if($i.ExitCode -ne 0){$null=Invoke-Docker @('pull',$image) -TimeoutSeconds 120}
         $images[$image]=@((Invoke-Docker @('image','inspect',$image)).Stdout|ConvertFrom-Json -AsHashtable)[0]
     }
-    $dbImageId=[string]$images[$script:nativeJournalImage].Id
-    $stage='audit-image';$auditImageName=Get-NativeAuditImageName $session
-    $absent=Invoke-Docker @('image','inspect',$auditImageName) -AllowFailure
-    Assert-True ($absent.ExitCode -ne 0 -and ($absent.Stderr+$absent.Stdout) -match '(?i)no such (object|image)') 'Audit image name not fresh.'
-    $auditBuildClaimed=$true
-    $null=Invoke-Docker @('build','--network','none','--pull=false','--tag',$auditImageName,'-') ([Text.Encoding]::UTF8.GetBytes((Get-NativeAuditBuildDefinition $session))) -TimeoutSeconds 120
-    $built=@((Invoke-Docker @('image','inspect',$auditImageName)).Stdout|ConvertFrom-Json -AsHashtable)
-    Assert-True ($built.Count -eq 1 -and $built[0].Config.Labels['fleetory.native-audit.build'] -ceq $session) 'Audit image identity drift.'
-    $auditImageId=[string]$built[0].Id
-    foreach($prefix in @('fleetory-native-journal-','fleetory-native-audit-')){
-        $absent=Invoke-Docker @('inspect',($prefix+$session.Replace('-',''))) -AllowFailure
-        Assert-True ($absent.ExitCode -ne 0 -and ($absent.Stderr+$absent.Stdout) -match '(?i)no such (object|container)') 'Store name not fresh.'
-    }
-    $stage='postgres';$dbStarted=[DateTimeOffset]::UtcNow;$dbClaimed=$true
-    $dbId=(Invoke-Docker (Get-NativeJournalArguments $session)).Stdout.Trim();Read-Store 'postgres'
+    $stores=New-StandaloneState $session $publicRoot $images[$script:nativeJournalImage].Id $images[$script:nativeSignerImage].Id $images[$script:nativeAuditSourceImage].Id
+    $stage='audit-image';New-StandaloneAuditImage $stores
+    $stage='postgres';Start-StandaloneStore $stores 'postgres'
+    $dbId=$stores.Database.Id;Read-Store 'postgres'
     $material=New-PilotDisposableTlsMaterial
     $agentDevice=[Guid]::NewGuid();$adminPerson=[Guid]::NewGuid()
     $agent=New-PilotDisposableTlsMaterial -IncludeClient -IdentityUri ('urn:fleetory:device:'+$agentDevice.ToString('D'))
@@ -174,8 +153,9 @@ try{
     try{$null=Invoke-ServerProbe 'db-tls' 'db-tls'}finally{Write-ServerSlot 'infrastructure-ca' $material.RootCertificatePem}
     Write-ServerConnection $secrets.database 'Disable';try{$null=Invoke-ServerProbe 'db-plaintext' 'db-plaintext'}finally{Write-ServerConnection $secrets.database}
     $null=Invoke-ServerProbe 'db-ready' 'db-ready';Assert-DatabaseCount 1
-    $stage='immudb';Read-Store 'postgres';$auditStarted=[DateTimeOffset]::UtcNow;$auditClaimed=$true
-    $stage='immudb-create';$auditId=(Invoke-Docker (Get-NativeAuditArguments $session $dbId)).Stdout.Trim();Read-Store 'audit'
+    $stage='immudb-create';Read-Store 'postgres'
+    Start-StandaloneStore $stores 'audit'
+    $auditId=$stores.Audit.Id;Read-Store 'audit'
     Write-StoreFile 'audit' '/tmp/server.crt' $material.ServerCertificatePem;Write-StoreFile 'audit' '/tmp/server.key' $material.ServerPrivateKeyPem
     Write-StoreFile 'audit' '/tmp/ca.pem' $material.RootCertificatePem
     Write-StoreFile 'audit' '/tmp/immudb.toml' ('admin-password = "'+$secrets.admin+'"'+"`n")
@@ -205,7 +185,9 @@ try{
         auditPublicationsAccepted=2;singleRevisionVerified=$true;auditKeyCount=9;directSinkAuditKeyCount=1;auditFieldsVerified=10;auditRefusals=5;pipeline=$pipeline;workerLifecycle=$workerLifecycle;hostLifecycle=$hostLifecycle;httpResponseContract=$httpContract.contract;
         persistentResponseContract=$persistentContract.contract;persistentIdentityContract=$persistentContract.identityContract;originalMaterialUsed=$false;
         sourceVpsAccessed=$false;httpHostStarted=$true;issuerActivated=$false;publishedPorts=0;workerOnlyLoopback=$true;
-        postgresBoundaryRefusals=16;workerBoundaryRefusals=23;auditBoundaryRefusals=17;sharedWorkerRefusals=9;fullSystemRecoveryVerified=$false;phase7Complete=$false}
+        postgresBoundaryRefusals=$boundary.JournalBoundary;workerBoundaryRefusals=$boundary.SignerBoundary;
+        auditBoundaryRefusals=$boundary.AuditBoundary;sharedWorkerRefusals=$boundary.WorkerRuntime;
+        fullSystemRecoveryVerified=$false;phase7Complete=$false}
 }
 catch{
     if($_.Exception.Message -cmatch '^Server probe mismatch: ([a-z-]+;category=[a-z-]+;exit=[0-9]+;stderrLength=[0-9]+)$'){[Console]::Error.WriteLine('Server diagnostic: '+$Matches[1])}
@@ -215,21 +197,14 @@ catch{
 finally{
     $env:DOCKER_BUILDKIT=$previousBuildKit
     $failures=[Collections.Generic.List[string]]::new()
-    try{Remove-NativeWorker $worker}catch{$failures.Add('worker')}
-    foreach($role in @('audit','postgres')){try{Remove-Store $role}catch{$failures.Add($role)}}
-    try{
-        if($auditBuildClaimed){
-            $image=Invoke-Docker @('image','inspect',(Get-NativeAuditImageName $session)) -AllowFailure
-            if($image.ExitCode -eq 0){
-                $found=@($image.Stdout|ConvertFrom-Json -AsHashtable)
-                Assert-True ($found.Count -eq 1 -and $found[0].Config.Labels['fleetory.native-audit.build'] -ceq $session -and
-                    ($null -eq $auditImageId -or $found[0].Id -ceq $auditImageId)) 'Audit image cleanup identity drift.'
-                $null=Invoke-Docker @('image','rm',(Get-NativeAuditImageName $session));$image=Invoke-Docker @('image','inspect',(Get-NativeAuditImageName $session)) -AllowFailure
-            }
-            Assert-True ($image.ExitCode -ne 0 -and ($image.Stderr+$image.Stdout) -match '(?i)no such (object|image)') 'Audit image absence unverified.'
-        }
-    }catch{$failures.Add('audit-image')}
-    try{Remove-NativePublicPayload $repoRoot $publicRoot}catch{$failures.Add('public-payload')}
+    $workerGone=Close-NativeWorkerBranch $worker $repoRoot $publicRoot $failures
+    if($null -ne $stores){
+        try{Remove-StandaloneStore $stores 'audit'}catch{$failures.Add('audit')}
+        if($workerGone){
+            try{Remove-StandaloneStore $stores 'postgres'}catch{$failures.Add('postgres')}
+        }else{$failures.Add('postgres-blocked')}
+        try{Remove-StandaloneAuditImage $stores}catch{$failures.Add('audit-image')}
+    }
     $secrets.Clear();$canaries.Clear();$material=$agent=$admin=$wrongMaterial=$packet=$null
     if($failures.Count -ne 0){throw ('Native Server cleanup unverified: '+($failures -join ','))}
 }

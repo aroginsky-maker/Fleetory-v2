@@ -11,24 +11,24 @@ function Get-NativeAuditBuildDefinition([string]$Session){
     $null=Get-NativeAuditImageName $Session
     return "FROM $script:nativeAuditSourceImage AS upstream`nFROM $script:nativeSignerImage`nCOPY --from=upstream /usr/sbin/immudb /usr/sbin/immudb`nLABEL fleetory.native-audit.build=$Session`nUSER 3322:3322`n"
 }
-function Get-NativeAuditReference([string]$Session,[bool]$PairSecrets,[string]$ImageId){
-    if(-not $PairSecrets){return Get-NativeAuditImageName $Session}
+function Get-NativeAuditReference([string]$Session,[bool]$UseId,[string]$ImageId){
+    if(-not $UseId){return Get-NativeAuditImageName $Session}
     Assert-NativeSigner ($ImageId -cmatch '^sha256:[a-f0-9]{64}\z') 'audit-pair-image'
     return $ImageId
 }
-function Get-NativeAuditArguments([string]$Session,[string]$DatabaseId,[switch]$PairSecrets,[string]$PairImageId){
+function Get-NativeAuditArguments([string]$Session,[string]$DatabaseId,[switch]$PairSecrets,[string]$PairImageId,[switch]$Untagged){
     Assert-NativeSigner ($Session -cmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' -and $DatabaseId -cmatch '^[0-9a-f]{64}$') 'audit-identity'
     $arguments=@('run','-d','--rm','--name',('fleetory-native-audit-'+$Session.Replace('-','')),'--label',('fleetory.native-audit.session='+$Session),
         '--network',('container:'+$DatabaseId),'--read-only','--user','3322:3322','--cap-drop','ALL','--security-opt','no-new-privileges',
         '--memory','384m','--cpus','1','--pids-limit','128','--ulimit','core=0','--tmpfs',('/data:'+$script:nativeAuditTmpfs['/data']),
         '--tmpfs',('/tmp:'+$script:nativeAuditTmpfs['/tmp']))
     if($PairSecrets){$arguments+=@('--tmpfs',('/run/fleetory-native:'+$script:nativeAuditPairSecretsTmpfs))}
-    return $arguments+@('--entrypoint','/bin/sh',(Get-NativeAuditReference $Session $PairSecrets $PairImageId),'-c','exec /bin/sleep 3300')
+    return $arguments+@('--entrypoint','/bin/sh',(Get-NativeAuditReference $Session ($PairSecrets -or $Untagged) $PairImageId),'-c','exec /bin/sleep 3300')
 }
-function Assert-NativeAudit($Info,[string]$Id,[string]$Session,[string]$ImageId,[string]$DatabaseId,[DateTimeOffset]$NotBefore,[switch]$CleanupOnly,[switch]$PairSecrets){
+function Assert-NativeAudit($Info,[string]$Id,[string]$Session,[string]$ImageId,[string]$DatabaseId,[DateTimeOffset]$NotBefore,[switch]$CleanupOnly,[switch]$PairSecrets,[switch]$Untagged){
     $created=ConvertTo-ProviderTimestamp $Info.Created
     Assert-NativeSigner ($Id -cmatch '^[0-9a-f]{64}$' -and $Id -cne $DatabaseId -and $Info.Id -ceq $Id -and
-        $Info.Name -ceq ('/fleetory-native-audit-'+$Session.Replace('-','')) -and $Info.Config.Image -ceq (Get-NativeAuditReference $Session $PairSecrets $ImageId) -and
+        $Info.Name -ceq ('/fleetory-native-audit-'+$Session.Replace('-','')) -and $Info.Config.Image -ceq (Get-NativeAuditReference $Session ($PairSecrets -or $Untagged) $ImageId) -and
         $Info.Image -ceq $ImageId -and $Info.Config.Labels['fleetory.native-audit.session'] -ceq $Session -and
         $created -ge $NotBefore -and $created -le [DateTimeOffset]::UtcNow.AddSeconds(5)) 'audit-ownership'
     if($CleanupOnly){return}

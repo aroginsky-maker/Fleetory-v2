@@ -1,4 +1,5 @@
 #requires -Version 7.3
+param([switch]$PassThru)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../../eng/pilot/ProviderRecoveryCredential.ps1')
@@ -32,6 +33,16 @@ foreach($mutation in @(
 }
 if($refused -ne 21){throw 'Audit boundary checks incomplete.'}
 Write-Host 'NATIVE AUDIT BOUNDARY PASS: 21 unsafe runtime mutations refused; no Docker or original inputs.'
+$standalone=$base|ConvertTo-Json -Depth 12|ConvertFrom-Json -AsHashtable
+$standalone.Config.Image=$imageId
+Assert-NativeAudit $standalone $id $session $imageId $database $now.AddSeconds(-1) -Untagged
+$arguments=Get-NativeAuditArguments $session $database -Untagged -PairImageId $imageId
+if($arguments[-3] -cne $imageId -or ($arguments -join ' ').Contains('/run/fleetory-native:')){throw 'Wrong standalone audit arguments.'}
+foreach($invalid in @('',(Get-NativeAuditImageName $session))){
+    try{$null=Get-NativeAuditArguments $session $database -Untagged -PairImageId $invalid}
+    catch{if($_.Exception.Message -cne 'Native signer fixture refused: audit-pair-image'){throw};continue}
+    throw 'Standalone image ID required.'
+}
 $pair=$base|ConvertTo-Json -Depth 12|ConvertFrom-Json -AsHashtable
 $pair.Config.Image=$imageId
 $pair.HostConfig.Tmpfs['/run/fleetory-native']=$script:nativeAuditPairSecretsTmpfs
@@ -72,3 +83,5 @@ foreach($mutation in @(
 }
 if($pairRefused -ne 8){throw 'Pair secret mount checks incomplete.'}
 Write-Host 'NATIVE AUDIT PAIR MOUNT PASS: 8 unsafe profile/mount mutations refused; no Docker or original inputs.'
+& (Join-Path $PSScriptRoot 'NativeStandaloneStores.Tests.ps1')
+if($PassThru){return $refused}

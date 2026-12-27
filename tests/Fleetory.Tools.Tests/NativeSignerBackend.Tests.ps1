@@ -2,13 +2,14 @@
 # Generated-only native component acceptance. No operator paths, SSH or retained key inputs.
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
-& (Join-Path $PSScriptRoot 'NativeSignerBoundary.Tests.ps1')
+$signerRefusals=& (Join-Path $PSScriptRoot 'NativeSignerBoundary.Tests.ps1') -PassThru
 $repoRoot=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . (Join-Path $PSScriptRoot 'PilotNativeProcess.ps1')
 . (Join-Path $PSScriptRoot '../../eng/pilot/ProviderRecoveryTransport.ps1')
 . (Join-Path $PSScriptRoot '../../eng/pilot/ProviderRecoveryPolicy.ps1')
 . (Join-Path $PSScriptRoot 'PilotDisposableTls.ps1')
 . (Join-Path $PSScriptRoot 'NativeSignerFixture.ps1')
+. (Join-Path $PSScriptRoot 'NativeAuditDataFixture.ps1')
 . (Join-Path $PSScriptRoot 'NativeWorkerRuntime.ps1')
 $image='ghcr.io/openbao/openbao:2.7.1@sha256:6d2b93856e3fcf7b18ad855a0b51eaba474dc8b79cf554379ea32034797d2acf'
 $session=[Guid]::NewGuid().ToString('D');$records=[Collections.Generic.List[object]]::new()
@@ -17,8 +18,7 @@ $script:forceRestoreClaimed=$false;$script:credentialCanaries=[Collections.Gener
 $workerContext=$null;$providerId=$null;$public=$null
 $root=$share=$signerToken=$readonlyToken=$expiredToken=$revokedToken=$null
 $material=$wrongMaterial=$null;$stage='publish';$proof=$null
-$publicRoot=Join-Path $repoRoot ('artifacts/native-signer-'+$session)
-$published=Join-Path $publicRoot 'publish'
+$publicRoot=$null
 function Assert-True([bool]$Condition,[string]$Message){if(-not $Condition){throw $Message}}
 function Invoke-Docker([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$TimeoutSeconds=90,[switch]$AllowFailure){
     $result=if($IsLinux){Invoke-NativeBytes '/bin/sh' @('-c',(Get-ProviderDockerShellCommand $Arguments)) $InputBytes $TimeoutSeconds}
@@ -50,7 +50,7 @@ function Invoke-NativeProbe([string]$Mode,[string]$Token,[string]$Category,[swit
     Assert-True ($record.category -ceq $Category -and $record.agentCommandDispatched -eq $false) 'Native probe category mismatch.'
 }
 try{
-    $null=New-Item -ItemType Directory -Path $publicRoot
+    $publicRoot=New-NativeWorkerPayload $repoRoot 'signer' $session
     $published=Publish-NativeProbe $repoRoot 'SignerBackendProbe' $publicRoot
     $stage='images'
     foreach($candidate in @($image,$script:nativeSignerImage)){
@@ -107,7 +107,7 @@ try{
         Invoke-NativeProbe 'accepted' '' 'invalid-input' -Packet ([Text.Encoding]::UTF8.GetBytes($packet)) -ExpectedExit 64
     }
     $proof=[ordered]@{schema='fleetory.native-signer-backend.v1';verified=$true;nativeSignatureVerified=$true;
-        backendRefusals=8;unsupportedVersionHttpStatus=500;inputRefusals=3;boundaryMutationsRefused=23;rootRevokedBeforeProbe=$true;
+        backendRefusals=8;unsupportedVersionHttpStatus=500;inputRefusals=3;boundaryMutationsRefused=$signerRefusals;rootRevokedBeforeProbe=$true;
         workerOnlyLoopbackInterface=$true;workerSharesOnlyOwnedNetworkNoneProvider=$true;publishedPorts=0;
         sourceVpsAccessed=$false;originalMaterialUsed=$false;retainedKeyContinuityVerified=$false;
         fullSignerHostStarted=$false;agentCommandDispatched=$false;fullSystemRecoveryVerified=$false;phase7Complete=$false}
@@ -121,17 +121,15 @@ catch{
 }
 finally{
     $cleanupFailures=[Collections.Generic.List[string]]::new()
-    try{Remove-NativeWorker $workerContext}catch{$cleanupFailures.Add('worker')}
+    $workerGone=Close-NativeWorkerBranch $workerContext $repoRoot $publicRoot $cleanupFailures
     try{
+        Assert-True $workerGone 'Provider namespace still has an unresolved worker.'
         Remove-OwnedContainers
         foreach($record in $records){$lookup=if($record.Id){$record.Id}else{$record.Name};$gone=Invoke-Docker @('inspect',$lookup) -AllowFailure;Assert-True ($gone.ExitCode -ne 0 -and ($gone.Stderr+$gone.Stdout) -match '(?i)no such (object|container)') 'Provider cleanup unverified.'}
     }catch{$cleanupFailures.Add('provider')}
     if($public){$public.Key.Dispose()}
     $root=$share=$signerToken=$readonlyToken=$expiredToken=$revokedToken=$null
     $script:credentialCanaries.Clear();$material=$wrongMaterial=$null
-    try{
-        Remove-NativePublicPayload $repoRoot $publicRoot
-    }catch{$cleanupFailures.Add('public-payload')}
     if($cleanupFailures.Count -ne 0){throw ('Native fixture cleanup unverified: '+($cleanupFailures -join ','))}
 }
 if($proof){$proof.cleanupVerified=$true;$proof|ConvertTo-Json -Compress}

@@ -78,13 +78,16 @@ PID limits and independent 3300-second PID1 expiry with AutoRemove. Separate
 Only managed public probe payload is mounted read-only into the worker.
 
 The official immudb image has no shell for an independent expiry process. A
-fresh UUID-tagged fixture image copies only its binary from the pinned upstream
-image into the pinned ASP.NET runtime. Its Dockerfile enters via stdin, has no
-host build context or credentials, and uses network-none build steps. Both base
-images must already be inspected/pulled by their digests. The exact resulting
-image ID and UUID label bind container ownership; cleanup verifies both before
-removing only its fresh tag, then checks image absence. No source or runtime
-secrets enter image layers.
+fresh untagged image copies only the immudb binary from the pinned upstream
+image into the pinned ASP.NET runtime. The Dockerfile enters through stdin
+with no host build context or credentials. Both base images must be present
+and inspected by digest. The live builder must receive the original full
+image ID from Docker. The fixture checks that ID, the UUID label, creation
+time, user, layers and absence of tags and registry digests. It rejects
+any of the three source images as a build result. After confirmed audit
+container absence it removes the image by ID with `--no-prune` and
+checks absence again. No source or runtime secrets enter image layers.
+
 The fixture explicitly selects the classic builder for this COPY-only build:
 the existing Linux Docker wrapper requires its temporary CLI config to remain
 empty, whereas buildx stores state there. Its build-only transport forces the
@@ -96,15 +99,24 @@ The generated CA bundle and empty CA directory are scoped to the immudb process
 as well as the native client, including the REST proxy's internal gRPC connection.
 No host trust store or certificate-validation callback is changed.
 
-Portable contracts reject 16 PostgreSQL, 23 worker and 17 immudb runtime mutations;
-nine shared-worker refusal/fault contracts also run. Windows CI runs portable
-checks; Linux CI runs the full native fixture before the expensive quality suite.
-The store runtime constraints share one verifier while ownership, namespace and
-tmpfs policies stay specific to each store. Generated secret canaries must
-be absent from bounded probe stdout/stderr. Startup waits for actual TLS health,
-not a fixed delay. Cleanup validates ownership and absence for every container,
-attempts all removals after failures, and deletes only its resolved public
-artifact directory. Unknown cleanup never yields a verified result.
+The journal and Server fixtures retain the original quiet run replies for
+PostgreSQL and the Server fixture also retains the immudb reply. Each ID
+is bound to a single live owner, Docker client and store. An occupied name
+prevents creation. Neither a name nor a label authorizes adoption. A lost
+reply leaves the result unresolved, even if the resource expires. Cleanup
+requires fresh inspection by ID and confirmed absence of each child before
+removing its dependencies. Both immudb and the worker depend on PostgreSQL.
+The worker also holds the public payload, and immudb holds the built image.
+Independent cleanup branches still run after a failure. These checks do
+not recover an image after loss of its live owner.
+
+Portable tests reject 30 PostgreSQL, 23 worker and 21 immudb runtime mutations.
+The standalone store suite checks 49 refusals, including missing replies,
+aliased IDs, occupied names and out-of-order cleanup. The
+[worker suite](NativeSignerBackend.md#worker-cleanup) checks a further 56.
+Windows and Linux CI run the portable contracts. Linux also runs the native
+fixture. Generated secret canaries must be absent from bounded probe output.
+Startup waits for actual TLS health.
 
 This is generated component acceptance, not original credential/PKI admission,
 original HTTP/mTLS service admission, post-restore human login, current revocations,

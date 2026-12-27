@@ -2,8 +2,8 @@
 # Fresh local PostgreSQL and native Signer readiness. No retained DB, PKI or credentials.
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
-& (Join-Path $PSScriptRoot 'NativeJournalBoundary.Tests.ps1')
-& (Join-Path $PSScriptRoot 'NativeSignerBoundary.Tests.ps1')
+$journalRefusals=& (Join-Path $PSScriptRoot 'NativeJournalBoundary.Tests.ps1') -PassThru
+$signerRefusals=& (Join-Path $PSScriptRoot 'NativeSignerBoundary.Tests.ps1') -PassThru
 & (Join-Path $PSScriptRoot 'NativeWorkerRuntime.Tests.ps1')
 $repoRoot=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . (Join-Path $PSScriptRoot 'PilotNativeProcess.ps1')
@@ -12,9 +12,11 @@ $repoRoot=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . (Join-Path $PSScriptRoot 'PilotDisposableTls.ps1')
 . (Join-Path $PSScriptRoot 'NativeSignerFixture.ps1')
 . (Join-Path $PSScriptRoot 'NativeJournalFixture.ps1')
+. (Join-Path $PSScriptRoot 'NativeAuditDataFixture.ps1')
 . (Join-Path $PSScriptRoot 'NativeWorkerRuntime.ps1')
-$session=[Guid]::NewGuid().ToString('D');$dbId=$null;$dbStarted=$null;$dbImageId=$null;$dbClaimed=$false;$worker=$null
-$publicRoot=Join-Path $repoRoot ('artifacts/native-journal-'+$session)
+. (Join-Path $PSScriptRoot 'NativeStandaloneStores.ps1')
+$session=[Guid]::NewGuid().ToString('D');$dbId=$worker=$stores=$null
+$publicRoot=$null
 $material=$wrongMaterial=$null;$proof=$null;$stage='publish'
 $password=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
 $wrongPassword=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
@@ -27,9 +29,8 @@ function Invoke-Docker([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$Time
     return $result
 }
 function Read-Journal{
-    $info=@((Invoke-Docker @('inspect',$dbId)).Stdout|ConvertFrom-Json -AsHashtable)
-    Assert-True ($info.Count -eq 1) 'Journal identity ambiguous.'
-    Assert-NativeJournal $info[0] $dbId $session $dbImageId $dbStarted
+    Read-StandaloneStore $stores 'postgres'
+    Assert-True ([object]::Equals($dbId,$stores.Database.Id)) 'Database ID changed.'
 }
 function Write-JournalPublic([string]$Path,[string]$Value){
     Assert-True ($Path -cin @('/tmp/ca.pem','/tmp/server.crt','/tmp/server.key','/tmp/hba.conf')) 'Unknown PG slot.'
@@ -59,7 +60,7 @@ function Invoke-JournalProbe([string]$Mode,[string]$Expected){
     Assert-True ($record.httpHostStarted -eq $false -and $record.issuerActivated -eq $false) 'Unexpected host or issuer startup.'
 }
 try{
-    $null=New-Item -ItemType Directory -Path $publicRoot
+    $publicRoot=New-NativeWorkerPayload $repoRoot 'journal' $session
     $published=Publish-NativeProbe $repoRoot 'SignerJournalProbe' $publicRoot
     $stage='images'
     foreach($image in @($script:nativeJournalImage,$script:nativeSignerImage)){
@@ -68,12 +69,9 @@ try{
     }
     $dbImage=@((Invoke-Docker @('image','inspect',$script:nativeJournalImage)).Stdout|ConvertFrom-Json -AsHashtable)[0]
     $runtime=@((Invoke-Docker @('image','inspect',$script:nativeSignerImage)).Stdout|ConvertFrom-Json -AsHashtable)[0]
-    $dbImageId=[string]$dbImage.Id
-    $dbName='fleetory-native-journal-'+$session.Replace('-','')
-    $absent=Invoke-Docker @('inspect',$dbName) -AllowFailure
-    Assert-True ($absent.ExitCode -ne 0 -and ($absent.Stderr+$absent.Stdout) -match '(?i)no such (object|container)') 'Database name not fresh.'
-    $dbStarted=[DateTimeOffset]::UtcNow;$dbClaimed=$true;$stage='postgres'
-    $dbId=(Invoke-Docker (Get-NativeJournalArguments $session)).Stdout.Trim();Read-Journal
+    $stores=New-StandaloneState $session $publicRoot $dbImage.Id $runtime.Id
+    $stage='postgres';Start-StandaloneStore $stores 'postgres'
+    $dbId=$stores.Database.Id;Read-Journal
     $material=New-PilotDisposableTlsMaterial;$wrongMaterial=New-PilotDisposableTlsMaterial
     foreach($line in ($material.ServerPrivateKeyPem -split "`n")){if($line.Length -ge 40 -and -not $line.StartsWith('-----')){$canaries.Add($line.Substring(0,40))}}
     Write-JournalPublic '/tmp/ca.pem' $material.RootCertificatePem
@@ -132,7 +130,7 @@ try{
     Invoke-JournalProbe 'ready' 'ready'
     $proof=[ordered]@{schema='fleetory.native-journal-backend.v1';verified=$true;nativeReadinessAccepted=2;unsafePermissionRefusals=6;nativeSqlPrivilegeRefusals=5;
         wrongPasswordRefusals=1;wrongCaRefusals=1;plaintextRefusals=1;scramVerifierObserved=$true;verifiedTcpTls=$true;
-        providerBoundaryMutations=16;workerBoundaryMutations=23;workerOnlyLoopback=$true;publishedPorts=0;originalMaterialUsed=$false;
+        providerBoundaryMutations=$journalRefusals;workerBoundaryMutations=$signerRefusals;workerOnlyLoopback=$true;publishedPorts=0;originalMaterialUsed=$false;
         sourceVpsAccessed=$false;httpHostStarted=$false;issuerActivated=$false;transitBackendContacted=$false;originalRoleRecoveryVerified=$false;fullSystemRecoveryVerified=$false;phase7Complete=$false}
 }
 catch{
@@ -142,16 +140,11 @@ catch{
 }
 finally{
     $failures=[Collections.Generic.List[string]]::new()
-    try{Remove-NativeWorker $worker}catch{$failures.Add('worker')}
+    $workerGone=Close-NativeWorkerBranch $worker $repoRoot $publicRoot $failures
     try{
-        if($dbClaimed){
-            $lookup=if($dbId){$dbId}else{'fleetory-native-journal-'+$session.Replace('-','')}
-            $i=Invoke-Docker @('inspect',$lookup) -AllowFailure
-            if($i.ExitCode -eq 0){$found=@($i.Stdout|ConvertFrom-Json -AsHashtable);Assert-True ($found.Count -eq 1) 'Cleanup ambiguous.';$id=[string]$found[0].Id;Assert-NativeJournal $found[0] $id $session $dbImageId $dbStarted -CleanupOnly;$null=Invoke-Docker @('rm','-f','-v',$id);$i=Invoke-Docker @('inspect',$id) -AllowFailure}
-            Assert-True ($i.ExitCode -ne 0 -and ($i.Stderr+$i.Stdout) -match '(?i)no such (object|container)') 'Database absence unverified.'
-        }
+        Assert-True $workerGone 'Database namespace still has an unresolved worker.'
+        if($null -ne $stores){Remove-StandaloneStore $stores 'postgres'}
     }catch{$failures.Add('postgres')}
-    try{Remove-NativePublicPayload $repoRoot $publicRoot}catch{$failures.Add('public-payload')}
     $password=$wrongPassword=$placeholder=$material=$wrongMaterial=$null;$canaries.Clear()
     if($failures.Count -ne 0){throw ('Native journal cleanup unverified: '+($failures -join ','))}
 }

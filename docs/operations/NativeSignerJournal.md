@@ -58,11 +58,15 @@ code only, validates ownership/runtime before private writes and each probe,
 protects all eight generated File-provider slots under the dedicated
 `/run/fleetory-native/signer` tmpfs with 0600/0700 permissions,
 and verifies absence after cleanup. Both containers expire independently.
-Unknown cleanup cannot produce a verified result; both removals are attempted
-even after one fails. Public payload deletion is restricted to its newly
-created, resolved directory under repository artifacts.
+The [worker cleanup rules](NativeSignerBackend.md#worker-cleanup) require
+confirmed worker absence before removing PostgreSQL or its public payload.
+The payload must resolve to the fresh fixture directory under repository
+artifacts. The database uses the same [store ownership checks](NativeServerBackend.md)
+as the Server fixture. Only the live owner of the original Docker reply can
+inspect and remove the database by ID. A missing reply for either container
+leaves the result unresolved.
 
-Portable tests reject 16 unsafe PostgreSQL runtime mutations; the worker's
+Portable tests reject 30 unsafe PostgreSQL runtime mutations. The worker's
 23 mutations remain separate checks. Windows CI runs both boundary
 contracts. Linux CI also executes the native database and readiness cases.
 
