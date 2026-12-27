@@ -40,6 +40,8 @@
         function Assert-PgDataPacket {}
         function New-RetainedDeliveryPolicy { @{} }
         . (Join-Path $PSScriptRoot 'NativeAuditDataFixture.ps1')
+        # Load the real cleanup path before replacing only the test creation steps.
+        . (Join-Path $PSScriptRoot '../../eng/pilot/historical/RetainedAuditNamespace.ps1')
         function New-RetainedConfiguration {}
         function Enter-HistoricalCoordinatorAllocation {}
         $state = @{}
@@ -47,7 +49,7 @@
         function Get-NativeJournalArguments { 'create-postgres' }
         function Assert-NativeJournal {}
         function New-RetainedAuditNamespace {
-            if ($fault -eq 'namespace') { throw 'fixture-namespace-refusal' }
+            if ($fault -in 'namespace','vanished') { throw 'fixture-namespace-refusal' }
             @{ Fixture = [guid]::NewGuid().ToString('D'); Stores = [Collections.Generic.List[object]]::new() }
         }
         function Get-RetainedAuditArguments {
@@ -83,6 +85,12 @@
         }
         function Close-HistoricalRecoveryCoordinator {
             $meter.inflightObserver = $observer
+            if ($fault -eq 'vanished') {
+                # The live PG claim survives an automatic exit before cleanup starts.
+                $callsRemoved.Value = $true
+                $callsRemoved.Context = $context
+                $callsRemoved.Store = $store
+            }
             if ($fault -eq 'cleanup') {
                 # A nonempty, unclaimed ID must fail the real in-process custody check.
                 $store.Id = '1' * 64
@@ -91,13 +99,13 @@
 
         $kinds = 'application-postgres','signer-postgres','audit-immudb','audit-export'
         $pgId = '1' * 64
-        foreach ($fault in 'base64','digest2','digest4','image','coordinator','cleanup','namespace','arguments','lost-reply') {
+        foreach ($fault in 'base64','digest2','digest4','image','coordinator','cleanup','namespace','arguments','lost-reply','vanished') {
             $auditStage = $null
             # A prior successful attempt must not mask an unconfirmed creation.
             $script:cleanup = $true
             $calls = [Collections.Generic.List[string]]::new()
             $callsRemoved = @{ Value = $false }
-            if ($fault -in 'namespace','arguments','lost-reply') {
+            if ($fault -in 'namespace','arguments','lost-reply','vanished') {
                 $auditStage = @{ Material = $null; Historical = $null; ImageContext = $null }
             }
             $observed = [Collections.Generic.List[byte[]]]::new()
@@ -133,6 +141,7 @@
                 image { $message = 'fixture-image-refusal' }
                 coordinator { $message = 'fixture-coordinator-refusal' }
                 cleanup { $message = 'Audit container live custody refused: unclaimed-store.' }
+                vanished { $message = 'Audit data fixture refused: retained-pair-unexpected-absence' }
                 namespace { $message = 'fixture-namespace-refusal' }
                 arguments { $message = 'fixture-arguments-refusal' }
                 'lost-reply' { $message = 'Audit data fixture refused: retained-audit-create-unconfirmed' }
@@ -151,9 +160,16 @@
             if ($null -ne $auditStage) {
                 $expectedCalls = @('create-postgres', "inspect $pgId")
                 if ($fault -eq 'lost-reply') { $expectedCalls += 'create-audit' }
-                $expectedCalls += "inspect $pgId", "rm --force $pgId", "inspect $pgId"
+                $expectedCalls += "inspect $pgId"
+                if ($fault -eq 'vanished') {
+                    if (-not (Test-AuditDataStoreClosed $callsRemoved.Context $callsRemoved.Store)) {
+                        throw 'The original vanished PG claim remained open.'
+                    }
+                } else {
+                    $expectedCalls += "rm --force $pgId", "inspect $pgId"
+                }
                 if (($calls -join '|') -cne ($expectedCalls -join '|') -or
-                    $script:cleanup -ne ($fault -ne 'lost-reply')) { throw "Unexpected resource cleanup for $fault" }
+                    $script:cleanup -ne ($fault -notin 'lost-reply','vanished')) { throw "Unexpected resource cleanup for $fault" }
             }
             if ($observed.Count -ne $count) { throw "Unexpected decoded packet count for $fault" }
             foreach ($buffer in $observed) {
@@ -161,8 +177,8 @@
                 $cleared++
             }
         }
-        if ($cleared -ne 33) { throw 'Incomplete cleanup matrix.' }
-        'RETAINED PACKET CLEANUP PASS: 9 failures, 33 decoded buffers cleared, 5 observers disposed.'
+        if ($cleared -ne 37) { throw 'Incomplete cleanup matrix.' }
+        'RETAINED PACKET CLEANUP PASS: 10 failures, 37 decoded buffers cleared, 6 observers disposed.'
     } finally {
         $parent = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath()))
         if ($fixture.Parent.FullName -cne $parent -or -not $fixture.Name.StartsWith('fleetory-packet-cleanup-', [StringComparison]::Ordinal)) {
