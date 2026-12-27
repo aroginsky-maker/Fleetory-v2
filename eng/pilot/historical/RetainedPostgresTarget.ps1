@@ -10,6 +10,7 @@ function Assert-RetainedWorkWindow($WorkPeer,[double]$ElapsedSeconds){
 # Fixed PostgreSQL data-stage owner. Receives frozen private-pipe bytes, never source paths or adopted IDs.
 function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hashtable]$Payload,[hashtable]$Expected,
     [ValidateSet('complete','after-acquire','lease-expired','after-work','lease-after-work','inspection-exit','inflight-sql-exit','inflight-restore-exit')][string]$Flow='complete',$AuditStage=$null){
+    $script:cleanup=$false
     $pilot=Join-Path $Repository 'eng/pilot'
     foreach($helper in @('HistoricalAuditInputPins.ps1','HistoricalRecoveryCoordinator.ps1','HistoricalRecoveryInFlight.ps1')){. (Join-Path $pilot $helper)}
     . (Join-Path $Repository 'tests/Fleetory.Tools.Tests/NativeAuditDataFixture.ps1')
@@ -250,7 +251,9 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
         }
         function Write-RetainedPgSlot([string]$Path,[string]$Value){Write-RetainedConfiguredFile 'postgres' $Path $Value}
         function Remove-RetainedAuditChild{
-            if($null -eq $auditStore -or $null -eq $auditStore.Id -or [Fleetory.Pilot.AuditContainerCustody]::Closed($auditContext,$auditStore,$client)){return}
+            if($null -eq $auditStore){return}
+            Assert-ImmuData ($null -ne $auditStore.Id) 'retained-audit-create-unconfirmed'
+            if([Fleetory.Pilot.AuditContainerCustody]::Closed($auditContext,$auditStore,$client)){return}
             $auditId=Read-RetainedAuditNamespace $auditContext $auditStore -CleanupOnly
             $null=Invoke-AuditDataContainerOperation $auditContext $auditStore 'Remove' @('rm','--force',$auditId)
             $null=Invoke-AuditDataContainerOperation $auditContext $auditStore 'ConfirmRemoval' @('inspect',$auditId)
@@ -293,11 +296,14 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
             $identifier=Read-RetainedPg
             if($null -ne $AuditStage){
                 $auditContext=New-RetainedAuditNamespace $context $store $AuditStage.ImageContext
-                $auditStore=@{Session=$auditContext.Fixture;Name=('fleetory-retained-audit-'+$auditContext.Fixture.Replace('-',''));
+                $pendingAuditStore=@{Session=$auditContext.Fixture;Name=('fleetory-retained-audit-'+$auditContext.Fixture.Replace('-',''));
                     Role='retained-coupled-audit';Started=[DateTimeOffset]::UtcNow;Id=$null}
-                $auditContext.Stores.Add($auditStore)
+                $auditContext.Stores.Add($pendingAuditStore)
                 if($AuditStage.ContainsKey('AdmissionPeer')){Confirm-RetainedServiceUseLive $AuditStage.AdmissionPeer $peer.cancel.Token}
-                $auditStore.Id=Invoke-AuditDataContainerOperation $auditContext $auditStore 'Create' (Get-RetainedAuditArguments $auditContext $auditStore) -TimeoutSeconds 15
+                $auditArguments=Get-RetainedAuditArguments $auditContext $pendingAuditStore
+                # Publish to cleanup only when requesting creation, after all preflight checks.
+                $auditStore=$pendingAuditStore
+                $auditStore.Id=Invoke-AuditDataContainerOperation $auditContext $auditStore 'Create' $auditArguments -TimeoutSeconds 15
                 $auditId=Read-RetainedAuditNamespace $auditContext $auditStore
                 if($AuditStage.ContainsKey('AdmissionPeer')){
                     $meter.probePlan=Start-RetainedProbeReadback $state $AuditStage.ImageContext $auditId

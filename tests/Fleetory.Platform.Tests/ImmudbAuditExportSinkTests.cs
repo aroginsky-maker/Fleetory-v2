@@ -109,6 +109,43 @@ public sealed class ImmudbAuditExportSinkTests
         Assert.Equal(0, handler.WriteAttempts);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Delivers_and_retries_a_full_postgresql_audit_context(bool escapePlus)
+    {
+        using var handler = new ImmudbHandler { EscapePlus = escapePlus, WriteResponseFailuresRemaining = 1 };
+        using var sink = new ImmudbAuditExportSink(new Uri("https://audit.example/"),
+            "audit-writer", "private-password", handler: handler);
+        var original = NewEvent(Guid.NewGuid(), "Core.Device.Read", DateTimeOffset.UtcNow);
+        // Three-character keys and JSON punctuation occupy 145 bytes across 16 entries.
+        var context = Enumerable.Range(0, 16).ToDictionary(
+            index => "k" + index.ToString("D2", System.Globalization.CultureInfo.InvariantCulture),
+            index => new string('~', index == 15 ? 879 : 1024));
+        Assert.Equal(16 * 1024, JsonSerializer.SerializeToUtf8Bytes(context).Length);
+        var record = original.Record with
+        {
+            Actor = new ActorReference(new string('Ж', 128), ActorKind.Person),
+            Action = new string('Ж', 128),
+            Target = new AuditTarget(new string('Ж', 64), new string('Ж', 128)),
+            CorrelationId = new CorrelationId(new string('Ж', 128)),
+            Context = context
+        };
+        var auditEvent = original with { Record = record };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await sink.PublishAsync(auditEvent));
+        await sink.PublishAsync(auditEvent);
+
+        Assert.Equal(2, handler.WriteAttempts);
+        Assert.Equal(1, handler.CommittedWrites);
+        Assert.InRange(handler.ReadbackBytes, escapePlus ? 48 * 1024 : 16 * 1024 + 1, 64 * 1024);
+
+        handler.ExtraPadding = 64 * 1024;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () => await sink.PublishAsync(auditEvent));
+        Assert.Contains("too large", error.Message, StringComparison.Ordinal);
+        Assert.Equal(1, handler.CommittedWrites);
+    }
+
     [Fact]
     public async Task Refuses_oversized_readback_response_after_the_write()
     {
@@ -173,6 +210,9 @@ public sealed class ImmudbAuditExportSinkTests
         public bool MalformedLoginResponse { get; set; }
         public bool DatabaseSelectionForbidden { get; set; }
         public bool OversizedReadResponse { get; set; }
+        public bool EscapePlus { get; set; } = true;
+        public int ReadbackBytes { get; private set; }
+        public int ExtraPadding { get; set; }
         public string ExpectedDatabase { get; set; } = "defaultdb";
         public int WriteResponseFailuresRemaining { get; set; }
         public string StoredRevision { get; set; } = "1";
@@ -245,12 +285,22 @@ public sealed class ImmudbAuditExportSinkTests
             {
                 return Json(HttpStatusCode.OK, new string('x', (16 * 1024) + 1));
             }
-            return _values.TryGetValue(storedKey, out var storedValue)
-                ? Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
-                {
-                    key = storedKey, value = storedValue, revision = StoredRevision
-                }))
-                : Json(HttpStatusCode.NotFound, "{}");
+            if (!_values.TryGetValue(storedKey, out var storedValue))
+            {
+                return Json(HttpStatusCode.NotFound, "{}");
+            }
+
+            var response = JsonSerializer.Serialize(new
+            {
+                key = storedKey, value = storedValue, revision = StoredRevision
+            });
+            if (!EscapePlus)
+            {
+                response = response.Replace(@"\u002B", "+", StringComparison.Ordinal);
+            }
+            response += new string(' ', ExtraPadding);
+            ReadbackBytes = Encoding.UTF8.GetByteCount(response);
+            return Json(HttpStatusCode.OK, response);
         }
 
         private static HttpResponseMessage Json(HttpStatusCode status, string body) =>

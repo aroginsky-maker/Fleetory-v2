@@ -44,6 +44,26 @@ run establishes only structural/chain consistency: the corresponding
 transfer, use both independently approved inputs and retain both true flags
 and the exact `exportSha256` from the deterministic verification summary.
 
+## Readback of the transferred version
+
+Record the verified export digest independently before transfer. From the
+custodian's system, retrieve the exact object version and use that download
+as the export. Use the approved source anchor from the same transfer, the
+pinned public key and the digest recorded before upload.
+
+```powershell
+./eng/verify-immudb-receipt-export.ps1 `
+  -ExportPath $downloadedVersion -AnchorPath $approvedAnchor `
+  -PublicKeyPath $pinnedKey -ExpectedExportSha256 $approvedTransferDigest
+```
+
+The verifier checks the exact bytes it parses, including whitespace. A different
+valid export fails the digest check. For subsequent transfers also pass the
+predecessor inputs below. Retain the successful summary with the custodian's
+evidence of the object identifier, version, immutable retention mode, expiry
+and independent administrative control. The verifier checks the downloaded
+content only. The custodian must establish the version and retention evidence.
+
 ## Previously approved checkpoint
 
 To detect rollback of both a candidate package and its matching local anchor,

@@ -61,6 +61,41 @@ try {
         throw 'A valid receipt-history extension was rejected.'
     }
 
+    # A valid extension can still be the wrong object version for this transfer.
+    $readback = @{
+        ExportPath = $candidate
+        AnchorPath = $anchor
+        PublicKeyPath = $keyPath
+        CheckpointPath = $checkpoint
+        ExpectedCheckpointSha256 = $approvedDigest
+        ExpectedExportSha256 = $forward.exportSha256.ToLowerInvariant()
+    }
+    $verified = & $verify @readback | ConvertFrom-Json
+    if ($verified.exportSha256 -cne $forward.exportSha256 -or -not $verified.checkpointVerified) {
+        throw 'The approved transfer failed readback with its predecessor.'
+    }
+    Assert-Rejected {
+        & $verify -ExportPath $candidate -ExpectedExportSha256 $forward.exportSha256
+    } 'source anchor and independently pinned public key'
+    Assert-Rejected {
+        & $verify -ExportPath $candidate -AnchorPath $anchor -ExpectedExportSha256 $forward.exportSha256
+    } 'source anchor and independently pinned public key'
+    Assert-Rejected {
+        & $verify -ExportPath $candidate -PublicKeyPath $keyPath -ExpectedExportSha256 $forward.exportSha256
+    } 'source anchor and independently pinned public key'
+    $initialTransfer = & $verify -ExportPath $candidate -AnchorPath $anchor -PublicKeyPath $keyPath `
+        -ExpectedExportSha256 $forward.exportSha256 | ConvertFrom-Json
+    if ($initialTransfer.checkpointVerified -or -not $initialTransfer.signaturesVerified -or
+        -not $initialTransfer.anchorPathVerified -or $initialTransfer.exportSha256 -cne $forward.exportSha256) {
+        throw 'Initial transfer readback did not verify the approved bytes, anchor and signatures.'
+    }
+    $readback.ExpectedExportSha256 = $approvedDigest
+    Assert-Rejected { & $verify @readback } 'approved transfer digest'
+    $readback.ExpectedExportSha256 = $forward.exportSha256
+    [IO.File]::AppendAllText($candidate, " ")
+    $null = Invoke-CheckpointVerification
+    Assert-Rejected { & $verify @readback } 'approved transfer digest'
+
     # Roll back both the candidate and its matching anchor. Signatures remain
     # valid, so only the independently identified checkpoint detects rollback.
     Write-Candidate @($first)

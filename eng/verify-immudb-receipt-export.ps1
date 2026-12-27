@@ -6,7 +6,8 @@ param(
     [string] $AnchorPath,
     [string] $PublicKeyPath,
     [string] $CheckpointPath,
-    [ValidatePattern('^[0-9A-Fa-f]{64}$')][string] $ExpectedCheckpointSha256
+    [ValidatePattern('\A[0-9A-Fa-f]{64}\z')][string] $ExpectedCheckpointSha256,
+    [ValidatePattern('\A[0-9A-Fa-f]{64}\z')][string] $ExpectedExportSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,8 +27,16 @@ $export = Get-ReceiptExportAbsolutePath $ExportPath 'Export path'
 if (-not (Test-Path -LiteralPath $export -PathType Leaf)) {
     throw 'The receipt export does not exist.'
 }
+$verifyTransfer = $PSBoundParameters.ContainsKey('ExpectedExportSha256')
+if ($verifyTransfer -and ([string]::IsNullOrWhiteSpace($AnchorPath) -or
+    [string]::IsNullOrWhiteSpace($PublicKeyPath))) {
+    throw 'Export readback requires the source anchor and independently pinned public key.'
+}
 $read = Read-ReceiptExport $export
 $result = Test-ReceiptExportPackage $read.Package $AnchorPath $PublicKeyPath $read.Bytes
+if ($verifyTransfer -and $result.exportSha256 -cne $ExpectedExportSha256.ToUpperInvariant()) {
+    throw 'The export hash does not match the independently approved transfer digest.'
+}
 $result['checkpointVerified'] = $false
 if ($hasCheckpoint) {
     $verifiedCheckpoint = Test-ReceiptExportCheckpoint $read.Package $CheckpointPath `

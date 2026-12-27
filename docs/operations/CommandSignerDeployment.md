@@ -50,8 +50,11 @@ Provision journal schema v3 with `eng/provision-signing-journal.sql`. Grant the
 runtime login only CONNECT, schema USAGE and SELECT/INSERT on all three signer
 request/result/rejection tables, and only SELECT on `client_certificate_revocations`.
 Keep the revocation writer on an independent operator identity. Startup and `/health/ready` check these
-rights, deny UPDATE/DELETE/TRUNCATE/schema CREATE and reject privileged,
-replication-capable or session-role-switched connections. Use direct grants;
+rights, require database CONNECT and schema USAGE, deny UPDATE/DELETE/TRUNCATE/schema CREATE and reject privileged,
+replication-capable or session-role-switched connections. On PostgreSQL 17 and
+later, MAINTAIN on any of the four tables also blocks startup and readiness.
+Keep maintenance operations such as CLUSTER and REINDEX under a separate role.
+Use direct grants;
 runtime login membership in other roles is rejected. Database credentials must not be shared with
 Fleetory Server. `/health/live` and `/health/ready` require registered mTLS too;
 readiness verifies the journal, while Transit failures are reported by signing

@@ -121,6 +121,28 @@ public sealed partial class SigningHostTlsTests(PostgreSqlTestFixture fixture)
         Assert.Equal(1L, await lab.CountAsync("signing_rejections"));
     }
 
+    [Theory]
+    [InlineData("signing_requests")]
+    [InlineData("signing_results")]
+    [InlineData("signing_rejections")]
+    [InlineData("client_certificate_revocations")]
+    public async Task Maintenance_privilege_blocks_readiness_and_startup(string table)
+    {
+        await using var lab = await HostLab.CreateAsync(fixture);
+        using var client = lab.Pki.CreateClient(lab.Pki.Client);
+        await lab.ExecuteOwnerAsync($"GRANT MAINTAIN ON signer.{table} TO {lab.Role}");
+        using var ready = await client.GetAsync(lab.Url + "/health/ready");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, ready.StatusCode);
+
+        await using var unsafeApp = SigningHostApplication.Build(lab.Arguments());
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => unsafeApp.StartAsync());
+        Assert.Contains("runtime permissions", error.Message);
+
+        await lab.ExecuteOwnerAsync($"REVOKE MAINTAIN ON signer.{table} FROM {lab.Role}");
+        using var restored = await client.GetAsync(lab.Url + "/health/ready");
+        Assert.Equal(HttpStatusCode.NoContent, restored.StatusCode);
+    }
+
     [Fact]
     public async Task Missing_result_permission_withholds_envelope_and_readiness_degrades()
     {
@@ -142,11 +164,13 @@ public sealed partial class SigningHostTlsTests(PostgreSqlTestFixture fixture)
     [InlineData("owner")]
     [InlineData("replication")]
     [InlineData("membership")]
+    [InlineData("schema-usage")]
     public async Task Startup_rejects_privileged_database_credentials(string kind)
     {
         await using var lab = await HostLab.CreateAsync(fixture);
         if (kind == "owner") { lab.Secrets.Write("signer-postgresql", fixture.ConnectionString); }
         else if (kind == "replication") { await lab.ExecuteOwnerAsync($"ALTER ROLE {lab.Role} REPLICATION"); }
+        else if (kind == "schema-usage") { await lab.ExecuteOwnerAsync($"REVOKE USAGE ON SCHEMA signer FROM {lab.Role}"); }
         else { await lab.ExecuteOwnerAsync($"GRANT pg_read_all_data TO {lab.Role}"); }
         await using var unsafeApp = SigningHostApplication.Build(lab.Arguments());
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => unsafeApp.StartAsync());

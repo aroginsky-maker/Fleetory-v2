@@ -10,6 +10,8 @@ namespace Fleetory.Platform.Audit;
 public sealed class ImmudbAuditExportSink : IAuditExportSink, IDisposable
 {
     private const int MaximumResponseBytes = 16 * 1024;
+    private const int MaximumReadbackBytes = 64 * 1024;
+    private const int ReadbackEnvelopeBytes = 4 * 1024;
     private const string DefaultDatabaseName = "defaultdb";
     private static readonly char[] InvalidDatabaseNameCharacters = ['/', '\\', ':'];
     private readonly Uri _address;
@@ -92,7 +94,12 @@ public sealed class ImmudbAuditExportSink : IAuditExportSink, IDisposable
             throw new InvalidOperationException("Immudb audit readback failed.");
         }
 
-        using var stored = await ReadJsonAsync(readResponse, cancellationToken);
+        // The echoed base64 value can contain '+' encoded as six JSON bytes.
+        // Only the expected value earns extra space beyond the ordinary response limit.
+        var encodedLength = value.Length + 5L * value.AsSpan().Count('+');
+        var readbackLimit = (int)Math.Clamp(encodedLength + ReadbackEnvelopeBytes,
+            MaximumResponseBytes, MaximumReadbackBytes);
+        using var stored = await ReadJsonAsync(readResponse, cancellationToken, readbackLimit);
         var root = stored.RootElement;
         if (root.GetProperty("key").GetString() != key ||
             root.GetProperty("value").GetString() != value ||
@@ -175,10 +182,10 @@ public sealed class ImmudbAuditExportSink : IAuditExportSink, IDisposable
     }
 
     private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int maximumBytes = MaximumResponseBytes)
     {
         var bytes = await BoundedHttpContentReader.ReadAsync(response.Content,
-            MaximumResponseBytes, cancellationToken);
+            maximumBytes, cancellationToken);
 
         try
         {

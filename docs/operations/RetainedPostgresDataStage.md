@@ -14,6 +14,12 @@ container ID, label, report or coordinator projection grants no resource access.
 Removal is consumed before the native operation, confirmed by a separate absence
 reply and refused on replay before another Docker call.
 
+A failure before the audit create request preserves the original error after
+successful PostgreSQL cleanup. If the request returns no confirmed ID, cleanup
+refuses with `retained-audit-create-unconfirmed`. The owner still removes its
+confirmed PostgreSQL target, skips audit removal and withholds the combined
+cleanup success flag.
+
 The target uses the existing pinned PostgreSQL 18.6 fixture profile: network
 `none`, no host ports or mounts, UID/GID 999, read-only root, dropped capabilities,
 no-new-privileges and three bounded tmpfs directories. Memory is limited to

@@ -2,6 +2,19 @@
 
 Fleetory's REST audit sink proves that one `EventId` can be written once and read back at revision 1. That check does not prove that the immudb server has not been rolled back or replaced. The separate `eng/verify-immudb-state.ps1` operation records an independently reviewable state receipt.
 
+The writer limits login and database selection responses to 16 KiB. Audit
+readback uses the expected base64 value's JSON-encoded length plus 4 KiB for
+the REST envelope, clamped to 16–64 KiB. This accounts for a plus sign written
+as six JSON bytes. PostgreSQL limits the serialized context to 16 KiB. The
+remaining text fields total at most 576 UTF-16 units, each requiring at most
+six JSON bytes. Allowing 512 bytes for field names, IDs, timestamps and
+punctuation gives at most 20,352 bytes before base64 encoding. In the ASCII
+JSON emitted by the default serializer, a plus sign can occur only in the
+fourth position of each base64 quartet. Even with every such sign escaped,
+the value occupies at most 61,056 bytes. The pump still requires the exact
+key, value and revision 1 before acknowledgement. Operational verification
+scripts retain their separate 16 KiB limit.
+
 ## State endpoint and signature
 
 The verifier reads `GET /api/db/state` from an HTTPS origin. immudb exposes this endpoint as `ImmuService_CurrentState`; its `ImmutableState` contains the selected database name, the latest committed `txId`, a 32-byte `txHash`, and an optional `Signature` containing `publicKey` and `signature` bytes. Fleetory requires the expected database (`defaultdb` unless explicitly changed), a positive transaction ID, a 32-byte hash, and a signature. It pins the operator key and verifies the immudb v1.11.2 signing payload: a big-endian uint32 database-name length, UTF-8 database name, big-endian uint64 transaction ID and transaction hash. The signature is ECDSA P-256 ASN.1 DER, and `publicKey` is the 65-byte uncompressed point; verification uses the managed .NET cryptography API. A missing key, malformed base64, public-key mismatch, invalid signature or non-HTTPS origin fails closed.

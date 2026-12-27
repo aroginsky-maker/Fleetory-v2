@@ -39,11 +39,48 @@
         }
         function Assert-PgDataPacket {}
         function New-RetainedDeliveryPolicy { @{} }
-        function Invoke-Docker {
+        . (Join-Path $PSScriptRoot 'NativeAuditDataFixture.ps1')
+        function New-RetainedConfiguration {}
+        function Enter-HistoricalCoordinatorAllocation {}
+        $state = @{}
+        function Register-RetainedCoordinator {}
+        function Get-NativeJournalArguments { 'create-postgres' }
+        function Assert-NativeJournal {}
+        function New-RetainedAuditNamespace {
+            if ($fault -eq 'namespace') { throw 'fixture-namespace-refusal' }
+            @{ Fixture = [guid]::NewGuid().ToString('D'); Stores = [Collections.Generic.List[object]]::new() }
+        }
+        function Get-RetainedAuditArguments {
+            if ($fault -eq 'arguments') { throw 'fixture-arguments-refusal' }
+            'create-audit'
+        }
+        function Invoke-Docker([string[]]$Arguments) {
+            if ($Arguments[0] -ne 'image') {
+                $calls.Add($Arguments -join ' ')
+                $stdout = ''
+                $stderr = ''
+                $exit = 0
+                switch ($Arguments[0]) {
+                    'create-postgres' { $stdout = "$pgId`n" }
+                    'create-audit' { throw 'fixture-reply-lost' }
+                    'rm' { $callsRemoved.Value = $true; $stdout = "$pgId`n" }
+                    'inspect' {
+                        if ($callsRemoved.Value) {
+                            $exit = 1
+                            $stderr = "no such container: $pgId"
+                        } else { $stdout = '{"Id":"inert"}' }
+                    }
+                    default { throw 'Unexpected cleanup call.' }
+                }
+                return @{ ExitCode = $exit; StdoutBytes = [Text.Encoding]::ASCII.GetBytes($stdout)
+                    StderrBytes = [Text.Encoding]::ASCII.GetBytes($stderr) }
+            }
             if ($fault -eq 'image') { throw 'fixture-image-refusal' }
             @{ Stdout = (@{ Id = 'sha256:' + ('a' * 64) } | ConvertTo-Json -Compress) }
         }
-        function Open-HistoricalRecoveryCoordinator { throw 'fixture-coordinator-refusal' }
+        function Open-HistoricalRecoveryCoordinator {
+            if ($null -eq $auditStage) { throw 'fixture-coordinator-refusal' }
+        }
         function Close-HistoricalRecoveryCoordinator {
             $meter.inflightObserver = $observer
             if ($fault -eq 'cleanup') {
@@ -53,7 +90,16 @@
         }
 
         $kinds = 'application-postgres','signer-postgres','audit-immudb','audit-export'
-        foreach ($fault in 'base64','digest2','digest4','image','coordinator','cleanup') {
+        $pgId = '1' * 64
+        foreach ($fault in 'base64','digest2','digest4','image','coordinator','cleanup','namespace','arguments','lost-reply') {
+            $auditStage = $null
+            # A prior successful attempt must not mask an unconfirmed creation.
+            $script:cleanup = $true
+            $calls = [Collections.Generic.List[string]]::new()
+            $callsRemoved = @{ Value = $false }
+            if ($fault -in 'namespace','arguments','lost-reply') {
+                $auditStage = @{ Material = $null; Historical = $null; ImageContext = $null }
+            }
             $observed = [Collections.Generic.List[byte[]]]::new()
             $packets = @{}
             $pins = @{}
@@ -87,26 +133,36 @@
                 image { $message = 'fixture-image-refusal' }
                 coordinator { $message = 'fixture-coordinator-refusal' }
                 cleanup { $message = 'Audit container live custody refused: unclaimed-store.' }
+                namespace { $message = 'fixture-namespace-refusal' }
+                arguments { $message = 'fixture-arguments-refusal' }
+                'lost-reply' { $message = 'Audit data fixture refused: retained-audit-create-unconfirmed' }
             }
             $observer = [IO.MemoryStream]::new()
             $failure = $null
-            try { $null = Invoke-RetainedPostgresTarget $fixture.FullName $empty $payload $expected }
+            try { $null = Invoke-RetainedPostgresTarget $fixture.FullName $empty $payload $expected -AuditStage $auditStage }
             catch { $failure = $_.Exception }
             try {
                 if ($null -eq $failure) { throw "Unexpected acceptance for $fault" }
-                if ($fault -in @('coordinator','cleanup') -and $observer.CanWrite) { throw "Observer still open for $fault" }
+                if (($fault -in @('coordinator','cleanup') -or $null -ne $auditStage) -and $observer.CanWrite) { throw "Observer still open for $fault" }
             } finally { $observer.Dispose() }
             if ($fault -eq 'base64') {
                 if ($failure.GetBaseException() -isnot [FormatException]) { throw "Unexpected error for $fault" }
             } elseif ($failure.GetBaseException().Message -cne $message) { throw "Unexpected error for $fault ($($failure.GetBaseException().Message))" }
+            if ($null -ne $auditStage) {
+                $expectedCalls = @('create-postgres', "inspect $pgId")
+                if ($fault -eq 'lost-reply') { $expectedCalls += 'create-audit' }
+                $expectedCalls += "inspect $pgId", "rm --force $pgId", "inspect $pgId"
+                if (($calls -join '|') -cne ($expectedCalls -join '|') -or
+                    $script:cleanup -ne ($fault -ne 'lost-reply')) { throw "Unexpected resource cleanup for $fault" }
+            }
             if ($observed.Count -ne $count) { throw "Unexpected decoded packet count for $fault" }
             foreach ($buffer in $observed) {
                 if ($buffer.Length -ne 64 -or ($buffer -ne 0)) { throw "Packet still contains data after $fault" }
                 $cleared++
             }
         }
-        if ($cleared -ne 21) { throw 'Incomplete cleanup matrix.' }
-        'RETAINED PACKET CLEANUP PASS: 6 failures, 21 decoded buffers cleared, 2 observers disposed.'
+        if ($cleared -ne 33) { throw 'Incomplete cleanup matrix.' }
+        'RETAINED PACKET CLEANUP PASS: 9 failures, 33 decoded buffers cleared, 5 observers disposed.'
     } finally {
         $parent = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath()))
         if ($fixture.Parent.FullName -cne $parent -or -not $fixture.Name.StartsWith('fleetory-packet-cleanup-', [StringComparison]::Ordinal)) {
