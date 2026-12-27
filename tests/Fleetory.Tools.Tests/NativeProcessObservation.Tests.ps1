@@ -37,6 +37,13 @@ try{
     Require ($state.refused-and$state.calls-eq2-and$watch.Elapsed.TotalSeconds-lt5-and$null-ne$state.process) 'bounded-inflight-refusal'
     Require $state.process.HasExited 'exact-own-client-exited'
 }finally{if($null-ne$state.process){$state.process.Dispose()}}
+# A short-lived nonzero exit still returns one object, with both binary streams intact.
+$bytes = [byte[]](0, 255, 128, 10, 13, 0)
+$echo = 'import sys; b=sys.stdin.buffer.read(); sys.stdout.buffer.write(b); sys.stderr.buffer.write(b[::-1]); sys.exit(37)'
+$short = @(Invoke-NativeBytes $Python @('-I','-S','-c',$echo) -InputBytes $bytes -TimeoutSeconds 5)
+Require ($short.Count -eq 1 -and $short[0].ExitCode -eq 37 -and
+    [Convert]::ToHexString($short[0].StdoutBytes) -ceq '00FF800A0D00' -and
+    [Convert]::ToHexString($short[0].StderrBytes) -ceq '000D0A80FF00') 'bounded-native-exit-and-replies'
 $late=@{finalRefused=$false}
 $final={param([Diagnostics.Process]$Process)
     if($Process.HasExited){$late.finalRefused=$true;throw [OperationCanceledException]::new('Generated final admission refused.')}
@@ -111,7 +118,7 @@ try{
 }
 Require ($ignored.observed-and$ignored.refused-and$watch.Elapsed.TotalSeconds-lt5) 'expired-observer-return-refused'
 . (Join-Path $PSScriptRoot 'ObservedCommandShape.Tests.ps1')
-Write-Output 'NATIVE PROCESS OBSERVATION PASS:7 native cases and 8 exec-purpose refusals; own client cancelled; unrelated process preserved; final/expired result refused; no Docker/data/secret access.'
+Write-Output 'NATIVE PROCESS OBSERVATION PASS:8 native cases and 8 exec-purpose refusals; own client cancelled; unrelated process preserved; final/expired result refused; no Docker/data/secret access.'
 
 & (Join-Path $PSScriptRoot 'NativeProfileForwarding.Tests.ps1') -Python $Python
 

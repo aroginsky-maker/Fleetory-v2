@@ -5,6 +5,7 @@ using Fleetory.Platform.Persistence;
 using Fleetory.Security.Infrastructure;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace ServerBackendProbe;
 
@@ -13,9 +14,8 @@ internal static class RetainedHostControl
 {
     private const int MaximumBody = 192 * 1024;
 
-    internal static async Task<object> ExecuteAsync(WebApplication app, PlatformDbContext platform, CancellationToken cancellation)
+    internal static async Task<object> ExecuteAsync(Func<WebApplication> buildApplication, CancellationToken cancellation)
     {
-        NativeHostLifecycle.RequireUnstarted(app);
         using var input = await ReadAsync(cancellation);
         var packet = input.RootElement;
         AuditExpectationSnapshot.Object(packet, "fixture", "snapshotBase64", "snapshotSha256", "profile", "observation");
@@ -46,6 +46,12 @@ internal static class RetainedHostControl
                 comparison.GetProperty("sourceExpectationSha256").GetString() == AuditObservation.JsonHash(derived));
         }
         using var expectedDocument = JsonDocument.Parse(snapshot);
+
+        cancellation.ThrowIfCancellationRequested();
+        await using var app = buildApplication();
+        NativeHostLifecycle.RequireUnstarted(app);
+        await using var scope = app.Services.CreateAsyncScope();
+        var platform = scope.ServiceProvider.GetRequiredService<PlatformDbContext>();
         var before = await InspectAsync(packet, expectedDocument.RootElement, platform, historical, cancellation);
         var stopMilliseconds = await NativeHostLifecycle.ExecuteAsync(app, cancellation);
         var after = await InspectAsync(packet, expectedDocument.RootElement, platform, historical, cancellation);

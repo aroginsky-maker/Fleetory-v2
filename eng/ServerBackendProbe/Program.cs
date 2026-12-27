@@ -3,6 +3,7 @@ using Fleetory.Core.Persistence;
 using Fleetory.Platform.Persistence;
 using Fleetory.Security.Infrastructure;
 using Fleetory.Server;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -107,30 +108,17 @@ internal static class Program
             await AuditFixtureControl.ExecuteAsync(mode, deadline.Token);
             return new { category = mode, httpHostStarted = false, issuerActivated = false };
         }
-        var files = new FileSecretProvider(PrivateDirectory);
-        var binding = new NpgsqlConnectionStringBuilder(files.GetRequiredSecret("fleetory-postgresql"));
-        if (binding.Host != "127.0.0.1" || binding.Database != "fleetory" || binding.Username != "fleetory_server" ||
-            binding.Port != 5432 || binding.GssEncryptionMode != GssEncryptionMode.Disable || !string.IsNullOrEmpty(binding.Options) ||
-            binding.RootCertificate != PrivateDirectory + "/infrastructure-ca" ||
-            binding.SslMode != (mode == "db-plaintext" ? SslMode.Disable : SslMode.VerifyFull))
-        { throw new InvalidOperationException("Invalid generated fixture binding."); }
-        if (mode == "retained-runtime") { return await RetainedRuntimeControl.ExecuteAsync(deadline.Token); }
-        await using var app = FleetoryApplication.Build([
-            "--environment=Production", "--Logging:LogLevel:Default=None",
-            "--Logging:WorkerObservation:LogLevel:Default=Error",
-            "--Fleetory:Secrets:Provider=File", "--Fleetory:Secrets:Directory=" + PrivateDirectory,
-            "--Fleetory:Web:Port=19580", "--Fleetory:AgentGateway:Enabled=true", "--Fleetory:AgentGateway:Port=19581",
-            "--Fleetory:AdminGateway:Enabled=true", "--Fleetory:AdminGateway:Port=19582", "--Fleetory:AdminGateway:BindAddress=127.0.0.1",
-            "--Fleetory:AdminGateway:Oidc:Enabled=true", "--Fleetory:AdminGateway:Oidc:Authority=https://127.0.0.1:19999/realms/fixture",
-            "--Fleetory:AdminGateway:Oidc:Audience=fleetory-fixture", "--Fleetory:AdminGateway:Oidc:ClientId=fleetory-fixture",
-            "--Fleetory:AuditExport:Enabled=true", "--Fleetory:AuditExport:Sink=Immudb", "--Fleetory:AuditExport:Address=https://127.0.0.1:8090",
-            "--Fleetory:AuditExport:Username=" + (mode is "audit-readonly" or "retained-readonly-host" ? "fixture_reader" : "fixture_writer"),
-            "--Fleetory:AuditExport:Database=" + (mode == "audit-database" ? "missingfixture" : "fleetoryaudit")
-        ]);
+        if (mode == "retained-readonly-host")
+        { return await RetainedHostControl.ExecuteAsync(() => BuildApplication(mode), deadline.Token); }
+        if (mode == "retained-runtime")
+        {
+            AssertDatabaseBinding(mode);
+            return await RetainedRuntimeControl.ExecuteAsync(deadline.Token);
+        }
+        await using var app = BuildApplication(mode);
         await using var scope = app.Services.CreateAsyncScope();
         var platform = scope.ServiceProvider.GetRequiredService<PlatformDbContext>();
         var core = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
-        if (mode == "retained-readonly-host") { return await RetainedHostControl.ExecuteAsync(app, platform, deadline.Token); }
         if (mode is "pair-host" or "v2pair-host") { return await FreshPairHost.ExecuteAsync(app, platform, mode == "v2pair-host", deadline.Token); }
         if (mode == "schema")
         {
@@ -162,5 +150,33 @@ internal static class Program
         if (!app.Environment.IsProduction() || app.Lifetime.ApplicationStarted.IsCancellationRequested)
         { throw new InvalidOperationException("Fixture host started."); }
         return new { category, httpHostStarted = false, issuerActivated = false };
+    }
+
+    private static void AssertDatabaseBinding(string mode)
+    {
+        var files = new FileSecretProvider(PrivateDirectory);
+        var binding = new NpgsqlConnectionStringBuilder(files.GetRequiredSecret("fleetory-postgresql"));
+        if (binding.Host != "127.0.0.1" || binding.Database != "fleetory" || binding.Username != "fleetory_server" ||
+            binding.Port != 5432 || binding.GssEncryptionMode != GssEncryptionMode.Disable || !string.IsNullOrEmpty(binding.Options) ||
+            binding.RootCertificate != PrivateDirectory + "/infrastructure-ca" ||
+            binding.SslMode != (mode == "db-plaintext" ? SslMode.Disable : SslMode.VerifyFull))
+        { throw new InvalidOperationException("Invalid generated fixture binding."); }
+    }
+
+    private static WebApplication BuildApplication(string mode)
+    {
+        AssertDatabaseBinding(mode);
+        return FleetoryApplication.Build([
+            "--environment=Production", "--Logging:LogLevel:Default=None",
+            "--Logging:WorkerObservation:LogLevel:Default=Error",
+            "--Fleetory:Secrets:Provider=File", "--Fleetory:Secrets:Directory=" + PrivateDirectory,
+            "--Fleetory:Web:Port=19580", "--Fleetory:AgentGateway:Enabled=true", "--Fleetory:AgentGateway:Port=19581",
+            "--Fleetory:AdminGateway:Enabled=true", "--Fleetory:AdminGateway:Port=19582", "--Fleetory:AdminGateway:BindAddress=127.0.0.1",
+            "--Fleetory:AdminGateway:Oidc:Enabled=true", "--Fleetory:AdminGateway:Oidc:Authority=https://127.0.0.1:19999/realms/fixture",
+            "--Fleetory:AdminGateway:Oidc:Audience=fleetory-fixture", "--Fleetory:AdminGateway:Oidc:ClientId=fleetory-fixture",
+            "--Fleetory:AuditExport:Enabled=true", "--Fleetory:AuditExport:Sink=Immudb", "--Fleetory:AuditExport:Address=https://127.0.0.1:8090",
+            "--Fleetory:AuditExport:Username=" + (mode is "audit-readonly" or "retained-readonly-host" ? "fixture_reader" : "fixture_writer"),
+            "--Fleetory:AuditExport:Database=" + (mode == "audit-database" ? "missingfixture" : "fleetoryaudit")
+        ]);
     }
 }

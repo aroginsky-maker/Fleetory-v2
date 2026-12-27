@@ -33,9 +33,9 @@ try{
     Write-Output $diagnostic.Stdout.Trim()
     $historical=Invoke-NativeBytes $Python @('-B',(Join-Path $PSScriptRoot 'audit_historical_expectations_tests.py'),'--probe',$dll) -TimeoutSeconds 120
     if(($historical.Stdout+$historical.Stderr).Contains('PRIVATE_INPUT_CANARY',[StringComparison]::Ordinal)){throw 'Historical canary reached parent output.'}
-    if($historical.ExitCode -ne 0 -or $historical.Stderr -notmatch 'Ran 15 tests' -or $historical.Stderr -notmatch '(?m)^OK\s*$'){throw 'Generated historical expectations failed; no payload logged.'}
+    if($historical.ExitCode -ne 0 -or $historical.Stderr -notmatch 'Ran 16 tests' -or $historical.Stderr -notmatch '(?m)^OK\s*$'){throw 'Generated historical expectations failed; no payload logged.'}
     Write-Output $historical.Stderr.Trim()
-    @{schema='fleetory.generated-historical-expectations.v1';verified=$true;nativeMethods=15;nullContextMembers=1;
+    @{schema='fleetory.generated-historical-expectations.v1';verified=$true;nativeMethods=16;nullContextMembers=1;
         productionSinkSerializationUsed=$true;productionPumpDeserializationUsed=$true;exactAsciiGoldenValuesVerified=$true;
         strictDefaultNullRefusalVerified=$true;historicalComparisonOnly=$true;writerAdmissionVerified=$false;
         realBackendContacted=$false;originalInputsRead=$false;executionAuthorized=$false;originalExpectationsAccepted=$false;

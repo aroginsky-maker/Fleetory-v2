@@ -424,11 +424,15 @@ function Invoke-NativeBytes([string] $Executable, [string[]] $Arguments, [byte[]
                 $observationCancel.Token.ThrowIfCancellationRequested()
                 $nextObservation = $stopwatch.Elapsed.TotalSeconds + 1
             }
-            if ($process.HasExited -and $stdoutTask.IsCompleted -and $stderrTask.IsCompleted -and $writeTask.IsCompleted) {
+            $exited = $process.HasExited
+            if ($exited -and $stdoutTask.IsCompleted -and $stderrTask.IsCompleted -and $writeTask.IsCompleted) {
                 if ($null -ne $ObserveProcess) { $null = & $ObserveProcess $process $observationCancel.Token; $observationCancel.Token.ThrowIfCancellationRequested() }
                 break
             }
-            Start-Sleep -Milliseconds 20
+            # Wake on exit, then recheck the deadline, transfers and observer.
+            # An exited child can still have pending pipe I/O.
+            if ($exited) { Start-Sleep -Milliseconds 20 }
+            else { $null = $process.WaitForExit(20) }
         }
         $null = $stdoutTask.GetAwaiter().GetResult()
         $null = $stderrTask.GetAwaiter().GetResult()

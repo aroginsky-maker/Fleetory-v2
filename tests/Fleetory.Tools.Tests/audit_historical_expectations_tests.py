@@ -49,7 +49,9 @@ class HistoricalExpectationTests(unittest.TestCase):
         return value
 
     def refused(self, kind='AuditExpectationInputException', **kwargs):
-        result = self.invoke(**kwargs)
+        self.assert_refused(self.invoke(**kwargs), kind)
+
+    def assert_refused(self, result, kind):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, b'')
         value = json.loads(result.stdout)
@@ -132,6 +134,43 @@ class HistoricalExpectationTests(unittest.TestCase):
         self.refused(nonce='invalid')
         self.snapshot['profile'] = 'historical-one-null-member-readonly.v1'
         self.refused()
+
+    def test_retained_host_refuses_invalid_bindings_before_private_slots(self):
+        import historical_audit_observation as policy
+
+        # Never run this probe against an installed fixture or inspect its files.
+        self.assertFalse(os.path.lexists('/run/fleetory-native/server'))
+        snapshot = json.dumps(self.snapshot, separators=(',', ':')).encode()
+        # Preserve native field order, as in the compact retained PowerShell frame.
+        source = json.dumps(self.produce(data=snapshot), separators=(',', ':')).encode()
+        observation = policy.build(source, H(source), NONCE,
+            dict(database='fleetoryaudit', tx=5, txHash=strict.B(b'x' * 32)),
+            dict(containerId='a' * 64, imageId='sha256:' + 'b' * 64, probeSha256=H(PROBE.read_bytes())))
+        frame = dict(fixture=NONCE, snapshotBase64=strict.B(snapshot), snapshotSha256=H(snapshot),
+                     profile='historical-one-null-readonly', observation=observation)
+        # A consistent control reaches the missing configuration. A malformed baseline
+        # must not make every mutation appear to pass.
+        self.refused_frame(frame, 'InvalidOperationException')
+        for field in ('snapshot-pin', 'known-value', 'snapshotSha256', 'sourceNonce', 'sourceExpectationSha256'):
+            with self.subTest(field=field):
+                invalid = copy.deepcopy(frame)
+                comparison = invalid['observation']['comparison']
+                if field == 'snapshot-pin':
+                    invalid['snapshotSha256'] = '0' * 64
+                elif field == 'known-value':
+                    rows = invalid['observation']['knownEvents']
+                    rows[0]['valueSha256'] = '0' * 64
+                    comparison['knownValuesCommitment'] = policy.commitment(rows)
+                elif field == 'sourceNonce':
+                    comparison[field] = '00000000-0000-4000-8000-000000000002'
+                else:
+                    comparison[field] = '0' * 64
+                self.refused_frame(invalid, 'AuditExpectationInputException')
+
+    def refused_frame(self, frame, kind):
+        result = subprocess.run(['dotnet', str(PROBE), 'retained-readonly-host'],
+            input=json.dumps(frame, separators=(',', ':')).encode(), capture_output=True, timeout=25)
+        self.assert_refused(result, kind)
 
     def test_cli_arity_and_unrecognized_modes_cannot_fall_through(self):
         for args in ([MODE], [MODE, '0' * 64], [MODE, '0' * 64, NONCE, 'extra'],

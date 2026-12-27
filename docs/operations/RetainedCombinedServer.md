@@ -65,6 +65,19 @@ cleanup after coordinator loss. It does not prove atomicity against arbitrary
 in-flight operation interruption, unknown creation outcomes, native owner death,
 Docker daemon failure or host loss.
 
+The retained probe validates the bounded input before it reads the generated
+configuration or builds the application. Five historical input mutations fail
+at this point. The portable test uses a consistent control that reaches the
+missing configuration and checks the failure type for each mutation. The
+coherently changed snapshot still requires the actual PostgreSQL comparison.
+The native test checks all three ports separately after each refusal.
+
+The process loop waits up to 20 ms for the specific child to exit. It checks
+the deadline, transfer state and observer again on wakeup. A call with pending
+redirected I/O waits for the remaining transfers after exit. The final observation
+can still reject the result. The 75-second work limit and all executable
+identity checks apply throughout.
+
 Expected configuration writes are 22 in the completed Server case, 12 in each
 post-restore failure case and zero in the other three cases. Every case requires
 two configuration drift refusals and one immutable-collection refusal. The
