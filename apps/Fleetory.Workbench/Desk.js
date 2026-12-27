@@ -4,7 +4,7 @@ const byId = id => document.getElementById(id)
 const statuses = { active: 'В работе', maintenance: 'На обслуживании', retired: 'Списано' }
 const dateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' })
 const formatDate = value => dateFormat.format(new Date(value))
-const normalize = value => value.toLocaleLowerCase('ru')
+const normalize = value => value.normalize('NFC').toLocaleLowerCase('ru')
 let snapshot = null
 let visible = []
 let selected = null
@@ -41,6 +41,8 @@ function setBusy(value) {
 function deviceRow(device) {
   const row = element('article', null, 'row')
   row.dataset.id = device.id
+  const label = device.name + ', ' + device.site
+  row.setAttribute('aria-label', label)
   const identity = element('div')
   identity.append(element('strong', device.name))
   if (device.isLocal) identity.append(element('small', 'Локальная инвентаризация'))
@@ -49,6 +51,7 @@ function deviceRow(device) {
   const actions = element('div', null, 'actions')
   const edit = element('button', 'Изменить')
   edit.dataset.action = 'edit'
+  edit.setAttribute('aria-label', 'Изменить устройство ' + label)
   edit.onclick = () => openEditor(device)
   actions.append(edit)
   if (device.isLocal) {
@@ -96,7 +99,9 @@ function renderDevices() {
   byId('columns').hidden = !visible.length
   byId('empty').hidden = snapshot.devices.length !== 0
   byId('missing').hidden = !snapshot.devices.length || !!visible.length
-  byId('devices').replaceChildren(...visible.map(deviceRow))
+  const list = document.createDocumentFragment()
+  for (const device of visible) list.append(deviceRow(device))
+  byId('devices').replaceChildren(list)
   byId('local').parentElement.hidden = !snapshot.devices.length
   byId('local').hidden = snapshot.devices.some(device => device.isLocal)
   setBusy(busy)
@@ -129,27 +134,27 @@ async function load(path, body, dialog, feedback) {
   byId('error').hidden = true
   showNotice('feedback', '')
   if (dialog) showNotice(dialog.id + 'Error', '')
+  let focusAfterSave
   try {
     const data = body ? await request(path, body) : await request(path)
     if (dialog) dialog.close()
-    if (dialog) {
-      byId('status').value = ''
-      byId('search').value = ''
-    }
     render(data)
+    if (dialog) {
+      const saved = selected?.id || data.events[0]?.deviceId
+      focusAfterSave = Array.from(byId('devices').children)
+        .find(row => row.dataset.id === saved)?.querySelector('[data-action=edit]')
+      if (!focusAfterSave) {
+        feedback += ' Устройство скрыто текущим фильтром.'
+        focusAfterSave = byId('feedback')
+      }
+    }
     showNotice('feedback', feedback)
   } catch (error) {
     const message = error.message || 'Не удалось получить данные.'
     if (dialog) {
       const notice = byId(dialog.id + 'Error')
       showNotice(notice.id, message)
-      const refresh = element('button', 'Закрыть и обновить данные')
-      refresh.type = 'button'
-      refresh.onclick = () => {
-        dialog.close()
-        reload()
-      }
-      notice.append(document.createElement('br'), refresh)
+      if (selected && error.status === 409) offerComparison(dialog, notice)
     } else {
       byId('message').textContent = message
       byId('error').hidden = false
@@ -157,15 +162,52 @@ async function load(path, body, dialog, feedback) {
     }
   } finally {
     setBusy(false)
+    focusAfterSave?.focus()
   }
+}
+
+function offerComparison(dialog, notice) {
+  const refresh = element('button', 'Сравнить с сохранённой версией')
+  refresh.type = 'button'
+  refresh.onclick = async () => {
+    if (busy || !selected) return
+    setBusy(true)
+    try {
+      const data = await request('/api/desk')
+      const latest = data.devices.find(device => device.id === selected.id)
+      if (!latest) throw new Error('Устройство недоступно.')
+      render(data)
+      showNotice(notice.id, 'Сохранено в реестре')
+      notice.append(element('p', [latest.name, latest.site, statuses[latest.status], latest.notes]
+        .filter(Boolean).join(' · '), 'comparison'))
+      const apply = element('button', 'Загрузить эту версию')
+      apply.type = 'button'
+      apply.onclick = () => {
+        if (dialog.id === 'editor') {
+          fillEditor(latest)
+          byId('name').focus()
+        } else {
+          selected = latest
+          showNotice(notice.id, '')
+          byId('collect').focus()
+        }
+      }
+      notice.append(apply)
+    } catch (error) {
+      showNotice(notice.id, error.message + ' Введённые данные сохранены в форме.')
+      notice.append(document.createElement('br'), refresh)
+    } finally {
+      setBusy(false)
+    }
+  }
+  notice.append(document.createElement('br'), refresh)
 }
 
 function reload() {
   return load('/api/desk')
 }
 
-function openEditor(device) {
-  if (busy || stopped) return
+function fillEditor(device) {
   selected = device
   byId('editorTitle').textContent = device ? 'Изменить устройство' : 'Добавить устройство'
   byId('name').value = device?.name || ''
@@ -173,6 +215,11 @@ function openEditor(device) {
   byId('deviceStatus').value = device?.status || 'active'
   byId('notes').value = device?.notes || ''
   showNotice('editorError', '')
+}
+
+function openEditor(device) {
+  if (busy || stopped) return
+  fillEditor(device)
   byId('editor').showModal()
 }
 

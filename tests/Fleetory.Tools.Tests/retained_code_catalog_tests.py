@@ -15,6 +15,20 @@ C,H=catalog.C,catalog.H
 REFUSALS=(ValueError,OSError,KeyError,TypeError,catalog.lease.files.archive.ArchiveError)
 
 
+class CheckoutCatalogTests(unittest.TestCase):
+    def test_checked_out_operator_namespace_fits_closed_catalog_before_native_work(self):
+        # Exercise the actual checkout too. Artificial catalogs alone missed new file types
+        # and a combined file count above the native lease limit.
+        with patch.object(Path, 'read_bytes') as read, patch.object(catalog.lease, '_HeldCode') as held:
+            names = catalog.names(catalog.REPO)
+            self.assertIn('eng/pilot/historical/retained_code_catalog.py', names)
+            self.assertIn('src/Fleetory.Server/Fleetory.Server.csproj', names)
+            self.assertEqual(len(names), len({name.casefold() for name in names}))
+            self.assertLessEqual(len(names), catalog.lease.MAX_FILES)
+            read.assert_not_called()
+            held.assert_not_called()
+
+
 class CatalogTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='fleetory-code-catalog-')

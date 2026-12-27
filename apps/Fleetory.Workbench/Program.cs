@@ -74,7 +74,17 @@ try
         Console.WriteLine("Fleetory запущен. Оставьте окно открытым на время работы.");
         Console.WriteLine("Завершить работу можно в интерфейсе или нажатием Ctrl+C.");
         Console.WriteLine("База данных — " + Path.Combine(root, "fleetory.db"));
-        Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose();
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose();
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            if (Console.IsOutputRedirected)
+                throw;
+            Console.WriteLine("Откройте эту локальную ссылку вручную. Не пересылайте её другим людям.");
+            Console.WriteLine(uri);
+        }
     }
     await app.WaitForShutdownAsync();
     return 0;

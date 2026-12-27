@@ -31,7 +31,9 @@ async function request(path, body) {
     const data = await response.json().catch(() => null);
     if (!response.ok || !data) {
         const reason = data?.message || 'Не удалось выполнить запрос. Обновите данные и попробуйте ещё раз.';
-        throw new Error(reason);
+        const error = new Error(reason);
+        error.status = response.status;
+        throw error;
     }
     return data;
 }

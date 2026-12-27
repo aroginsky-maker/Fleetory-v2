@@ -585,9 +585,11 @@ jobs:
       - name: Check local inventory, concurrent edits and restarts
         shell: pwsh
         run: |
-          dotnet publish ./eng/Fleetory.Workbench/Fleetory.Workbench.csproj -c Release --disable-build-servers -o artifacts/workbench
+          dotnet publish ./apps/Fleetory.Workbench/Fleetory.Workbench.csproj -c Release --disable-build-servers -o artifacts/workbench
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -I -B ./eng/Fleetory.Workbench/WorkbenchChecks.py ./artifacts/workbench/Fleetory.Workbench.dll
+          python -I -B ./apps/Fleetory.Workbench/WorkbenchChecks.py ./artifacts/workbench/Fleetory.Workbench.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I -B ./apps/Fleetory.Workbench/WorkbenchRecovery.py ./artifacts/workbench/Fleetory.Workbench.dll
 
       - name: Verify signed artifact anti-rollback on Windows
         shell: pwsh

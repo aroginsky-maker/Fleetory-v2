@@ -4,6 +4,13 @@ PHASE 6 PostgreSQL persistence is complete. PHASE 7 now includes signed-command 
 
 PHASE 6 was verified on 16 October 2026: 44/44 tests, disposable PostgreSQL migrations and readiness, Windows/Linux server packages, and Sonar Quality Gate passed. Sonar reported 85.9% new-code coverage, 0.0% new-code duplication, 88.1% overall coverage, and 0.0% overall duplication. See `Fleetory_v2_PHASE6_Implementation_Report.md` for the full evidence.
 
+## Local inventory workbench
+
+[Run Fleetory Workbench](apps/Fleetory.Workbench/README.md) to manage a device register on one computer.
+The standalone launcher hosts Fleetory Server on loopback and saves records in a separate SQLite database.
+It starts empty and collects local inventory only after confirmation. The application is independent of the
+native recovery toolchain and does not enable the production gateways.
+
 ## Incoming baseline
 
 ```text

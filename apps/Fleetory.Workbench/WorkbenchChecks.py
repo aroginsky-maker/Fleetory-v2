@@ -81,6 +81,7 @@ def workbench(dll, directory, interrupt=False):
             validate(snapshot)
             return snapshot
 
+        request.origin = origin
         yield request
         if interrupt:
             process.kill()
