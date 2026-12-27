@@ -15,11 +15,11 @@ final gate documentation.
 | `wormAnchor` | Hash-linked receipts, export/checkpoint verification and pilot archival | Independently controlled immutable retention, object/version/hash and custody evidence; a mutable local copy or self-asserted flag is insufficient |
 | `recovery` | Scoped component restores, generated native service tests, bounded input/process/resource contracts | One accepted complete recovery scope with code/configuration/secret/provider/PKI/identity continuity, human/Agent acceptance, failure/cleanup evidence and measured full RPO/RTO |
 
-The current public cleanup work is preparation for the last row. Read-only OS
-identity observations and a retained local consumed-attempt record do not prove
-independent supervisor lifetime, actual create-receipt origin or cleanup after
-controller/supervisor death. Those properties must be demonstrated before
-original service recovery depends on them. Local process-restart replay refusal
+The [fixed public worker](IndependentPublicCleanup.md) tests distinguish
+explicit cleanup by its live creator from automatic Docker removal after
+creator death. The recovery row still requires evidence for the actual
+dependent service containers and images, including independent supervision,
+original receipt custody and cleanup when the creator is lost. Local process-restart replay refusal
 also does not authenticate independent anti-rollback custody of the operator disk.
 
 Before each new sensitive operation, prepare the actual executable plan and its

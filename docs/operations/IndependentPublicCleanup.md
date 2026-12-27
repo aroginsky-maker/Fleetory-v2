@@ -39,13 +39,52 @@ socket mount is used.
 The fixed worker has UID/GID 65534, a read-only root, no network, mounts, ports or
 credentials, ALL capabilities dropped, no-new-privileges, 64 MiB memory, 0.25 CPU,
 32 PIDs, no restart and automatic removal. Its fixed command exits after thirty
-seconds. This passive fallback is tested separately by killing the guardian:
-the idle controller exits and the worker eventually auto-removes without a
-cleanup executor. It is not a general independent supervisor-death cleanup
-guarantee. Docker/host failure, a paused worker, malicious replacement and the
-pre-receipt create crash gap remain unverified; no success is inferred from an
-unknown result. The active action uses both wall and monotonic deadlines, refuses
+seconds. The active action checks both wall and monotonic deadlines, refuses
 clock rollback and has a bounded reaction window.
+
+## Losing the actual creator
+
+Run `python3 -B tests/Fleetory.Tools.Tests/native_public_cleanup_guard.py` from
+the repository root with the pinned Python image cached and the ordinary
+`artifacts` directory present. The existing Linux job runs the same entrypoint.
+The fixture retains a separate start record for every attempt. Its observer
+holds each original creator process through a Windows Job or an unreaped Linux
+process group. It verifies the creator and controller identities, including
+birth, image and Job membership or parentage, before terminating the creator.
+It never signals a PID from a message.
+
+| Interruption | What the observer must see | Durable records after exit |
+| --- | --- | --- |
+| Before the Docker run call | The fault hook stops before dispatch. No matching container or event is observed. | Start only |
+| Lost reply | The hook withholds a complete successful reply from the guard. The guard refuses creation replay and cleanup before another native call. No ID is in the fault frame. | Start only |
+| Before writing ready | The guard admits the original full reply and checks the live runtime. The hook interrupts entry to the ready record. | Start only |
+| After writing ready | The regular unmodified entrypoint publishes the receipt. | Start and ready |
+
+The first three interruptions run only in the fixture child. The observer
+records file identities and lengths while the creator holds exclusive files.
+It compares the same files after process exit, checks their contents and
+checks again after the worker lifetime. All four cases require the actual
+controller to exit. No case permits a cleanup record.
+
+Each of the three workers must be running both before and after creator
+death with the exact image, sandbox, process labels and nonce. A filtered
+listing can identify a worker for observation only. The observer requires a
+single ordered sequence of Docker create, start, die with exit code zero and
+destroy for that full ID. The creator must exit between start and die. The
+fixed 30-second sleeper must run for at least 29 seconds by Docker timestamps.
+A missing or inconsistent sequence fails the test. An empty event history by
+itself cannot establish that a call never occurred. The observer separately
+checks absence by full ID and nonce, preservation of the cached base and an
+unchanged independent 120-second sentinel. Only the sentinel owner explicitly
+removes its own container using the original create and start replies.
+
+All four cases share a 75-second work window. The short fixed sleeps fit
+within the 3300-second ceiling. Neither the service lifetime nor any CI
+timeout changes. The test records passive Docker removal separately from
+confirmed guard cleanup. A missing reply stays unresolved. This exercise
+does not establish recovery during an in-flight daemon operation, creation of
+a dependent service pair, image disposal after creator loss, host or daemon
+failure, paused workers or rollback-resistant custody.
 
 Portable contracts require exact runtime fields, integer resource limits,
 unknown/duplicate JSON key refusal, full IDs, canonical UUIDs, fixed launch
