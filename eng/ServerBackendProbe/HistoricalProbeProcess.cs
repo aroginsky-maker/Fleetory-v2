@@ -147,11 +147,16 @@ internal static partial class HistoricalProbeProcess
     private static int ReadDaemonPid()
     {
         RequirePrivatePath(DaemonDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, FileAttributes.Directory);
-        var file = new FileInfo(DaemonPidFile);
+        return ReadPidFile(DaemonPidFile);
+    }
+
+    private static int ReadPidFile(string path)
+    {
+        var file = new FileInfo(path);
         if (file.Length is < 1 or > 12 ||
             (file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
             throw Refused();
-        var text = File.ReadAllText(DaemonPidFile).Trim();
+        var text = File.ReadAllText(path).Trim();
         if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) ||
             pid <= 1 || pid.ToString(CultureInfo.InvariantCulture) != text)
             throw Refused();

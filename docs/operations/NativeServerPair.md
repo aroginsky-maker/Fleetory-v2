@@ -150,21 +150,70 @@ original inputs, credentials or PKI.
    its own image by receipt and verifies the base images. Neither a Docker
    event nor a subsequently discovered ID can replace a lost claim.
 
-Run the portable contracts from the repository root in PowerShell 7.3 or
-later with Python 3 (use `python3` on Linux).
+Use `measure_events` to report the two wall-clock intervals from the Docker
+start event and from `State.StartedAt` to the same die event. Keep all values
+as integer nanoseconds. The second interval can explain part of a shortfall.
+The first determines the 3300-second result. Neither measures the monotonic
+runtime of sleep. Even a zero exit code, a matching destroy event and an
+independent absence check cannot override a short lifetime.
+
+## Creator loss with active services
+
+Use a separate generated pair and one fresh session. The image owner pins
+the exact published probe and all base images. The creator uses the same
+two create receipts and the audit profile with the private 0700 tmpfs.
+`Start-ExpiryServices` verifies the DLL in the container before generating
+test material. It uses the existing database initialization functions,
+checks SQL and audit health and writes only the disposable database password
+to an exclusive 0600 file in tmpfs. The observer needs no immudb login.
+
+1. From the original creator, start one interactive exec without a TTY on
+   the claimed audit container. Set `SSL_CERT_FILE=/tmp/ca.pem` and
+   `SSL_CERT_DIR=/tmp/empty-ca-dir`. Run
+   `dotnet /tool/ServerBackendProbe.dll --pair-expiry-observe`.
+   Pass the inherited pipes to `Start-ExpiryObserver`. The executable and
+   arguments come from the pinned launcher. Never accept a command from a frame.
+2. The image owner runs `Invoke-ExpiryInterruption -Services`. Each request
+   contains the stage and a fresh 32-character lowercase UUID without separators.
+   Require the first response while the creator is alive. Check the creator's
+   birth again, kill only that process and wait for its exit. Send the second
+   challenge on the existing pipe and close the input. Require EOF after the
+   second response, empty stderr and two unchanged container inspections.
+   No new exec is permitted after the creator exits.
+3. The probe keeps one PostgreSQL connection and one immudb pidfd open across
+   both requests. Two SQL queries check the database, authenticated runtime role,
+   TLS, backend PID and postmaster start time. Each audit health request is
+   bracketed by checks on the pidfile, executable, kernel start ticks and pidfd.
+   Reject any identity change, replay, extra bytes or timeout. The probe has
+   30 seconds inside the overall active limit of 75 seconds.
+4. The read-only observer uses `service_event_args` to project event names
+   and exec IDs in Docker. Converting the action to text before splitting at
+   the first colon keeps the command and arguments out of collected records.
+   Preserve both histories and compare with each independently captured stream.
+   For `observe_services`, supply counts, daemon positions and expected exit
+   codes from the launcher. Require complete ordered exec triples. The final
+   audit probe must finish after the creator exits. A missing daemon exit or
+   an unexpected status rejects the history. Use separate absence checks by
+   ID, label and exact name for each store. Preserve any refusal even if the
+   original build owner subsequently verifies and removes its own image.
+
+### Portable checks
+
+Run from the repository root in PowerShell 7.3 or later with Python 3
+(use `python3` on Linux).
 
 ```powershell
 python -B ./tests/Fleetory.Tools.Tests/native_pair_expiry_tests.py
+python -B ./tests/Fleetory.Tools.Tests/native_service_events_tests.py
 ./tests/Fleetory.Tools.Tests/NativePairExpiryCreator.Tests.ps1
 ./tests/Fleetory.Tools.Tests/NativePairExpiryPipe.Tests.ps1
+./tests/Fleetory.Tools.Tests/NativePairExpiryServices.Tests.ps1
 ```
 
-These CI tests exercise ten event cases, fourteen creation scenarios with
-replay refusals, three greeting refusals, seventeen pipe refusals and a real
-local PowerShell child exit with simulated inspections. They allocate no Docker resources. A live
-trial needs separate operator evidence for the full timers and final absence.
-It cannot prove cleanup after loss of the image owner, daemon or host, or
-recovery from an unknown create outcome with active services.
+CI uses simulated Docker replies and real PowerShell children. Retain separate
+operator evidence for real service responses, lifetime, removal and image
+cleanup. These tests leave simultaneous loss of the image owner, Docker or
+the host and unknown create outcomes unresolved.
 
 This controller verifies a generated nonempty pair and native application lifecycle.
 It establishes neither original-v2 inventory compatibility nor original deployment

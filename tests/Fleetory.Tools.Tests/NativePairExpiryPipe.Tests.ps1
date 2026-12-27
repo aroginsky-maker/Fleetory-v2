@@ -1,5 +1,5 @@
 #requires -Version 7.3
-param([switch]$Creator)
+param([switch]$Creator,[switch]$Services,[switch]$Probe)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/NativeSignerFixture.ps1"
@@ -10,18 +10,36 @@ $pg='sha256:'+('3'*64)
 $img='sha256:'+('4'*64)
 $dbId='a'*64
 $auditId='b'*64
+if($Probe){
+    foreach($stage in 'before','after'){
+        $request=Read-ExpiryFrame ([Console]::In) $timer
+        Assert-NativeSigner ($request -cmatch ('\A'+$stage+' [a-f0-9]{32}\z')) 'test-probe'
+        if($stage -ceq 'after'){Assert-NativeSigner ([Console]::In.Read() -eq -1) 'test-eof'}
+        Send-ExpiryFrame ([Console]::Out) "live $request 43 1798393123456789 72 9834521"
+    }
+    exit 0
+}
 if($Creator){
     $received=Read-ExpiryRequest $timer
     Assert-NativeSigner ($received.PgImageId -ceq $pg -and $received.ImageId -ceq $img) 'test-image'
-    Complete-ExpiryRequest @{creatorPid=$PID;nonce=$received.Fixture;image=$img;parent=$dbId;child=$auditId;dbPid=11;auditPid=12}
+    $claim=@{creatorPid=$PID;nonce=$received.Fixture;image=$img;parent=$dbId;child=$auditId;dbPid=11;auditPid=12}
+    if($Services){
+        $start=[Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+        $start.UseShellExecute=$false
+        foreach($a in '-NoProfile','-NonInteractive','-File',$PSCommandPath,'-Probe'){$start.ArgumentList.Add($a)}
+        Start-ExpiryObserver $start $claim
+    }
+    Complete-ExpiryRequest $claim
     throw 'Child unexpectedly returned.'
 }
 $session=[guid]::NewGuid().ToString('D')
 $profile=New-ExpiryCreatorContext $session $img $pg
 $script:reads=0
-function Read-ExpiryMembers($Nonce,$PgImage,$Image,$Parent,$Child,$Opened){
+$script:expectServices=$false
+function Read-ExpiryMembers($Nonce,$PgImage,$Image,$Parent,$Child,$Opened,[switch]$Services){
     Assert-NativeSigner ($Nonce -ceq $session -and $PgImage -ceq $pg -and $Image -ceq $img -and
         $Parent -ceq $dbId -and $Child -ceq $auditId) 'test-read'
+    Assert-NativeSigner ($Services.IsPresent -eq $script:expectServices) 'test-services'
     $script:reads++
     return [ordered]@{parent=$Parent;child=$Child;dbPid=11;auditPid=12}
 }
@@ -77,3 +95,42 @@ foreach($bad in @("hi`nthere",("a"*512),'',('a'+[char]128+'a'))){
 }
 if($count -ne 17){throw 'Missing malformed frame checks'}
 Write-Host "NATIVE PAIR PIPE PASS $count refusals, 1 held child exit, 2 simulated live reads"
+
+$script:reads=0
+$script:expectServices=$true
+$timer.Restart()
+$proof=Invoke-ExpiryInterruption $PSCommandPath $profile ([DateTimeOffset]::UtcNow) $timer -Services
+if($script:reads -ne 2 -or $proof.creatorPid -eq $PID -or $proof.services.before.identity.backendPid -ne 43 -or
+    $proof.services.after.identity.daemonBirth -ne 9834521 -or
+    $proof.services.before.challenge -ceq $proof.services.after.challenge){throw 'Service proof failed'}
+$initial=$proof.services.before
+$final=$proof.services.after
+$good="live after $($final.challenge) 43 1798393123456789 72 9834521"
+$refused=0
+foreach($bad in @('',($good+"!"),$good.Replace('after','before'),$good.Replace($final.challenge,$initial.challenge),
+    $good.Replace(' 43 ',' 1 '),$good.Replace(' 72 ',' 2147483648 '),$good.Replace(' 43 ',' 043 '),
+    $good.Replace('9834521','0'),$good.Replace('9834521','9999999999999999999'),($good+' 0'),($good+[Char]10+$good))){
+    $line=if($bad){$bad+[char]10}else{''}
+    $source=[IO.StringReader]::new($line)
+    try{$null=Read-ExpiryServiceObservation $source $timer 'after' $final.challenge;throw 'Invalid observation admitted'}
+    catch{
+        if($_.Exception.Message -cnotmatch '^Native signer fixture refused: expiry-(challenge|observation|framing|pipe)$'){throw}
+        $refused++
+    }finally{$source.Dispose()}
+}
+foreach($key in $final.identity.Keys){
+    $copy=@{}+$final.identity
+    $copy[$key]++
+    try{Assert-ExpiryStable $initial @{challenge=$final.challenge;identity=$copy};throw 'Service replacement admitted'}
+    catch{if($_.Exception.Message -cne 'Native signer fixture refused: expiry-service-replaced'){throw};$refused++}
+}
+try{Assert-ExpiryStable $initial $initial;throw 'Replay admitted'}
+catch{if($_.Exception.Message -cne 'Native signer fixture refused: expiry-replay'){throw};$refused++}
+foreach($stage in 'before','after'){
+    try{$null=Request-ExpiryObservation @{HasExited=($stage -ceq 'before')} $timer $stage;throw 'Wrong stage'}
+    catch{if($_.Exception.Message -cne 'Native signer fixture refused: expiry-stage'){throw};$refused++}
+}
+try{$null=Request-ExpiryObservation @{HasExited=$false} $stopped 'before';throw 'Expired clock'}
+catch{if($_.Exception.Message -cne 'Native signer fixture refused: expiry-stage'){throw};$refused++}
+if($refused -ne 19){throw 'Missing service refusals'}
+Write-Host "NATIVE PAIR SERVICE PIPE PASS $refused refusals, 1 creator exit, 2 held observer replies"

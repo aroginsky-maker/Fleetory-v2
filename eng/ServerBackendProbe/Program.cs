@@ -35,6 +35,7 @@ internal static class Program
 
     public static Task<int> Main(string[] args) => args switch
     {
+        ["--pair-expiry-observe"] => HistoricalProbeProcess.ObserveExpiryAsync(),
         ["--historical-restart-observe"] => HistoricalProbeProcess.ObserveRestartAsync(),
         ["--historical-restart-stop", var claim] => Task.FromResult(HistoricalProbeProcess.StopHistoricalDaemon(claim)),
         ["--historical-transport-hold", var nonce] when HistoricalProbeProcess.IsTransportNonce(nonce) =>

@@ -57,12 +57,10 @@ def _events(raw, window, nonce, role, identifier):
     created, started, died, destroyed = stamps
     require(window.opened <= created < started < window.before)
     require(window.after < died < destroyed <= window.closed)
-    require(died - started >= SLEEP_NS)
     return tuple(stamps)
 
 
-def verify_events(pair, window, pg_bytes, audit_bytes):
-    """Only validate chronology. An event or an ID never grants cleanup authority."""
+def _chronology(pair, window, pg_bytes, audit_bytes):
     require(type(pair) is Pair and type(window) is Window)
     pair.check()
     window.check()
@@ -70,6 +68,35 @@ def verify_events(pair, window, pg_bytes, audit_bytes):
     child = _events(audit_bytes, window, pair.session, 'audit', pair.audit)
     require(parent[1] < child[0])
     return dict(postgres=parent, audit=child)
+
+
+def verify_events(pair, window, pg_bytes, audit_bytes):
+    """Require the full lifetime from each Docker start event."""
+    stamps = _chronology(pair, window, pg_bytes, audit_bytes)
+    for _, started, died, _ in stamps.values():
+        require(died - started >= SLEEP_NS)
+    return stamps
+
+
+def measure_events(pair, window, pg_bytes, audit_bytes, *, runtime_starts_ns):
+    """Report both lifetimes. Only Docker event times determine the verdict."""
+    stamps = _chronology(pair, window, pg_bytes, audit_bytes)
+    require(type(runtime_starts_ns) is tuple and len(runtime_starts_ns) == 2)
+    event_durations = {}
+    runtime_durations = {}
+    lags = {}
+    shortfalls = {}
+    for role, runtime_start in zip(('postgres', 'audit'), runtime_starts_ns):
+        created, started, died, _ = stamps[role]
+        require(type(runtime_start) is int and created <= runtime_start <= started)
+        event_durations[role] = died - started
+        runtime_durations[role] = died - runtime_start
+        lags[role] = started - runtime_start
+        shortfalls[role] = max(0, SLEEP_NS - event_durations[role])
+    return dict(eventTimesNs=stamps, startEventToDieNs=event_durations,
+                runtimeStartToDieNs=runtime_durations, startLagNs=lags,
+                shortfallNs=shortfalls, passed=not any(shortfalls.values()),
+                cleanupAuthorized=False)
 
 
 def _event_args(role, nonce, window):

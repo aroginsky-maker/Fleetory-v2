@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eng/pilot"))
 
-from native_pair_expiry import Pair, Window, observe_end, verify_events
+from native_pair_expiry import Pair, Window, measure_events, observe_end, verify_events
 
 
 SECOND = 1_000_000_000
@@ -49,6 +49,92 @@ class PairExpiryTests(unittest.TestCase):
         expected = {"postgres": PG_TIMES, "audit": AUDIT_TIMES}
         self.assertEqual(self.verify(), expected)
         self.assertEqual(self.verify(after=OPENED + LIMIT - 1, active_ns=LIMIT - 1), expected)
+
+    def measure(self, starts):
+        return measure_events(self.pair, Window(**self.clock), encode(self.pg),
+                              encode(self.audit), runtime_starts_ns=starts)
+
+    def test_runtime_duration_cannot_override_short_event_intervals(self):
+        pg_start = OPENED + SECOND
+        audit_start = OPENED + 2 * SECOND
+        pg_die = pg_start + MINIMUM - 58_409_432
+        audit_die = audit_start + MINIMUM - 95_674_471
+        pg_times = (OPENED, pg_start, pg_die, pg_die + 1)
+        audit_times = (pg_start + 1, audit_start, audit_die, audit_die + 1)
+        self.pg = events("journal", POSTGRES, pg_times)
+        self.audit = events("audit", AUDIT, audit_times)
+        self.clock.update(before=audit_start + 1, killed=audit_start + 2,
+                          after=audit_start + 3, active_ns=2 * SECOND + 3,
+                          closed=audit_die + 1, observed_ns=audit_die + 1 - OPENED)
+        proof = self.measure((pg_start - 101_378_229, audit_start - 81_710_917))
+        self.assertEqual(proof, {
+            "eventTimesNs": {"postgres": pg_times, "audit": audit_times},
+            "startEventToDieNs": {"postgres": MINIMUM - 58_409_432,
+                                  "audit": MINIMUM - 95_674_471},
+            "runtimeStartToDieNs": {"postgres": MINIMUM + 42_968_797,
+                                    "audit": MINIMUM - 13_963_554},
+            "startLagNs": {"postgres": 101_378_229, "audit": 81_710_917},
+            "shortfallNs": {"postgres": 58_409_432, "audit": 95_674_471},
+            "passed": False,
+            "cleanupAuthorized": False,
+        })
+        self.assertIs(proof["passed"], False)
+        self.assertIs(proof["cleanupAuthorized"], False)
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_measure_each_threshold_at_one_nanosecond(self):
+        for pg_delta, audit_delta in [(0, 0), (1, 0), (-1, 0), (0, -1)]:
+            with self.subTest(pg=pg_delta, audit=audit_delta):
+                for records, delta in [(self.pg, pg_delta), (self.audit, audit_delta)]:
+                    die = records[1]["ns"] + MINIMUM + delta
+                    records[2]["ns"] = die
+                    records[3]["ns"] = die + 1
+                proof = self.measure((PG_TIMES[0], AUDIT_TIMES[0]))
+                self.assertEqual(proof["shortfallNs"], {
+                    "postgres": max(0, -pg_delta), "audit": max(0, -audit_delta)})
+                self.assertIs(proof["passed"], pg_delta >= 0 and audit_delta >= 0)
+                self.assertIs(proof["cleanupAuthorized"], False)
+                if proof["passed"]:
+                    self.assertEqual(proof["eventTimesNs"], self.verify())
+                    at_start = self.measure((PG_TIMES[1], AUDIT_TIMES[1]))
+                    self.assertEqual(at_start["startLagNs"], {"postgres": 0, "audit": 0})
+                    self.assertIs(at_start["passed"], True)
+                else:
+                    with self.assertRaises(ValueError):
+                        self.verify()
+
+    def test_measure_rejects_invalid_runtime_starts(self):
+        starts = (PG_TIMES[0], AUDIT_TIMES[0])
+        for invalid in [None, list(starts), (), starts[:1], starts + (OPENED,), starts[::-1]]:
+            with self.subTest(starts=invalid), self.assertRaises(ValueError):
+                self.measure(invalid)
+        for index, stamp in enumerate(starts):
+            for invalid in [True, None, float(stamp), str(stamp), stamp - 1, stamp + 2]:
+                values = list(starts)
+                values[index] = invalid
+                with self.subTest(index=index, value=invalid), self.assertRaises(ValueError):
+                    self.measure(tuple(values))
+
+    def test_measure_rejects_substituted_events_and_invalid_chronology(self):
+        starts = (PG_TIMES[1], AUDIT_TIMES[1])
+        pg, audit = encode(self.pg), encode(self.audit)
+        for streams in [(audit, pg), (pg, pg), (audit, audit)]:
+            with self.subTest(streams=streams), self.assertRaises(ValueError):
+                measure_events(self.pair, Window(**self.clock), *streams, runtime_starts_ns=starts)
+        for records in (self.pg, self.audit):
+            for index, field, value in [(2, "id", POSTGRES if records is self.audit else AUDIT),
+                                        (2, "exit", "137"), (2, "ns", self.clock["after"]),
+                                        (3, "ns", records[2]["ns"])]:
+                with self.subTest(index=index, field=field, value=value):
+                    original = records[index][field]
+                    records[index][field] = value
+                    with self.assertRaises(ValueError):
+                        self.measure(starts)
+                    records[index][field] = original
+        self.audit[0]["ns"] = PG_TIMES[1]
+        with self.assertRaises(ValueError):
+            self.measure(starts)
 
     def test_invalid_identity(self):
         for session, pg, audit in [

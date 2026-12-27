@@ -59,7 +59,12 @@ function Invoke-Docker([string[]]$Arguments, [byte[]]$InputBytes, [int]$TimeoutS
     } else {
         $id = $childId
         $record = New-NativeStoreInspection $session $id $img $now $parentId -Untagged -ProcessId 352
+        if ($useServices -and $fault -cne 'missing-tmpfs') {
+            $record.HostConfig.Tmpfs['/run/fleetory-native']=$script:nativeAuditPairSecretsTmpfs
+        }
         switch ($fault) {
+            'mode' { $record.HostConfig.Tmpfs['/run/fleetory-native']=$script:nativeAuditPairSecretsTmpfs.Replace('0700','0755') }
+            'unexpected-tmpfs' { $record.HostConfig.Tmpfs['/run/fleetory-native']=$script:nativeAuditPairSecretsTmpfs }
             'child-id' { $record.Id = $parentId }
             'same-pid' { $record.State.Pid = 351 }
             'late-start' { $record.State.StartedAt = $now.AddMinutes(1).ToString('O') }
@@ -81,6 +86,10 @@ function Invoke-Docker([string[]]$Arguments, [byte[]]$InputBytes, [int]$TimeoutS
 
 $expected = [ordered]@{
     none = $null
+    services = $null
+    'missing-tmpfs' = 'Native signer fixture refused: audit-tmpfs'
+    'unexpected-tmpfs' = 'Native signer fixture refused: audit-tmpfs'
+    mode = 'Native signer fixture refused: audit-tmpfs'
     missing = 'Audit native ID reply refused.'
     extra = 'Audit native ID reply refused.'
     warning = 'Ambiguous native create response.'
@@ -100,33 +109,37 @@ $img = 'sha256:' + ('2' * 64)
 $parentId = 'a' * 64
 $childId = 'b' * 64
 foreach ($fault in $expected.Keys) {
+    $useServices = $fault -cin 'services','mode','missing-tmpfs'
     $live = @{}
     $calls = [Collections.Generic.List[string]]::new()
     $runs = [Collections.Generic.List[string]]::new()
     $session = [Guid]::NewGuid().ToString('D')
     $journal = Get-NativeJournalArguments $session
-    $audit = Get-NativeAuditArguments $session $parentId -Untagged -PairImageId $img
+    $audit = Get-NativeAuditArguments $session $parentId -Untagged -PairImageId $img -PairSecrets:$useServices
     $names = @($journal[4], $audit[4])
     $profiles = [Array]::AsReadOnly([string[]]@(($journal -join "`0"), ($audit -join "`0")))
     $ctx = New-ExpiryCreatorContext $session $img $pg
     $before = [DateTimeOffset]::UtcNow
-    if ($fault -ceq 'none') {
-        $result = Start-ExpiryCreator $ctx
+    if ($null -eq $expected[$fault]) {
+        $result = Start-ExpiryCreator $ctx -Services:$useServices
         Assert-Case ($result.creatorPid -eq $PID -and $result.parent -ceq $parentId -and
             $result.child -ceq $childId -and $result.nonce -ceq $session -and $result.image -ceq $img -and
             $result.dbPid -eq 351 -and $result.auditPid -eq 352) 'Invalid creator reply'
-        $proof = Read-ExpiryMembers $session $pg $img $parentId $childId $before
+        $proof = Read-ExpiryMembers $session $pg $img $parentId $childId $before -Services:$useServices
+        Assert-Case ([object]::ReferenceEquals($ctx.Stores[1].Side,$ctx.Stores[0]) -and $null -eq $ctx.Stores[0].Audit) 'Store association'
+        Assert-Refusal { Read-ExpiryMembers $session $pg $img $parentId $childId $before -Services:(!$useServices) } (
+            'Native signer fixture refused: audit-tmpfs') 'changed profile'
         Assert-Case ($proof.dbPid -eq 351 -and $proof.auditPid -eq 352 -and
             $proof.parent -ceq $parentId -and $proof.child -ceq $childId) 'Invalid member proof'
         Assert-Refusal { Read-ExpiryMembers $session $pg $img $childId $parentId $before } (
             'Native signer fixture refused: journal-ownership') 'swapped members'
     } else {
-        Assert-Refusal { Start-ExpiryCreator $ctx } $expected[$fault] $fault
+        Assert-Refusal { Start-ExpiryCreator $ctx -Services:$useServices } $expected[$fault] $fault
     }
     $count = if ($fault -cin 'missing','occupied','parent-id') { 1 } else { 2 }
     Assert-Case ($runs.Count -eq $count) "Wrong dispatch count for $fault"
     $callCount = $calls.Count
-    Assert-Refusal { Start-ExpiryCreator $ctx } 'Native signer fixture refused: expiry-create' "replay $fault"
+    Assert-Refusal { Start-ExpiryCreator $ctx -Services:$useServices } 'Native signer fixture refused: expiry-create' "replay $fault"
     Assert-Case ($calls.Count -eq $callCount) "Replay reached operator for $fault"
 }
 $lastCount=$calls.Count
@@ -139,5 +152,5 @@ foreach ($bad in @(
     Assert-Refusal $bad 'Native signer fixture refused: expiry-input' 'invalid intent'
 }
 Assert-Case ($calls.Count -eq $lastCount) 'Malformed input reached Docker'
-Write-Host "NATIVE PAIR CREATOR PASS $($expected.Count) scenarios including $($expected.Count-1) refusals and $($expected.Count) blocked replays"
+Write-Host "NATIVE PAIR CREATOR PASS $($expected.Count) scenarios including $($expected.Count-2) refusals and $($expected.Count) blocked replays"
 if ($PassThru) { $expected }

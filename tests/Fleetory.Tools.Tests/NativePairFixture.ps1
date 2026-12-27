@@ -94,6 +94,10 @@ function New-PairSide($State,[string]$Role){
     foreach($slot in @('admin','writer','reader','database')){$side.Secrets[$slot]=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant();$State.Canaries.Add($side.Secrets[$slot])}
     $State.Sides.Add($side)
     Invoke-PairContainerCreate $State $side
+    Initialize-PairPostgres $State $side
+    return $side
+}
+function Initialize-PairPostgres($State,$Side){
     Read-PairStore $State $side 'postgres'
     $null=Invoke-Docker @('exec',$side.Id,'initdb','-D','/var/lib/postgresql/18/recovery','--auth-local=peer','--auth-host=reject','--no-instructions')
     foreach($entry in @(@('/tmp/ca.pem',$State.Tls.RootCertificatePem),@('/tmp/server.crt',$State.Tls.ServerCertificatePem),@('/tmp/server.key',$State.Tls.ServerPrivateKeyPem),
@@ -101,7 +105,6 @@ function New-PairSide($State,[string]$Role){
     Start-PairPostgres $State $side
     $null=Pair-Sql $State $side 'postgres' ("SET password_encryption='scram-sha-256';CREATE ROLE fleetory_migrator NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;CREATE ROLE fleetory_server LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '"+$side.Secrets.database+"';")
     New-PairDatabase $State $side
-    return $side
 }
 function Invoke-PairProbe($State,$Side,[string]$Mode,[switch]$Refusal){
     Read-PairStore $State $Side 'postgres';Read-PairStore $State $Side.Audit 'audit'
@@ -136,6 +139,11 @@ function New-PairAudit($State,$Side){
     $a=@{Id=$null;Role='audit';Name=$name;Image=$alias;Session=$session;Side=$Side;Started=[DateTimeOffset]::UtcNow}
     $State.Audits.Add($a);$Side.Audit=$a
     Invoke-PairContainerCreate $State $a
+    Initialize-PairAudit $State $Side
+    $null=Invoke-Docker (Get-ImmuDataCliArguments $a.Id 'login') ([Text.Encoding]::UTF8.GetBytes($Side.Secrets.admin))
+}
+function Initialize-PairAudit($State,$Side,[switch]$HealthOnly){
+    $a=$Side.Audit
     Read-PairStore $State $a 'audit'
     $null=Invoke-Docker @('exec',$a.Id,'/bin/mkdir','-m','700','/tmp/empty-ca-dir','/run/fleetory-native/server')
     Assert-Pair ((Invoke-Docker @('exec',$a.Id,'sha256sum','/tool/ServerBackendProbe.dll')).Stdout.Split(' ')[0] -ceq $State.ProbeHash) 'probe-build-identity'
@@ -143,8 +151,8 @@ function New-PairAudit($State,$Side){
         @('/tmp/client.crt',$State.Tls.ClientCertificatePem),@('/tmp/client.key',$State.Tls.ClientPrivateKeyPem),@('/tmp/state.key',$(if($State.ContainsKey('SigningPems')){$State.SigningPems[$Side.Role]}else{$State.SigningPem})),
         @('/tmp/immudb.toml',('admin-password = "'+$Side.Secrets.admin+'"'+"`n")),@('/tmp/cli.toml',"# Fixed fresh-only CLI profile`n"),
         @('/run/fleetory-native/infrastructure-ca',$State.Tls.RootCertificatePem))){Write-PairFile $State $a 'audit' $entry[0] $entry[1]}
+    if($HealthOnly){$Side.Secrets.Clear()}
     Start-PairAudit $State $Side
-    $null=Invoke-Docker (Get-ImmuDataCliArguments $a.Id 'login') ([Text.Encoding]::UTF8.GetBytes($Side.Secrets.admin))
 }
 function Write-PairHostFiles($State,$Side){
     $a=$Side.Audit

@@ -19,11 +19,13 @@ The [fixed public worker](IndependentPublicCleanup.md) tests distinguish
 explicit cleanup by its live creator from automatic Docker removal after
 creator death. The [idle pair trial](NativeServerPair.md#creator-loss-with-an-idle-pair)
 adds a separate container creator, a surviving image owner and a read-only
-observer. Its portable contracts exercise simulated Docker replies. Retain
-actual lifetime and removal evidence separately. The recovery row still
-requires evidence for the actual
-dependent service containers and images, including independent supervision,
-original receipt custody and cleanup when the creator is lost. Local process-restart replay refusal
+observer. The [active service check](NativeServerPair.md#creator-loss-with-active-services)
+also requires two fresh SQL and audit health responses across that exit.
+Record service identity, exact lifetimes, complete exec histories, absence
+and image cleanup as separate results. CI simulates Docker for these contracts.
+Retain actual observations separately. The recovery row still requires
+independent supervision, original receipt custody and cleanup of all dependent
+service containers and images when their creator is lost. Local process-restart replay refusal
 also does not authenticate independent anti-rollback custody of the operator disk.
 
 Before each new sensitive operation, prepare the actual executable plan and its
