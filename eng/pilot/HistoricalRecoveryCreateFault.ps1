@@ -1,0 +1,256 @@
+function Assert-HistoricalCreateWitnessRequest($Request){
+    Assert-ImmuData ($Request -is [Collections.IDictionary]) 'create-witness-request'
+    $fault=$Request['fault']
+    Assert-ImmuData ($fault -cin @('lost','truncated','coordinator-exit')) 'create-witness-request'
+    $keys=[string[]]@($Request.Keys);[Array]::Sort($keys,[StringComparer]::Ordinal)
+    $expected=if($fault -ceq 'coordinator-exit'){'fault|fixture|imageId|nonce|python|session'}else{'fault|fixture|imageId|nonce|session'}
+    Assert-ImmuData (($keys -join '|') -ceq $expected -and $Request.imageId -is [string] -and
+        $Request.imageId -cmatch '^sha256:[a-f0-9]{64}\z') 'create-witness-request'
+    foreach($value in @($Request.nonce,$Request.fixture,$Request.session)){
+        $parsed=[Guid]::Empty
+        Assert-ImmuData ($value -is [string] -and [Guid]::TryParseExact($value,'D',[ref]$parsed) -and
+            $parsed -ne [Guid]::Empty -and $parsed.ToString('D') -ceq $value) 'create-witness-nonce'
+    }
+    if($fault -ceq 'coordinator-exit'){
+        Assert-ImmuData ($Request.python -is [string] -and [IO.Path]::IsPathFullyQualified($Request.python)) 'inflight-python'
+    }
+}
+
+# Generated-only fault witness. The complete Docker reply and live claim stay here until removal.
+function Write-HistoricalWitnessFrame($Output,$Token,$Value){
+    $bytes=[Text.Encoding]::UTF8.GetBytes(($Value|ConvertTo-Json -Compress -Depth 4))
+    Send-IndependentFrame $Output $bytes $Token
+}
+
+function Invoke-HistoricalCreateWitness([string]$RequestSha256){
+    $deadline=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(42))
+    $inputStream=[Console]::OpenStandardInput();$outputStream=[Console]::OpenStandardOutput()
+    $stack=$null;$owned=$null;$native=@{Reply=$null}
+    try{
+        $token=$deadline.Token
+        $raw=Read-IndependentFrame $inputStream $token 512
+        Assert-ImmuData ((Get-ImmuDataHash ([Text.Encoding]::UTF8.GetBytes($raw))) -ceq $RequestSha256) 'create-witness-pin'
+        $request=$raw|ConvertFrom-Json -AsHashtable -Depth 3
+        Assert-HistoricalCreateWitnessRequest $request
+        $image=Invoke-Docker @('image','inspect','--format','{{.Id}}|{{.Config.User}}|{{index .Config.Labels "fleetory.immu-data.build"}}',$request.imageId)
+        Assert-ImmuData ($image.Stdout.Trim() -ceq ($request.imageId+'|3322:3322|'+$request.fixture)) 'create-witness-image'
+        $stack=@{Fixture=$request.fixture;ImageId=$request.imageId;ImageName=(Get-ImmuDataImageName $request.fixture);
+            LifetimeSeconds=660;Stores=[Collections.Generic.List[object]]::new()}
+        $owned=@{Id=$null;Session=$request.session;Name=('fleetory-immu-store-'+$request.session.Replace('-',''));Started=[DateTimeOffset]::UtcNow;Role='target'}
+        $null=Assert-FreshAuditDataStoreName $owned.Name
+        $stack.Stores.Add($owned)
+        $client=${function:Invoke-Docker}
+        $arguments=Get-AuditDataStoreArguments $stack $owned $request.imageId
+        $inFlightOperation=${function:Invoke-HistoricalInFlightDocker}
+        $create=[Func[Tuple[int,byte[],byte[]]]]{
+            if($request.fault -ceq 'coordinator-exit'){
+                $native.Reply=& $inFlightOperation $arguments $request $token $inputStream $outputStream
+            }else{$native.Reply=& $client $arguments $null 20 -AllowFailure}
+            return [Tuple[int,byte[],byte[]]]::new($native.Reply.ExitCode,$native.Reply.StdoutBytes,$native.Reply.StderrBytes)
+        }.GetNewClosure()
+        $id=[Fleetory.Pilot.AuditContainerCustody]::Create($stack,$owned,$client,$create)
+        if($request.fault -ceq 'coordinator-exit'){
+            Assert-ImmuData $native.Reply.RequesterReleased 'inflight-requester-release'
+            Read-AuditDataStore $stack $owned -Cleanup
+            $state=(Invoke-Docker @('inspect','--format','{{.State.Status}}|{{.State.Running}}',$owned.Id)).Stdout.Trim()
+            Assert-ImmuData ($state -ceq 'created|false') 'inflight-unstarted'
+        }else{Read-AuditDataStore $stack $owned}
+        $replyPin=Get-ImmuDataHash $native.Reply.StdoutBytes
+        $prefix=if($request.fault -ceq 'truncated'){[Convert]::ToBase64String([byte[]]$native.Reply.StdoutBytes[0..11])}
+        Write-HistoricalWitnessFrame $outputStream $token @{stage='created';nonce=$request.nonce;pid=$PID;replySha256=$replyPin;prefix=$prefix}
+        $dispose=Read-IndependentFrame $inputStream $token 96
+        Assert-ImmuData ($dispose -ceq ('dispose:'+$request.nonce)) 'create-witness-dispose'
+        Assert-HistoricalWitnessEnd $inputStream $token 'create-witness-trailing'
+    }finally{
+        try{
+            if($null -ne $owned -and $null -ne $owned.Id){
+                Remove-AuditDataStore $stack $owned
+                Assert-ImmuData (Test-AuditDataStoreClosed $stack $owned) 'create-witness-owned-absence'
+            }
+        }finally{$deadline.Dispose()}
+    }
+    $terminal=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(3))
+    try{
+        Write-HistoricalWitnessFrame $outputStream $terminal.Token @{stage='closed';nonce=$request.nonce;pid=$PID;id=$id;
+            nativeReply=[Convert]::ToBase64String($native.Reply.StdoutBytes)}
+    }finally{$terminal.Dispose()}
+}
+
+function Get-HistoricalWitnessRefusal([IO.StreamReader]$Reader,[Threading.CancellationToken]$Token){
+    # The longest permitted diagnostic fits in 256 characters including CRLF.
+    $buffer=[char[]]::new(256)
+    $used=0
+    while($used -lt $buffer.Length){
+        $Token.ThrowIfCancellationRequested()
+        $target=[Memory[char]]::new($buffer,$used,$buffer.Length-$used)
+        $count=$Reader.ReadAsync($target,$Token).AsTask().WaitAsync($Token).GetAwaiter().GetResult()
+        $Token.ThrowIfCancellationRequested()
+        if($count -eq 0){
+            $message=[string]::new($buffer,0,$used)
+            if($message -cmatch '^Generated create witness refused: ([A-Za-z0-9]{1,50}); line=([0-9]{1,5}); reason=([a-z0-9-]{1,64})[.]\r?\n\z'){
+                if($Matches[3] -cne 'unknown'){return $Matches[3]}
+                return $Matches[1].ToLowerInvariant()+'-'+$Matches[2]
+            }
+            return
+        }
+        $used+=$count
+    }
+}
+
+function Open-HistoricalCreateWitness($Request){
+    $bytes=[Text.Encoding]::UTF8.GetBytes(($Request|ConvertTo-Json -Compress))
+    $start=New-HistoricalChildStart ([Environment]::ProcessPath)
+    foreach($part in @('-NoLogo','-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'Invoke-HistoricalAuditObservation.ps1'),
+        '-ExpectedPlanSha256',(Get-ImmuDataHash $bytes),'-GeneratedCreateWitness')){
+        $start.ArgumentList.Add($part)
+    }
+    $deadline=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(39))
+    $peer=@{process=$null;input=$null;output=$null;cancel=$deadline;ack=$null;closed=$false;inFlight=$null;nativeObserver=$null}
+    try{
+        $peer.process=[Diagnostics.Process]::Start($start)
+        Assert-ImmuData ($null -ne $peer.process -and $peer.process.Id -ne $PID) 'create-witness-process'
+        $peer.input=$peer.process.StandardInput.BaseStream;$peer.output=$peer.process.StandardOutput.BaseStream
+        Send-IndependentFrame $peer.input $bytes $deadline.Token
+        $stage=if($Request.fault -ceq 'coordinator-exit'){'inflight'}else{'created'}
+        $ack=ConvertFrom-HistoricalCreateFrame (Read-IndependentFrame $peer.output $deadline.Token 512) $stage $peer.process.Id
+        Assert-ImmuData ($ack.nonce -ceq $Request.nonce) 'create-witness-ack'
+        if($stage -ceq 'inflight'){
+            $peer.inFlight=$ack
+            $peer.nativeObserver=[Diagnostics.Process]::GetProcessById($ack.nativePid)
+            $null=$peer.nativeObserver.Handle
+            Assert-HistoricalInFlightClient $peer
+        }else{
+            Assert-ImmuData (($Request.fault -ceq 'truncated') -eq ($null -ne $ack.prefix)) 'create-witness-prefix'
+        }
+        $peer.ack=$ack
+        return $peer
+    }catch{
+        try{
+            if($null -ne $peer.process -and $peer.process.HasExited){
+                $code=Get-HistoricalWitnessRefusal $peer.process.StandardError $deadline.Token
+                if($code){Assert-ImmuData $false ('create-witness-'+$code)}
+            }
+        }finally{Close-HistoricalCreateWitness $peer}
+        throw
+    }
+}
+
+function Close-HistoricalCreateWitness($Peer){
+    if($null -eq $Peer){return}
+    try{
+        if($null -ne $Peer.process){
+            try{$Peer.process.StandardInput.Close()}catch{}
+            if(-not $Peer.process.HasExited){$null=$Peer.process.WaitForExit(4500)}
+            $Peer.process.Dispose()
+        }
+    }finally{
+        if($null -ne $Peer.nativeObserver){$Peer.nativeObserver.Dispose()}
+        $Peer.cancel.Dispose()
+    }
+}
+
+function Complete-HistoricalCreateWitness($Peer,$Request){
+    $token=$Peer.cancel.Token
+    Send-IndependentFrame $Peer.input ([Text.Encoding]::ASCII.GetBytes(('dispose:'+$Request.nonce))) $token
+    $Peer.input.Dispose()
+    $closed=ConvertFrom-HistoricalCreateFrame (Read-IndependentFrame $Peer.output $token 512) 'closed' $Peer.process.Id
+    $null=$Peer.process.WaitForExitAsync($token).GetAwaiter().GetResult()
+    Assert-ImmuData ($Peer.process.ExitCode -eq 0 -and $closed.nonce -ceq $Request.nonce) 'create-witness-close'
+    Assert-HistoricalWitnessEnd $Peer.output $token 'create-witness-close'
+    Assert-HistoricalWitnessEnd $Peer.process.StandardError.BaseStream $token 'create-witness-close'
+    $native=[Convert]::FromBase64String($closed.nativeReply)
+    Assert-ImmuData ((Get-ImmuDataHash $native) -ceq $Peer.ack.replySha256) 'create-witness-complete-reply'
+    if($Request.fault -ceq 'truncated'){
+        Assert-ImmuData ($Peer.ack.prefix -ceq [Convert]::ToBase64String([byte[]]$native[0..11])) 'create-witness-truncated-reply'
+    }
+    $token.ThrowIfCancellationRequested()
+    $Peer.closed=$true
+    return @{id=$closed.id;native=$native}
+}
+
+function Assert-HistoricalUnknownCreate($Context,$Store){
+    $before=$script:nativeDockerCalls
+    $refused=$false
+    try{Remove-AuditDataStore $Context $Store}catch{
+        if($_.Exception.GetBaseException().Message -cne 'Audit container live custody refused: outcome.'){throw}
+        $refused=$true
+    }
+    Assert-ImmuData ($refused -and $script:nativeDockerCalls -eq $before -and $null -eq $Store.Id) 'create-unknown-removal'
+}
+
+function Assert-HistoricalLateCreate($Context,$Store,[byte[]]$NativeReply){
+    $before=$script:nativeDockerCalls
+    $late=@{calls=0}
+    $operation=[Func[Tuple[int,byte[],byte[]]]]{
+        $late.calls++
+        return [Tuple[int,byte[],byte[]]]::new(0,$NativeReply,[byte[]]@())
+    }.GetNewClosure()
+    $refused=$false
+    try{$null=[Fleetory.Pilot.AuditContainerCustody]::Create($Context,$Store,${function:Invoke-Docker},$operation)}
+    catch{
+        if($_.Exception.GetBaseException() -isnot [ArgumentException]){throw}
+        $refused=$true
+    }
+    Assert-ImmuData ($refused -and $late.calls -eq 0 -and $script:nativeDockerCalls -eq $before -and $null -eq $Store.Id) 'create-late-reply'
+}
+
+function Invoke-HistoricalRoutedCreateFault($Peer,[ValidateSet('lost','truncated','coordinator-exit')][string]$Fault){
+    $attempt=New-AuditDataStoreIntent $context 'target' -WitnessChecksName
+    $image=[Fleetory.Pilot.AuditImageCustody]::Id($context,${function:Invoke-Docker})
+    $request=@{nonce=$plan.nonce;fixture=$context.Fixture;imageId=$image;session=$attempt.Session;fault=$Fault}
+    if($Fault -ceq 'coordinator-exit'){$request.python=$Python}
+    $open=${function:Open-HistoricalCreateWitness}
+    $finishCoordinator=${function:Finish-HistoricalRecoveryCoordinator}
+    $assertClient=${function:Assert-HistoricalInFlightClient}
+    $call=@{witness=$null;count=0;coordinator=$null}
+    $operation=[Func[Tuple[int,byte[],byte[]]]]{
+        $call.count++
+        $call.witness=& $open $request
+        if($Fault -ceq 'coordinator-exit'){
+            $call.coordinator=& $finishCoordinator $Peer 'terminate'
+            & $assertClient $call.witness
+        }
+        if($Fault -cne 'truncated'){return $null}
+        return [Tuple[int,byte[],byte[]]]::new(0,[Convert]::FromBase64String($call.witness.ack.prefix),[byte[]]@())
+    }.GetNewClosure()
+    try{
+        $refused=$false
+        try{$null=[Fleetory.Pilot.AuditContainerCustody]::Create($context,$attempt,${function:Invoke-Docker},$operation)}
+        catch{
+            $expected=if($Fault -cne 'truncated'){'Audit native reply refused.'}else{'Audit native ID reply refused.'}
+            if($_.Exception.GetBaseException().Message -cne $expected){throw}
+            $refused=$true
+        }
+        Assert-ImmuData ($refused -and $call.count -eq 1 -and $null -ne $call.witness -and -not $call.witness.process.HasExited) 'create-routed-fault'
+        Assert-HistoricalUnknownCreate $context $attempt
+        if($Fault -ceq 'coordinator-exit'){
+            $proof=$call.coordinator
+            $closed=Complete-HistoricalInFlightWitness $call.witness $request
+        }else{
+            $proof=Complete-HistoricalCoordinatorCreateRefusal $Peer
+            $closed=Complete-HistoricalCreateWitness $call.witness $request
+        }
+        Assert-HistoricalLateCreate $context $attempt $closed.native
+        $attempt.Id=$closed.id
+        try{
+            $before=$script:nativeDockerCalls
+            $rejected=$false
+            try{Remove-AuditDataStore $context $attempt}catch{
+                if($_.Exception.GetBaseException().Message -cne 'Audit container live custody refused: store-id.'){throw}
+                $rejected=$true
+            }
+            Assert-ImmuData ($rejected -and $script:nativeDockerCalls -eq $before) 'create-late-adoption'
+        }finally{$attempt.Id=$null}
+        return @{coordinator=$proof;fault=$Fault;witnessPid=$call.witness.process.Id;containerId=$closed.id;
+            nativeInFlight=$call.witness.inFlight;coordinatorExitedBeforeNativeRelease=($Fault -ceq 'coordinator-exit');
+            createDispatches=$call.count;replySeenOnlyAfterCleanup=$true;unknownCleanupRefused=$true;lateReplyRefused=$true;
+            idAdoptionRefused=$true;witnessOwnedAbsenceVerified=$true}
+    }finally{
+        try{
+            if($null -ne $call.witness -and $call.witness.closed){
+                # Drop only the failed descriptor. Its consumed claim never becomes cleanup authority.
+                Assert-ImmuData ($null -eq $attempt.Id -and $context.Stores.Remove($attempt)) 'create-unknown-descriptor'
+            }
+        }finally{Close-HistoricalCreateWitness $call.witness}
+    }
+}

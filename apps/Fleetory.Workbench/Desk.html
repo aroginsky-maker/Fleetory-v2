@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Fleetory · Парк устройств</title>
+<script src="/session.js" defer></script>
+<script src="/desk.js" defer></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7fa;color:#182942;font:14px/1.48 "Segoe UI",Arial,sans-serif;--brand:#087e73;--dim:#596c85;--line:#e0e7ef;font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}
+h1,h2,p{margin:0}
+h1{font-size:29px;letter-spacing:-.8px}
+h2{font-size:20px;letter-spacing:-.4px}
+button,input,textarea,select{font:inherit;color:inherit;background:white;border:1px solid #d5dee8;border-radius:8px;padding:9px 13px;min-width:0}
+button,select,summary{cursor:pointer}
+button{font-weight:600;font-size:13px}
+button:hover:not(:disabled){background:#f0f6fa;border-color:#aebfce}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid #39b8ae;outline-offset:2px}
+.primary{color:white;background:var(--brand);border-color:var(--brand)}
+.primary:hover:not(:disabled){background:#05685f}
+.wrap{max-width:1320px;padding:0 clamp(16px,4vw,48px);margin:auto}
+.line,.actions,.brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.line{justify-content:space-between}
+nav{background:#12263c;color:white;padding:16px 0}
+.brand{font-size:24px;font-weight:700;letter-spacing:-.6px}
+.brand svg{width:32px;height:32px}
+nav small{color:#bed0df;border-left:1px solid #40566d;padding-left:18px;margin-left:8px;font-size:13px}
+#stop{background:transparent;border-color:#52677c}
+#stop:hover{background:#284056}
+header{margin:30px 0 20px}
+.muted,small,time{color:var(--dim);font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}
+.stats button,.panel{border-radius:13px;border:1px solid var(--line);background:white;box-shadow:0 2px 4px #16294504}
+.stats button{text-align:left;padding:16px 20px;display:flex;align-items:center;gap:14px;color:var(--dim);font-weight:500}
+.stats b{display:block;color:#182942;font-size:26px;line-height:1.25;margin-top:4px}
+.stats button[aria-pressed=true]{border-color:var(--color);box-shadow:inset 0 0 0 1px var(--color)}
+.all{--color:#087e73;--bg:#def5f1}
+.active{--color:#107653;--bg:#e6f8ef}
+.maintenance{--color:#995411;--bg:#fff2d8}
+.retired{--color:#556982;--bg:#edf1f6}
+.tile,.pill{background:var(--bg);color:var(--color);display:inline-flex;align-items:center;justify-content:center}
+.tile{width:40px;height:40px;border-radius:11px;flex:none}
+.tile svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.pill{font-size:12px;font-weight:600;border-radius:20px;padding:4px 10px;gap:7px}
+.pill:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.toolbar{padding:16px 20px}
+#search{flex:1;min-width:180px;max-width:430px}
+#count{margin-right:auto}
+.row{display:grid;grid-template-columns:2fr 1.1fr 1fr 1fr 1.4fr;gap:16px;align-items:center;padding:16px 20px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.head{background:#f8fafc;color:var(--dim);font-size:13px;padding-block:11px}
+.row .actions{justify-content:flex-end}
+.row strong{font-size:15px}
+.row small{display:block;margin-top:4px}
+.row details{grid-column:1/-1}
+summary{font-weight:600}
+details p{white-space:pre-wrap;margin-top:8px}
+.empty{padding:54px 20px;text-align:center;border-top:1px solid var(--line)}
+.empty p{margin:8px auto 20px;max-width:450px;color:var(--dim)}
+.empty .actions{justify-content:center}
+#history{margin:20px 0 40px;padding:18px 20px}
+#history summary{font-size:17px}
+.event{display:grid;grid-template-columns:1fr 1fr auto;gap:16px;padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+#events{margin-top:16px}
+dialog{width:470px;max-width:94vw;border:none;border-radius:16px;padding:24px;color:inherit;box-shadow:0 20px 80px #12263c33}
+#backupDialog{overflow-wrap:anywhere}
+#backupDialog .actions{justify-content:flex-start}
+#backupFile{font-size:13px}
+#backupPreview{margin-bottom:0}
+dialog::backdrop{background:#10253f75}
+dialog label{display:block;margin-top:16px;font-weight:600}
+dialog input,dialog select,textarea{display:block;width:100%;margin-top:5px;font-weight:400}
+textarea{resize:vertical}
+dialog .actions{justify-content:flex-end;margin-top:22px}
+dialog p,dialog ul{margin-top:14px}
+dialog ul{padding-left:20px}
+.notice{padding:12px 16px;background:#e3f6f1;border-radius:9px;margin:14px 0;color:#116452}
+.comparison{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:10px}
+.error{color:#8e390f;background:#fff1df}
+@media(max-width:980px){
+.stats button{padding:14px 12px;gap:9px}
+.row{grid-template-columns:1.7fr 1fr 1fr 1fr}
+.row .actions{grid-column:1/-1;justify-content:flex-start}
+.head span:last-child{display:none}
+}
+@media(max-width:740px){
+nav small,.head{display:none}
+header{margin:20px 0 14px}
+h1{font-size:24px}
+.stats{grid-template-columns:repeat(2,1fr);gap:9px}
+.stats b{font-size:21px}
+.toolbar,.row{padding:14px}
+#search{flex-basis:100%;max-width:none}
+#count{order:1}
+.row{grid-template-columns:1fr auto;gap:9px}
+.row time,.row .site{grid-column:1/-1}
+.row .site:before{content:"Площадка · ";color:var(--dim)}
+.row time:before{content:"Изменено · "}
+.row .actions{grid-column:1/-1}
+.event{grid-template-columns:1fr;gap:4px}
+}
+@media(max-width:460px){
+.stats .tile{display:none}
+.stats button{font-size:12px}
+.toolbar select{width:100%}
+.brand{font-size:20px}
+.brand svg{width:25px}
+button{padding:9px 10px}
+dialog{padding:18px}
+}
+</style>
+</head>
+<body>
+<nav><div class="wrap line">
+<div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#42e2c1" d="M3 4H33L27 12H3Z"/><path fill="#48ceb9" d="M3 16H25L19 24H3Z"/><path fill="#9bfff0" d="M3 28H16L10 36H3Z"/></svg>Fleetory<small>Локальный учёт</small></div>
+<button id="stop">Завершить работу</button>
+</div></nav>
+<main class="wrap">
+<header class="line">
+<div><h1>Парк устройств</h1><p class="muted">Реестр на этом компьютере</p></div>
+<div class="actions" hidden><button id="local" disabled>Учесть этот компьютер</button><button class="primary" id="add" disabled>Добавить устройство</button></div>
+</header>
+<div class="line notice error" id="error" hidden role="alert"><span id="message"></span><button id="retry">Обновить данные</button></div>
+<p id="feedback" tabindex="-1" role="status" class="notice" hidden></p>
+<section class="stats" aria-label="Фильтр по статусу">
+<button class="all" data-status="" aria-pressed="true"><span class="tile"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span><span>Все устройства<b>—</b></span></button>
+<button class="active" data-status="active" aria-pressed="false"><span class="tile"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg></span><span>В работе<b>—</b></span></button>
+<button class="maintenance" data-status="maintenance" aria-pressed="false"><span class="tile"><svg viewBox="0 0 24 24"><path d="M14 4a6 6 0 0 0-7 7l-4 6a2 2 0 0 0 4 3l5-5a6 6 0 0 0 8-7l-4 4-4-4z"/></svg></span><span>На обслуживании<b>—</b></span></button>
+<button class="retired" data-status="retired" aria-pressed="false"><span class="tile"><svg viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4"/></svg></span><span>Списаны<b>—</b></span></button>
+</section>
+<section class="panel" aria-label="Устройства">
+<div class="toolbar line">
+<input id="search" type="search" placeholder="Поиск по имени, площадке, заметкам" aria-label="Поиск устройств">
+<span id="count" class="muted" role="status">Загрузка…</span>
+<select id="status" aria-label="Статус"><option value="">Все статусы</option><option value="active">В работе</option><option value="maintenance">На обслуживании</option><option value="retired">Списано</option></select>
+<select id="sort" aria-label="Сортировка"><option value="recent">Сначала новые изменения</option><option value="name">По имени</option><option value="site">По площадке</option><option value="oldest">Сначала старые изменения</option></select>
+<button id="refresh">Обновить</button><button id="backup" disabled>Резервная копия</button><button id="csv" disabled>Экспорт CSV</button>
+</div>
+<div class="row head" id="columns" hidden><span>Устройство</span><span>Площадка</span><span>Статус</span><span>Изменено</span><span>Действия</span></div>
+<div id="devices"></div>
+<div id="empty" class="empty" hidden><h2>Парк пока пуст</h2><p>Добавьте устройство вручную или снимите характеристики этого компьютера.</p>
+<div class="actions"><button class="primary" id="emptyAdd">Добавить устройство</button><button id="emptyLocal">Учесть этот компьютер</button></div></div>
+<div id="missing" class="empty" hidden><h2>Устройств не найдено</h2><button id="reset">Сбросить поиск и фильтр</button></div>
+</section>
+<details class="panel" id="history"><summary>История изменений <span class="muted" id="totalEvents"></span></summary><div id="events"></div></details>
+</main>
+<dialog id="editor" aria-labelledby="editorTitle">
+<form id="form">
+<h2 id="editorTitle">Добавить устройство</h2>
+<label>Имя устройства<input id="name" required maxlength="80" pattern=".*\S.*" autofocus></label>
+<label>Площадка<input id="site" required maxlength="80" pattern=".*\S.*"></label>
+<label>Статус<select id="deviceStatus"><option value="active">В работе</option><option value="maintenance">На обслуживании</option><option value="retired">Списано</option></select></label>
+<label>Заметки<textarea id="notes" rows="4" maxlength="1000"></textarea></label>
+<div id="editorError" class="notice error" role="alert" hidden></div>
+<div class="actions"><button type="button" id="cancel">Отмена</button><button class="primary" id="save">Сохранить</button></div>
+</form>
+</dialog>
+<dialog id="consent" aria-labelledby="consentTitle">
+<h2 id="consentTitle">Учесть этот компьютер</h2>
+<p>Разрешить Fleetory собрать и сохранить в локальном реестре следующие сведения?</p>
+<ul><li>Операционная система и архитектура</li><li>Число процессоров, доступных процессу</li><li>Лимит памяти, доступной процессу .NET, в МиБ</li></ul>
+<p class="muted">Сведения остаются на этом компьютере. Fleetory не собирает имя учётной записи, IP-адрес и серийные номера.</p>
+<div id="consentError" class="notice error" role="alert" hidden></div>
+<div class="actions"><button id="decline">Отмена</button><button class="primary" id="collect">Разрешить и сохранить</button></div>
+</dialog>
+<dialog id="backupDialog" aria-labelledby="backupTitle">
+<h2 id="backupTitle">Резервная копия</h2>
+<p>Копия включает все устройства и историю изменений, независимо от фильтров.</p>
+<p class="notice error">Файл содержит конфиденциальные данные без шифрования. Храните его в защищённом месте.</p>
+<button id="downloadBackup">Скачать копию</button>
+<label>Проверить копию (JSON, до 6 МиБ)<input id="backupFile" type="file" accept=".json,application/json"></label>
+<p class="muted">Выбирайте только собственные копии с этого компьютера. Контрольная сумма помогает обнаружить повреждение данных. Она не подтверждает автора.</p>
+<p id="backupPreview" class="notice" role="status" hidden></p>
+<p id="restoreHint" class="muted"></p>
+<p id="backupDialogError" class="notice error" role="alert" hidden></p>
+<div class="actions"><button id="closeBackup">Закрыть</button><button class="primary" id="restore" disabled>Подтвердить восстановление</button></div>
+</dialog>
+</body>
+</html>
