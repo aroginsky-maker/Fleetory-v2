@@ -31,7 +31,16 @@ cleanup after parent loss. It does not grant work after loss. Ordinary cleanup
 removes child before parent and the owned untagged image last. Shared base images
 are never removed. Unknown create outcomes grant no removal authority.
 
-`NativeRetainedNamespace.Tests.ps1` runs four real Docker cases. Before each
+If Docker already removed a member before cleanup, the original owner must
+obtain a fresh inspection for the full ID. Only an exact absence response held
+by that claim closes it with zero removal calls. A mismatched ID, ambiguous
+output or a transport failure leaves the claim unresolved. The surviving
+member still gets its own cleanup. The recovery target requires one explicit
+removal per created member to report ordinary success, so an unexpected exit
+cannot count as a successful restore. A lost removal acknowledgement remains
+unresolved and cannot authorize another removal.
+
+`NativeRetainedNamespace.Tests.ps1` runs five real Docker cases. Before each
 fault or cleanup it resolves both IDs through live custody and checks the raw
 bytes of `/proc/1/cmdline` in each container. It requires exactly `/bin/sleep`
 and `3300`, each followed by a NUL byte. This direct PID 1 observation belongs
@@ -42,14 +51,19 @@ to the namespace fixture. The shared runtime check uses Docker inspection.
 - `parent-stopped` stops the parent with a live claim, refuses further work and
   confirms that Docker removed the parent. Both parent-loss cases retain
   child cleanup authority.
-- `owner-live-auto-remove` keeps the creator alive. It stops the child and then
-  the parent with `--timeout 0`. For each full ID it requires a successful empty
-  container listing and a native inspection reply confirming absence. It closes
-  the original claim before validating the stop acknowledgement so an unexpected
-  reply cannot trigger a second removal of a confirmed absent container.
+- `owner-live-auto-remove` stops the child and then the parent while retaining
+  both original claims. Cleanup closes both without dispatching any `rm`.
+- `child-stopped` stops only the child. Work is refused while the parent is
+  still running. Cleanup removes the parent exactly once.
 
-The fixture compares kernel network namespace identities, checks sixteen
-copied-claim refusals before native calls and confirms removal of eight own
+All three stop cases use `--timeout 0`. The fixture counts actual removal
+calls by full ID, rejects a second attempt before any Docker operation and
+checks an empty container listing for each ID after cleanup. After the image
+owner removes the image with `--no-prune` and confirms its absence, a separate
+listing checks that the session's unique final build label is gone.
+
+The fixture compares kernel network namespace identities, checks twenty
+copied-claim refusals before native calls and confirms removal of ten own
 containers and one own image. The 240-second fixture deadline is unchanged.
 The sleep process supplies the timer. Docker's `--rm` acts on container exit.
 The forced stops exercise that behavior without waiting for natural expiry.

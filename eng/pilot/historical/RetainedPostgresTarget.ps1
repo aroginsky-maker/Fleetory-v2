@@ -88,15 +88,7 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
                 $plan.nonce,$comparisonPythonHash,$codeSnapshot.comparisonSourcePins)){$start.ArgumentList.Add($part)}
             return $start
         }
-        function Read-RetainedPg([switch]$CleanupOnly){
-            $identifier=[Fleetory.Pilot.AuditContainerCustody]::Id($context,$store,$client)
-            $reply=Invoke-AuditDataContainerOperation $context $store 'Inspect' @('inspect',$identifier) -TimeoutSeconds 5
-            Assert-ImmuData ($reply.ExitCode -eq 0) 'retained-pg-inspection'
-            $items=@($reply.Stdout|ConvertFrom-Json -AsHashtable -Depth 32)
-            Assert-ImmuData ($items.Count -eq 1) 'retained-pg-single-object'
-            Assert-NativeJournal $items[0] $identifier $store.Session $context.ImageId $store.Started -CleanupOnly:$CleanupOnly
-            return $identifier
-        }
+        function Read-RetainedPg{Read-RetainedJournalNamespace $context $store}
         function Confirm-RetainedLiveWork([Threading.CancellationToken]$Token=$peer.cancel.Token,[switch]$Observation){
             if($null -ne $externalController){Assert-RetainedControllerPipe $externalController}
             if($null -ne $AuditStage -and $AuditStage.ContainsKey('AdmissionPeer')){Confirm-RetainedServiceUseLive $AuditStage.AdmissionPeer $Token}
@@ -250,24 +242,21 @@ function Invoke-RetainedPostgresTarget([string]$Repository,[string]$Python,[hash
             $meter.configurationWrites++
         }
         function Write-RetainedPgSlot([string]$Path,[string]$Value){Write-RetainedConfiguredFile 'postgres' $Path $Value}
-        function Remove-RetainedAuditChild{
-            if($null -eq $auditStore){return}
-            Assert-ImmuData ($null -ne $auditStore.Id) 'retained-audit-create-unconfirmed'
-            if([Fleetory.Pilot.AuditContainerCustody]::Closed($auditContext,$auditStore,$client)){return}
-            $auditId=Read-RetainedAuditNamespace $auditContext $auditStore -CleanupOnly
-            $null=Invoke-AuditDataContainerOperation $auditContext $auditStore 'Remove' @('rm','--force',$auditId)
-            $null=Invoke-AuditDataContainerOperation $auditContext $auditStore 'ConfirmRemoval' @('inspect',$auditId)
-            $meter.auditRemove++
-        }
         function Remove-OwnedHistoricalResources{
-            try{Remove-RetainedAuditChild}finally{
+            try{
+                if($null -ne $auditStore){
+                    Assert-ImmuData ($null -ne $auditStore.Id) 'retained-audit-create-unconfirmed'
+                    if(-not [Fleetory.Pilot.AuditContainerCustody]::Closed($auditContext,$auditStore,$client)){
+                        $meter.auditRemove=[int](Remove-RetainedNamespaceMember $auditContext $auditStore)
+                    }
+                }
+            }finally{
                 if(-not [Fleetory.Pilot.AuditContainerCustody]::Closed($context,$store,$client)){
-                    $identifier=Read-RetainedPg -CleanupOnly
-                    $meter.remove++
-                    $null=Invoke-AuditDataContainerOperation $context $store 'Remove' @('rm','--force',$identifier)
-                    $null=Invoke-AuditDataContainerOperation $context $store 'ConfirmRemoval' @('inspect',$identifier)
+                    $meter.remove=[int](Remove-RetainedNamespaceMember $context $store)
                 }
             }
+            # A missing member closes its claim but cannot pass an ordinary recovery.
+            Assert-ImmuData ($meter.remove -eq 1 -and ($null -eq $auditStore -or $meter.auditRemove -eq 1)) 'retained-pair-unexpected-absence'
             $script:cleanup=$true
         }
         if($null -ne $configuration){

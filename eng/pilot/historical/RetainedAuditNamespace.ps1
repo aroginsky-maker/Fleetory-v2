@@ -44,11 +44,7 @@ function Get-RetainedAuditNamespace($Context){
     $image=[Fleetory.Pilot.AuditImageCustody]::Id($link[2],$client)
     Assert-ImmuData ($Context.ImageId -ceq $image -and $Context.ImageName -ceq $image -and
         $Context.LifetimeSeconds -eq 3300) 'retained-namespace-image'
-    $reply=Invoke-AuditDataContainerOperation $link[0] $link[1] 'Inspect' @('inspect',$parent) -TimeoutSeconds 5
-    Assert-ImmuData ($reply.ExitCode -eq 0) 'retained-namespace-parent-inspect'
-    $items=@($reply.Stdout|ConvertFrom-Json -AsHashtable -Depth 32)
-    Assert-ImmuData ($items.Count -eq 1) 'retained-namespace-parent-single-object'
-    Assert-NativeJournal $items[0] $parent $link[1].Session $link[0].ImageId $link[1].Started
+    $null=Read-RetainedJournalNamespace $link[0] $link[1]
     return @{ParentId=$parent;ImageId=$image;ParentContext=$link[0];ParentStore=$link[1]}
 }
 function Get-RetainedAuditArguments($Context,$Store){
@@ -66,11 +62,9 @@ function Read-RetainedAuditNamespace($Context,$Store,[switch]$CleanupOnly){
     # Cleanup deliberately does not require a live parent; the child creator still owns its own ID.
     $id=[Fleetory.Pilot.AuditContainerCustody]::Id($Context,$Store,${function:Invoke-Docker})
     $link=if(-not $CleanupOnly){Get-RetainedAuditNamespace $Context}else{$null}
-    $reply=Invoke-AuditDataContainerOperation $Context $Store 'Inspect' @('inspect',$id) -TimeoutSeconds 5
-    Assert-ImmuData ($reply.ExitCode -eq 0) 'retained-namespace-inspect'
-    $items=@($reply.Stdout|ConvertFrom-Json -AsHashtable -Depth 32)
-    Assert-ImmuData ($items.Count -eq 1) 'retained-namespace-single-object'
-    $info=$items[0];$created=ConvertTo-ProviderTimestamp $info.Created
+    $info=Read-RetainedNamespaceInspection $Context $Store -CleanupOnly:$CleanupOnly
+    if($null -eq $info){return $null}
+    $created=ConvertTo-ProviderTimestamp $info.Created
     Assert-ImmuData ($info.Id -ceq $id -and $info.Name -ceq ('/'+$Store.Name) -and
         $info.Config.Image -ceq $Context.ImageId -and $info.Image -ceq $Context.ImageId -and
         $info.Config.Labels['fleetory.retained-audit.session'] -ceq $Store.Session -and
@@ -83,4 +77,41 @@ function Read-RetainedAuditNamespace($Context,$Store,[switch]$CleanupOnly){
     Assert-ImmuData ((@($info.HostConfig.Tmpfs.Keys|Sort-Object)-join '|') -ceq (@($tmpfs.Keys|Sort-Object)-join '|')) 'retained-namespace-tmpfs'
     foreach($path in $tmpfs.Keys){Assert-ImmuData ($info.HostConfig.Tmpfs[$path] -ceq $tmpfs[$path]) 'retained-namespace-tmpfs'}
     return $id
+}
+
+function Read-RetainedNamespaceInspection($Context,$Store,[switch]$CleanupOnly){
+    $client=${function:Invoke-Docker}
+    $id=[Fleetory.Pilot.AuditContainerCustody]::Id($Context,$Store,$client)
+    $reply=Invoke-AuditDataContainerOperation $Context $Store 'Inspect' @('inspect',$id) -TimeoutSeconds 5
+    if($CleanupOnly -and $reply.ExitCode -ne 0){
+        # Only the exact absence reply retained by the original owner can close the claim.
+        [Fleetory.Pilot.AuditContainerCustody]::Absent($Context,$Store,$client)
+        return $null
+    }
+    Assert-ImmuData ($reply.ExitCode -eq 0) 'retained-namespace-inspect'
+    $items=@($reply.Stdout|ConvertFrom-Json -AsHashtable -Depth 32)
+    Assert-ImmuData ($items.Count -eq 1 -and $items[0] -is [Collections.IDictionary]) 'retained-namespace-single-object'
+    return $items[0]
+}
+function Read-RetainedJournalNamespace($Context,$Store,[switch]$CleanupOnly){
+    $id=[Fleetory.Pilot.AuditContainerCustody]::Id($Context,$Store,${function:Invoke-Docker})
+    $info=Read-RetainedNamespaceInspection $Context $Store -CleanupOnly:$CleanupOnly
+    if($null -eq $info){return $null}
+    Assert-NativeJournal $info $id $Store.Session $Context.ImageId $Store.Started -CleanupOnly:$CleanupOnly
+    return $id
+}
+function Remove-RetainedNamespaceMember($Context,$Store){
+    Assert-ImmuData ($Context.LifetimeSeconds -eq 3300) 'retained-namespace-lifetime'
+    $id=switch -CaseSensitive ($Store.Role){
+        'retained-coupled-audit' {Read-RetainedAuditNamespace $Context $Store -CleanupOnly}
+        'retained-postgres-target' {Read-RetainedJournalNamespace $Context $Store -CleanupOnly}
+        default {throw 'Unexpected retained namespace role.'}
+    }
+    $removed=$null -ne $id
+    if($removed){
+        $null=Invoke-AuditDataContainerOperation $Context $Store 'Remove' @('rm','--force',$id)
+        $null=Invoke-AuditDataContainerOperation $Context $Store 'ConfirmRemoval' @('inspect',$id)
+    }
+    Assert-ImmuData ([Fleetory.Pilot.AuditContainerCustody]::Closed($Context,$Store,${function:Invoke-Docker})) 'retained-namespace-closure'
+    return $removed
 }

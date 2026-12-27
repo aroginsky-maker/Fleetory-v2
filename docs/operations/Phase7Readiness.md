@@ -32,7 +32,12 @@ The read-only verifier requires a UTF-8 JSON object of at most 64 KiB using the
   hexadecimal characters, and an absolute object `reference` using `https`,
   `worm`, `siem`, `s3`, `gs` or `azblob`. References must identify an object and
   contain no credentials, query or fragment. Use stable, version-specific
-  identifiers; do not save signed download URLs or bearer credentials.
+  identifiers. Keep signed download URLs and bearer credentials out of this record.
+  If several entries refer to one object, all must agree on its SHA-256, even
+  across controls. The verifier compares canonical absolute URIs using ordinal
+  equality. HTTPS host case and the default port normalize to the same URI.
+  Path case matters. Hexadecimal digest case does not. This check only detects
+  conflicts within the record. Independently verify the retained object's bytes.
 - `rollback`: an object with a plan of at least 16 characters and `validated`
   equal to the JSON boolean `true`.
 

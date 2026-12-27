@@ -215,6 +215,7 @@ function Test-Phase7Readiness($Record, [DateTimeOffset] $Now = [DateTimeOffset]:
         throw 'A non-empty evidence array is required.'
     }
     $coveredControls = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $evidenceHashes = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     foreach ($item in $evidence) {
         $kind = Get-RequiredString $item 'kind'
         if ($controlNames -cnotcontains $kind) { throw 'Evidence kind must name a required readiness control.' }
@@ -225,6 +226,12 @@ function Test-Phase7Readiness($Record, [DateTimeOffset] $Now = [DateTimeOffset]:
         }
         $reference = Get-RequiredReadinessUri $item 'reference' @('https', 'worm', 'siem', 's3', 'gs', 'azblob')
         if ($reference.AbsolutePath -eq '/') { throw 'Evidence reference must identify an object.' }
+        $uri = $reference.AbsoluteUri
+        if ($evidenceHashes.ContainsKey($uri) -and
+            -not [string]::Equals($evidenceHashes[$uri], $hash, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'One evidence reference has conflicting SHA-256 values.'
+        }
+        $evidenceHashes[$uri] = $hash
     }
     foreach ($name in $controlNames) {
         if (-not $coveredControls.Contains($name)) { throw "Evidence for '$name' is required." }

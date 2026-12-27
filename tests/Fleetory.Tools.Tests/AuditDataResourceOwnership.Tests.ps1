@@ -185,6 +185,30 @@ try{
         return $script:custodyModel
     }
     function Claim-CustodyModel($Model){$null=Invoke-AuditDataContainerOperation $Model.Context $Model.Store 'Create' @('run','fixed-model')}
+    . (Join-Path $PSScriptRoot '../../eng/pilot/historical/RetainedAuditNamespace.ps1')
+    foreach($role in @('retained-postgres-target','retained-coupled-audit')){
+        foreach($case in @('wrong-id','stdout','inspect-error','absent')){
+            $m=New-CustodyModel
+            $m.Store.Role=$role
+            $m.Context.LifetimeSeconds=3300
+            Claim-CustodyModel $m
+            $m.Absent=$true
+            $m.WrongAbsentId=$case -ceq 'wrong-id'
+            $m.PostInspectThrow=$case -ceq 'inspect-error'
+            if($case -ceq 'stdout'){$m.AbsentOutput='[{}]'}
+            $before=$m.Calls.Count
+            if($case -ceq 'absent'){
+                $removed=Remove-RetainedNamespaceMember $m.Context $m.Store
+                Check ([object]::Equals($removed,$false)) 'retained-absence-no-removal'
+                Check (Test-AuditDataStoreClosed $m.Context $m.Store) 'retained-absence-closed'
+                Refused {Remove-RetainedNamespaceMember $m.Context $m.Store} 'retained-absence-replay'
+            }else{
+                Refused {Remove-RetainedNamespaceMember $m.Context $m.Store} ('retained-absence-'+$case)
+                Check (-not (Test-AuditDataStoreClosed $m.Context $m.Store)) 'retained-absence-unconfirmed'
+            }
+            Check ($m.Calls.Count -eq $before+1 -and $m.Calls[$before] -ceq ('inspect|'+$m.Store.Id)) 'retained-absence-only-one-inspect'
+        }
+    }
     foreach($bad in @('',('a'*12),('a'*64),(' '+('a'*64)+"`n"),(('a'*64)+"`n"+('b'*64)+"`n"),(('A'*64)+"`n"))){
         $m=New-CustodyModel;$m.Output=$bad
         Refused {Claim-CustodyModel $m} 'create-raw-boundary'

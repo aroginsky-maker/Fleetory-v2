@@ -143,6 +143,32 @@ try {
     Assert-RejectedRecord { param($r) $r.evidence = $r.evidence[0] } 'non-empty evidence array'
     Assert-RejectedRecord { param($r) $r.evidence[0] = $null } 'JSON object'
 
+    # A shared object may cover several controls, but its digest must be consistent.
+    $shared = New-Record
+    $shared.evidence[1].reference = 'https://objects.example/report-v1'
+    $shared.evidence[3].reference = 'https://OBJECTS.example:443/report-v1'
+    $shared.evidence[3].sha256 = 'a' * 64
+    $shared.evidence[0].reference = 'https://objects.example/Report-v1'
+    $shared.evidence[0].sha256 = 'B' * 64
+    $shared.evidence[2].reference = 'https://objects.example/report-v2'
+    $shared.evidence[2].sha256 = 'C' * 64
+    Write-Record $shared
+    if (-not (Test-RecordAtClock).verified) { throw 'Consistent evidence references were rejected.' }
+
+    foreach ($uri in @('https://objects.example/report-v1', 'https://OBJECTS.example/report-v1',
+                       'https://objects.example:443/report-v1')) {
+        Assert-RejectedRecord {
+            param($r)
+            $r.evidence[1].reference = 'https://objects.example/report-v1'
+            $r.evidence[3].reference = $uri
+            $r.evidence[3].sha256 = 'B' * 64
+        } 'conflicting SHA-256'
+    }
+    Assert-RejectedRecord {
+        param($r)
+        $r.evidence += [ordered]@{ kind = 'signer'; reference = $r.evidence[1].reference; sha256 = 'B' * 64 }
+    } 'conflicting SHA-256'
+
     # Exercise exact validity boundaries with a fixed clock, without overriding
     # the public CLI's mandatory wall-clock check.
     $valid.validatedAt = '2030-01-01T10:45:00Z'
