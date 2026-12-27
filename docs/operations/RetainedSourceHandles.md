@@ -73,3 +73,17 @@ The [separate public build create policy](RetainedBuildRuntimePolicy.md) checks
 only a closed SDK request. It does not supply live builder/witness custody or
 prove SDK execution, offline publication, controller-loss cleanup or original
 use. Historical/public-v1 limits and the default native gate remain fixed.
+
+## Native executable checks
+
+On Linux each executable check hashes both the held file and a fresh open
+of its pathname. A worker hashes only the newly opened stream. The owning
+thread hashes the held file and waits for the worker, including on error.
+Both hashes must match the same commitment. The two descriptors and the
+pathname must refer to the pinned regular file with one link and unchanged
+size and ctime across each check. A later check reads all bytes again.
+
+The launch path check, immediate pre-start check and post-exit check remain
+separate. The process still starts through the held descriptor on Linux.
+The complete PostgreSQL profile reports the same fixed refusal categories
+as the service admission profile. Unknown text is never printed.

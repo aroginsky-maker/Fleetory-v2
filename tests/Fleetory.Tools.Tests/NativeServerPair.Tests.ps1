@@ -94,7 +94,7 @@ try{
         $public=New-RetainedProbeBuild $root $publication $dockerfile
         $state.ProbeSourceArchiveBytes=$public.StdoutBytes.Length
     }else{
-        $public=Invoke-NativeBytes 'tar' @('-cf','-','-C',$root,'Dockerfile','publish') -TimeoutSeconds 60
+        $public=New-NativeProbeArchive $root
         Assert-Pair ($public.ExitCode -eq 0 -and $public.StdoutBytes.Length -gt 0 -and $public.StdoutBytes.Length -le 16777216) 'public-build-context'
     }
     $null=Invoke-Docker @('build','--network','none','--pull=false','--tag',$state.Image,'-') $public.StdoutBytes -TimeoutSeconds 120

@@ -6,6 +6,16 @@ configured Python executable. Both profiles use generated data and temporary
 credentials/TLS only. They do not authorize reading original retained inputs,
 private PKI, provider material, source VPS access or production token issuance.
 
+On Ubuntu a private build can leave the probe DLLs readable only by their
+owner, even after a later publish with a different umask. Docker copies
+the public payload as root. The Server pair and audit image builders use
+the same bounded tar writer for `Dockerfile` and `publish/`. On Linux,
+GNU tar writes ustar and applies `--mode=go+rX` to the archive headers so UID 3322 can
+traverse the directories and read the assemblies. The host files retain
+their original permissions. The retained path still verifies the archive
+against the frozen manifest and exact Dockerfile before building. Runtime
+credentials and test keys stay outside this archive.
+
 The four-input reader captures application/signer PostgreSQL dumps, the native
 audit archive and a separate PostgreSQL event snapshot. Source paths are then
 replaced; restores use the frozen captured bytes. The actual owned PostgreSQL

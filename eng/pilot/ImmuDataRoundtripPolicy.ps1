@@ -15,6 +15,14 @@ function Get-ImmuDataCliArguments([string]$Id,[string]$Mode){
         verify=@('hot-restore','--verify-only','--input=-');restore=@('hot-restore','fleetoryaudit','--input=-')}
     return $prefix+$actions[$Mode]
 }
+function New-NativeProbeArchive([string]$Root,[switch]$Ustar){
+    # The unprivileged image user must read the public probe even after a private build.
+    # Adjust only tar headers. Never change the host files or include runtime inputs.
+    $options=@()
+    if($IsLinux -or $Ustar){$options+='--format=ustar'}
+    if($IsLinux){$options+='--mode=go+rX'}
+    return Invoke-NativeBytes 'tar' ($options+@('-cf','-','-C',$Root,'Dockerfile','publish')) -TimeoutSeconds 60 -OutputLimit 16777216
+}
 function Get-ImmuDataImageName([string]$Session){
     Assert-ImmuData ($Session -cmatch '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\z') 'session'
     return ('fleetory-immu-data-'+$Session.Replace('-','')+':fixture')

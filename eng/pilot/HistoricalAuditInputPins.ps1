@@ -255,7 +255,7 @@ function Assert-RetainedProbeBuild($Archive,$Publication,[string]$Definition){
 }
 
 function New-RetainedProbeBuild([string]$Root,$Publication,[string]$Definition){
-    $archive=Invoke-NativeBytes 'tar' @('--format=ustar','-cf','-','-C',$Root,'Dockerfile','publish') -TimeoutSeconds 60 -OutputLimit 16777216
+    $archive=New-NativeProbeArchive $Root -Ustar
     Assert-RetainedProbeBuild $archive $Publication $Definition
     return $archive
 }

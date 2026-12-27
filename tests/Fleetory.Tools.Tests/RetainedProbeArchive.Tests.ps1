@@ -58,12 +58,45 @@ try{
     $payload='first'
     [IO.File]::WriteAllText($dependency,$payload)
     $publish=(Get-ProviderOrdinaryItem $publish).FullName
+    if($IsLinux){
+        # Only the generated members in this private fixture receive restrictive modes.
+        $members=@('Dockerfile','publish/','publish/nested/','publish/nested/dependency.dll',
+            'publish/ServerBackendProbe.dll','publish/ServerBackendProbe.deps.json','publish/ServerBackendProbe.runtimeconfig.json')
+        $sourceModes=@{}
+        foreach($member in $members){
+            $localPath=Join-Path $root $member
+            $mode=if($member.EndsWith('/',[StringComparison]::Ordinal)){[Convert]::ToInt32('700',8)}else{[Convert]::ToInt32('600',8)}
+            [IO.File]::SetUnixFileMode($localPath,[IO.UnixFileMode]$mode)
+            $sourceModes[$member]=[int][IO.File]::GetUnixFileMode($localPath)
+            if($sourceModes[$member] -ne $mode){throw 'Probe archive fixture mode mismatch.'}
+        }
+    }
     $main=(Get-FileHash -LiteralPath (Join-Path $publish 'ServerBackendProbe.dll')).Hash.ToLowerInvariant()
     $held=New-RetainedProbePublication $publish $main
     $bundle=$held.Manifest|ConvertFrom-Json -AsHashtable
     Assert-RetainedProbeDirectory $publish $held
     Refuse-Publication {New-RetainedProbePublication $publish ('1'*64)} 'probe-publication-main'
     $archive=(New-RetainedProbeBuild $root $held $definition).StdoutBytes
+    if($IsLinux){
+        $stream=[IO.MemoryStream]::new($archive,$false)
+        try{
+            $reader=[System.Formats.Tar.TarReader]::new($stream,$true)
+            try{
+                while($null -ne ($entry=$reader.GetNextEntry($false))){
+                    $member=$entry.Name
+                    if(-not $sourceModes.ContainsKey($member)){throw 'Unexpected probe archive mode entry.'}
+                    $expectedMode=if($sourceModes[$member] -eq [Convert]::ToInt32('700',8)){[Convert]::ToInt32('755',8)}else{[Convert]::ToInt32('644',8)}
+                    if([int]$entry.Mode -ne $expectedMode){throw 'Probe archive member lacks the required read or traversal mode.'}
+                    $localPath=Join-Path $root $member
+                    if([int][IO.File]::GetUnixFileMode($localPath) -ne $sourceModes[$member]){
+                        throw 'Probe archive changed a source mode.'
+                    }
+                    $sourceModes.Remove($member)
+                }
+                if($sourceModes.Count -ne 0){throw 'Missing probe archive mode entry.'}
+            }finally{$reader.Dispose()}
+        }finally{$stream.Dispose()}
+    }
     Assert-RetainedProbeArchiveBytes (New-FixtureArchive) $bundle $definition
     $reply=@{ExitCode=0;StderrBytes=[byte[]]::new(0);StdoutBytes=$archive}
     Assert-RetainedProbeBuild $reply $held $definition

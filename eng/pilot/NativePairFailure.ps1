@@ -142,7 +142,7 @@ function Format-NativePairFailure([Management.Automation.ErrorRecord]$Record, $S
     $line = if ($null -ne $Record -and $null -ne $Record.InvocationInfo) { $Record.InvocationInfo.ScriptLineNumber } else { 0 }
     $exitCode = if ($LastExit -is [int]) { $LastExit } else { 0 }
     $code = Get-NativePairFailureCode $Record
-    if ($label -ceq 'retained-service-open') {
+    if ($label -cin @('retained-service-open', 'retained-pg-complete')) {
         $code += '; refusal=' + (Get-RetainedServiceRefusal $Record)
     }
     return "Native pair failed at $label; line=$line; $code; exit=$exitCode; class=$class. No rows, packet, SQL or credential logged."

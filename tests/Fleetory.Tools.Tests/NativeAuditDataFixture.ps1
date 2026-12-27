@@ -160,7 +160,7 @@ function Build-AuditDataImage($Context,[string]$CliImage,$Publication=$null){
         $archive=New-RetainedProbeBuild $Context.Root $Publication $definition
         $archivePin=Get-ImmuDataHash $archive.StdoutBytes
     }else{
-        $archive=Invoke-NativeBytes 'tar' @('-cf','-','-C',$Context.Root,'Dockerfile','publish') -TimeoutSeconds 60
+        $archive=New-NativeProbeArchive $Context.Root
         Assert-ImmuData ($archive.ExitCode -eq 0 -and $archive.StdoutBytes.Length -gt 0 -and $archive.StdoutBytes.Length -le 16777216) 'public-code-archive'
     }
     $null=Invoke-AuditDataImageOperation $Context 'Build' @('build','--quiet','--network','none','--pull=false','-') $archive.StdoutBytes

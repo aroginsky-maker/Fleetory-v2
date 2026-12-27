@@ -96,6 +96,49 @@ $null=[IO.Directory]::CreateDirectory($temporary)
 $selected=Join-Path $temporary ([IO.Path]::GetFileName($executable))
 $lease=$null
 try{
+    if($IsLinux){
+        # Only count descriptors for this generated file, not unrelated runtime handles.
+        function Assert-GeneratedDescriptorCount([string]$Path,[int]$Expected){
+            $count=0
+            foreach($entry in [IO.Directory]::GetFileSystemEntries("/proc/$PID/fd")){
+                if(([IO.FileInfo]::new($entry)).LinkTarget -ceq $Path){$count++}
+            }
+            if($count -ne $Expected){throw 'Generated lease descriptor count changed.'}
+        }
+        $generated=Join-Path $temporary 'large-generated.bin'
+        $bytes=[byte[]]::new(1MB+17)
+        [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+        [IO.File]::WriteAllBytes($generated,$bytes)
+        $pin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        $inode=$identity.Invoke(-100,$generated,0x100)
+        $timestamp=[IO.File]::GetLastWriteTimeUtc($generated)
+        Assert-GeneratedDescriptorCount $generated 0
+        $largeLease=[Fleetory.Pilot.NativeExecutableLease]::new($generated,$pin)
+        try{
+            $largeLease.Check()
+            $largeLease.Check()
+            Assert-GeneratedDescriptorCount $generated 1
+            # Write through the same inode, near EOF, without changing its length.
+            $writer=[IO.FileStream]::new($generated,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+            try{
+                $writer.Position=$bytes.Length-1
+                $writer.WriteByte([byte]($bytes[-1] -bxor 1))
+                $writer.Flush()
+                [IO.File]::SetLastWriteTimeUtc($generated,$timestamp)
+                if($identity.Invoke(-100,$generated,0x100) -cne $inode -or $writer.Length -ne $bytes.Length){
+                    throw 'Generated mutation changed the inode or length.'
+                }
+                Refuse {$largeLease.Check()}
+                Assert-GeneratedDescriptorCount $generated 2
+                $writer.Position=$bytes.Length-1
+                $writer.WriteByte($bytes[-1])
+                $writer.Flush()
+            }finally{$writer.Dispose()}
+            $largeLease.Check()
+            Assert-GeneratedDescriptorCount $generated 1
+        }finally{$largeLease.Dispose()}
+        Assert-GeneratedDescriptorCount $generated 0
+    }
     [IO.File]::Copy($executable,$selected)
     $lease=[Fleetory.Pilot.NativeExecutableLease]::new($selected,$hash)
     if($IsLinux){

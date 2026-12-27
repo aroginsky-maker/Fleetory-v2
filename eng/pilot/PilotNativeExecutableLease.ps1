@@ -47,15 +47,27 @@ namespace Fleetory.Pilot {
             [FieldOffset(16)] internal uint Links;
             [FieldOffset(28)] internal ushort Mode;
             [FieldOffset(32)] internal ulong Inode;
+            [FieldOffset(40)] internal ulong Size;
+            [FieldOffset(96)] internal long ChangeSeconds;
+            [FieldOffset(104)] internal uint ChangeNanos;
             [FieldOffset(136)] internal uint DeviceMajor;
             [FieldOffset(140)] internal uint DeviceMinor;
         }
         [DllImport("libc",EntryPoint="statx",SetLastError=true)]
         private static extern int Statx(int directory,string name,int flags,uint mask,out LinuxStatx value);
-        private static string LinuxIdentity(int directory,string name,int flags) {
-            Require(Statx(directory,name,flags,0x7ff,out var value)==0 && (value.Mask&0x105)==0x105);
+        private static LinuxStatx ReadLinuxStat(int directory,string name,int flags) {
+            const uint required=0x385; // type, link count, ctime, inode, size
+            Require(Statx(directory,name,flags,0x7ff,out var value)==0 && (value.Mask&required)==required);
             Require(value.Links==1 && (value.Mode&0xf000)==0x8000);
-            return value.DeviceMajor+":"+value.DeviceMinor+":"+value.Inode;
+            return value;
+        }
+        private static string Identity(LinuxStatx value) => value.DeviceMajor+":"+value.DeviceMinor+":"+value.Inode;
+        private static string LinuxIdentity(int directory,string name,int flags) => Identity(ReadLinuxStat(directory,name,flags));
+        private static LinuxStatx LinuxHandle(FileStream stream) =>
+            ReadLinuxStat(stream.SafeFileHandle.DangerousGetHandle().ToInt32(),"",0x1000);
+        private void RequireSameFile(LinuxStatx expected,LinuxStatx actual) {
+            Require(Identity(actual)==linuxIdentity && actual.Size==expected.Size &&
+                actual.ChangeSeconds==expected.ChangeSeconds && actual.ChangeNanos==expected.ChangeNanos);
         }
         private static void Require(bool value) {if(!value) throw new InvalidOperationException("Native executable lease refused.");}
         private static StringComparison Comparison => OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
@@ -88,14 +100,33 @@ namespace Fleetory.Pilot {
             RequireOpen();
             Require((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0);
             if(OperatingSystem.IsLinux()) {
-                Require(linuxIdentity==LinuxIdentity(file.SafeFileHandle.DangerousGetHandle().ToInt32(),"",0x1000));
-                Require(linuxIdentity==LinuxIdentity(-100,path,0x100));
+                CheckLinux();
+                return;
             }
             file.Position=0;
-            Require(Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant()==digest);
+            Require(Digest(file)==digest);
             file.Position=0;
             using(var current=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
-                Require(current.Length==file.Length && Convert.ToHexString(SHA256.HashData(current)).ToLowerInvariant()==digest);
+                Require(current.Length==file.Length && Digest(current)==digest);
+        }
+        private static string Digest(FileStream stream) => Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        private void CheckLinux() {
+            var before=LinuxHandle(file);
+            Require(Identity(before)==linuxIdentity && before.Size>0 && before.Size<=67108864);
+            RequireSameFile(before,ReadLinuxStat(-100,path,0x100));
+            using var current=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+            RequireSameFile(before,LinuxHandle(current));
+            file.Position=0;
+            // Only the new stream goes to a worker. Join even on read failure, before disposing it.
+            var reading=System.Threading.Tasks.Task.Run(()=>Digest(current));
+            string heldDigest,currentDigest;
+            try { heldDigest=Digest(file); }
+            finally { currentDigest=reading.GetAwaiter().GetResult(); }
+            file.Position=0;
+            Require(heldDigest==digest && currentDigest==digest);
+            RequireSameFile(before,LinuxHandle(file));
+            RequireSameFile(before,LinuxHandle(current));
+            RequireSameFile(before,ReadLinuxStat(-100,path,0x100));
         }
         public string GetLaunchPath() => GetLaunchPath(path);
         public string GetLaunchPath(string requested) {

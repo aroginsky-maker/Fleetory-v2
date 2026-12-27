@@ -132,7 +132,7 @@ function Assert-RetainedDiagnostic([string]$Message, [string]$Category, [string]
         $failure, $canary, [Management.Automation.ErrorCategory]::NotSpecified, $canary)
     $actual = Format-NativePairFailure $record $Stage 1 'unclassified'
     $expected = "Native pair failed at $Stage; line=0; source=unknown; cause=powershell; lease=unknown"
-    if ($Stage -ceq 'retained-service-open') { $expected += "; refusal=$Category" }
+    if ($Stage -cin @('retained-service-open', 'retained-pg-complete')) { $expected += "; refusal=$Category" }
     $expected += '; exit=1; class=unclassified. No rows, packet, SQL or credential logged.'
     if ($actual.Contains($canary) -or -not [StringComparer]::Ordinal.Equals($actual, $expected)) {
         throw "Retained diagnostic check $($script:checks + 1) failed."
@@ -211,6 +211,16 @@ foreach ($exact in (($prefix + 'retained-work-window'), ($pairPrefix + 'docker-o
     Assert-RetainedDiagnostic $exact 'unknown' 'stores'
 }
 
+$complete = 'retained-pg-complete'
+Assert-RetainedDiagnostic ($prefix + 'direct-work-window') 'direct-work-window' $complete
+Assert-RetainedDiagnostic ($pairPrefix + 'docker-operation') 'docker-operation' $complete
+Assert-RetainedDiagnostic ($pairPrefix + 'direct-work-window') 'unknown' $complete
+Assert-RetainedDiagnostic ($prefix + 'docker-operation') 'unknown' $complete
+Assert-RetainedDiagnostic ($prefix + 'direct-work-window' + $canary) 'unknown' $complete
+Assert-RetainedDiagnostic ($prefix + 'direct-work-window' + "`n") 'unknown' $complete
+Assert-RetainedDiagnostic ($prefix + $canary) 'unknown' $complete
+Assert-RetainedDiagnostic ($prefix + 'direct-work-window') 'unknown' 'retained-pg-owned-target'
+
 # Exercise the two real throw sites without allocating a client or a store.
 . (Join-Path $PSScriptRoot '../../eng/pilot/ImmuDataRoundtripPolicy.ps1')
 . (Join-Path $PSScriptRoot 'NativePairFixture.ps1')
@@ -252,5 +262,5 @@ foreach ($case in @(
     }
     $script:checks++
 }
-if ($script:checks -ne 314) { throw 'Unexpected diagnostic check count.' }
-Write-Output 'PASS NativePairFailure.Tests 314'
+if ($script:checks -ne 322) { throw 'Unexpected diagnostic check count.' }
+Write-Output 'PASS NativePairFailure.Tests 322'
