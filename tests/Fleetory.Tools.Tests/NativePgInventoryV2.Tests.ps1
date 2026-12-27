@@ -7,7 +7,7 @@ foreach($helper in @('PilotNativeProcess.ps1','../../eng/pilot/ProviderRecoveryT
 $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 if(-not $Python){$Python=(Get-Command $(if($IsLinux){'python3'}else{'python'})).Source}
 $fixture=[Guid]::NewGuid().ToString('D');$root=Join-Path $repo ('artifacts/native-pg-v2-'+$fixture)
-$state=@{Fixture=$fixture;Root=$root;Image='';ImageId=$null;PgImageId=$null;Sides=[Collections.Generic.List[object]]::new();Audits=[Collections.Generic.List[object]]::new();Canaries=[Collections.Generic.List[string]]::new();Tls=$null}
+$state=@{Fixture=$fixture;Root=$root;ImageName='';Stores=[Collections.Generic.List[object]]::new();ImageId=$null;PgImageId=$null;Sides=[Collections.Generic.List[object]]::new();Audits=[Collections.Generic.List[object]]::new();Canaries=[Collections.Generic.List[string]]::new();Tls=$null}
 $watch=[Diagnostics.Stopwatch]::StartNew();$cleaning=$false;$stage='publish';$proof=$null;$restores=0;$lastClass='none'
 $sqls=@{};$expected=@{};$captured=@{};$pins=@{}
 function Invoke-Docker([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$TimeoutSeconds=60,[switch]$AllowFailure){
@@ -141,12 +141,8 @@ try{
     [Console]::Error.WriteLine('Generated PostgreSQL v2 fixture failed at '+$stage+'; type='+$_.Exception.GetType().Name+'; line='+$_.InvocationInfo.ScriptLineNumber+'; class='+$lastClass+'. No SQL, transcript, rows or credentials logged.')
     throw 'Generated PostgreSQL v2 fixture failed.'
 }finally{
-    $cleaning=$true;$failures=@()
-    foreach($side in $state.Sides){try{
-        $lookup=if($side.Id){$side.Id}else{$side.Name};$r=Invoke-Docker @('inspect',$lookup) -AllowFailure
-        if($r.ExitCode -eq 0){if(-not $side.Id){$side.Id=@($r.Stdout|ConvertFrom-Json -AsHashtable)[0].Id};Read-PairStore $state $side 'postgres' -Cleanup;$null=Invoke-Docker @('rm','-f','-v',$side.Id);$r=Invoke-Docker @('inspect',$side.Id) -AllowFailure}
-        Assert-Pair ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|container)') 'v2-cleanup'
-    }catch{$failures+='store'}}
+    $cleaning=$true
+    $failures=@(Remove-PairStores $state)
     if(-not $failures.Count){try{Remove-NativePublicPayload $repo $root}catch{$failures+='payload'}}
     $state.Tls=$null;$state.Canaries.Clear();foreach($side in $state.Sides){$side.Secrets.Clear()};$captured.Clear();$dump=$null;$watch.Stop()
     if($failures.Count){throw 'Generated PostgreSQL v2 cleanup unverified; owned ledger retained.'}

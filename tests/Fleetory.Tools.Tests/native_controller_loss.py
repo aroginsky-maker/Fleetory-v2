@@ -26,6 +26,12 @@ SOURCES = ('eng/pilot/PilotNativeProcess.ps1', 'eng/pilot/PilotNativeExecutableL
            'eng/pilot/historical/RetainedDataStageHost.ps1',
            'eng/pilot/historical/RetainedNativeClient.ps1',
            'tests/Fleetory.Tools.Tests/NativeRetainedServiceUseWorkflow.ps1',
+           'eng/pilot/AuditDataResourceOwnership.ps1',
+           'tests/Fleetory.Tools.Tests/NativeJournalFixture.ps1',
+           'tests/Fleetory.Tools.Tests/NativeStoreFixture.ps1',
+           'tests/Fleetory.Tools.Tests/NativeAuditDataFixture.ps1',
+           'tests/Fleetory.Tools.Tests/NativeAuditFixture.ps1',
+           'tests/Fleetory.Tools.Tests/NativePairFixture.ps1',
            'tests/Fleetory.Tools.Tests/NativeServerPair.Tests.ps1',
            'eng/pilot/NativePairFailure.ps1')
 
@@ -245,16 +251,43 @@ def controller(runtime, active_sql=False):
 
 
 def absence_checks(cleanup, native, image_id, deadline):
-    prefix = ['docker'] + ([] if os.name == 'posix' else ['--context', 'desktop-linux'])
-    targets = set(cleanup['ids']) | {native['containerId'], native['auditContainerId'], cleanup['image'], image_id} | set(cleanup['aliases'])
-    if len(targets) != 10:
+    if (type(cleanup) is not dict or type(native) is not dict
+            or cleanup.get('cleanupVerified') is not True or cleanup.get('originalInputsRead') is not False):
+        raise ValueError('Invalid cleanup evidence')
+    fixture = cleanup.get('fixture')
+    if type(fixture) is not str or not re.fullmatch(
+            r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}', fixture):
+        raise ValueError('Invalid fixture identity')
+    pair = 'fleetory-native-pair-' + fixture.replace('-', '') + ':fixture'
+    aliases = cleanup.get('aliases')
+    if (cleanup.get('image') != pair or type(aliases) is not list or len(aliases) != 2
+            or any(type(alias) is not str or not re.fullmatch(r'fleetory-native-audit-[a-f0-9]{32}:fixture', alias)
+                   for alias in aliases)):
+        raise ValueError('Invalid reserved image names')
+    ids = cleanup.get('ids')
+    if type(ids) is not list or len(ids) != 4:
+        raise ValueError('Invalid pair container inventory')
+    containers = ids + [native.get('containerId'), native.get('auditContainerId')]
+    images = [cleanup.get('imageId'), image_id]
+    base_id = native.get('baseImageId')
+    if (any(type(value) is not str or not re.fullmatch(r'[a-f0-9]{64}', value) for value in containers)
+            or any(type(value) is not str or not re.fullmatch(r'sha256:[a-f0-9]{64}', value)
+                   for value in images + [base_id])):
+        raise ValueError('Invalid observation target')
+    targets = containers + images + [pair] + aliases
+    if len(set(targets)) != 11 or len(set(containers + [value[7:] for value in images + [base_id]])) != 9:
         raise ValueError('Unexpected own-resource observation set')
-    for target in targets:
-        if not re.fullmatch(r'(?:sha256:)?[a-f0-9]{64}|fleetory-native-(?:pair|audit)-[a-f0-9]{32}:fixture', target):
-            raise ValueError('Invalid observation target')
-        reply = subprocess.run(prefix + ['inspect', target], capture_output=True, timeout=remaining(deadline,15), check=False)
-        if reply.returncode != 1 or not re.search(rb'no such (?:object|image|container)', reply.stderr, re.I):
-            raise ValueError('Own-resource absence not independently observed')
+
+    prefix = ['docker'] + ([] if os.name == 'posix' else ['--context', 'desktop-linux'])
+    for kind, names in (('container', containers), ('image', images + [pair] + aliases)):
+        for target in names:
+            reply = subprocess.run(prefix + [kind, 'inspect', target], capture_output=True,
+                                   timeout=remaining(deadline, 15), check=False)
+            diagnostic = (rb'(?:Error response from daemon: |Error: )?no such (?:object|' + kind.encode('ascii')
+                          + rb'): ' + re.escape(target.encode('ascii')) + rb'\r?\n?')
+            if (reply.returncode != 1 or reply.stdout not in (b'', b'[]\n', b'[]\r\n')
+                    or not re.fullmatch(diagnostic, reply.stderr, re.IGNORECASE)):
+                raise ValueError('Own-resource absence not independently observed')
     base = subprocess.run(prefix + ['image', 'inspect', '--format', '{{.Id}}', native['baseImageId']],
                           capture_output=True, timeout=remaining(deadline,15), check=False)
     if base.returncode or base.stdout.strip().decode('ascii') != native['baseImageId']:

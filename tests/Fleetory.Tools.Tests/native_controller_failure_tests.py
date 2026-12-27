@@ -27,11 +27,98 @@ class ControllerFailureTests(unittest.TestCase):
             'eng/pilot/historical/RetainedDataStageHost.ps1',
             'eng/pilot/historical/RetainedNativeClient.ps1',
             'tests/Fleetory.Tools.Tests/NativeRetainedServiceUseWorkflow.ps1',
+            'eng/pilot/AuditDataResourceOwnership.ps1',
+            'tests/Fleetory.Tools.Tests/NativeJournalFixture.ps1',
+            'tests/Fleetory.Tools.Tests/NativeStoreFixture.ps1',
+            'tests/Fleetory.Tools.Tests/NativeAuditDataFixture.ps1',
+            'tests/Fleetory.Tools.Tests/NativeAuditFixture.ps1',
+            'tests/Fleetory.Tools.Tests/NativePairFixture.ps1',
             'tests/Fleetory.Tools.Tests/NativeServerPair.Tests.ps1',
             'tests/Fleetory.Tools.Tests/private_runtime_fixture.py',
         }
         self.assertEqual(set(fixture.SOURCES), expected)
         self.assertEqual(len(fixture.SOURCES), len(expected))
+
+    def observation_inputs(self):
+        cleanup = dict(fixture='12345678-1234-4123-8123-123456789abc', cleanupVerified=True,
+                       originalInputsRead=False, ids=[digit * 64 for digit in '1234'],
+                       image='fleetory-native-pair-12345678123441238123123456789abc:fixture',
+                       aliases=['fleetory-native-audit-' + digit * 32 + ':fixture' for digit in 'ab'],
+                       imageId='sha256:' + '7' * 64)
+        native = dict(containerId='5' * 64, auditContainerId='6' * 64, baseImageId='sha256:' + '9' * 64)
+        return cleanup, native, 'sha256:' + '8' * 64
+
+    def test_observer_checks_eleven_distinct_targets_and_preserves_base(self):
+        cleanup, native, measured = self.observation_inputs()
+        observed = []
+
+        def inspect(args, *, capture_output, timeout, check):
+            self.assertTrue(capture_output)
+            self.assertFalse(check)
+            self.assertTrue(0 < timeout <= 15)
+            if '--format' in args:
+                self.assertEqual(args[-5:], ['image', 'inspect', '--format', '{{.Id}}', native['baseImageId']])
+                return subprocess.CompletedProcess(args, 0, native['baseImageId'].encode() + b'\n', b'')
+            kind, operation, target = args[-3:]
+            self.assertEqual(operation, 'inspect')
+            observed.append((kind, target))
+            return subprocess.CompletedProcess(args, 1, b'[]\n', f'Error: no such {kind}: {target}\n'.encode())
+
+        with (tempfile.TemporaryDirectory() as root, patch.object(fixture, 'REPO', Path(root)),
+              patch.object(fixture.subprocess, 'run', side_effect=inspect) as run):
+            self.assertEqual(fixture.absence_checks(cleanup, native, measured, time.monotonic() + 30), 11)
+            self.assertEqual(run.call_count, 12)
+        self.assertCountEqual(observed, [('container', value) for value in cleanup['ids'] + ['5' * 64, '6' * 64]]
+                              + [('image', value) for value in
+                                 [cleanup['imageId'], measured, cleanup['image'], *cleanup['aliases']]])
+
+    def test_observer_rejects_invalid_inventory_before_dispatch(self):
+        cleanup, native, measured = self.observation_inputs()
+        invalid = [
+            dict(fixture='../outside'), dict(fixture=cleanup['fixture'].upper()),
+            dict(image=cleanup['image'].replace('12345678', 'abcdef01')),
+            dict(aliases=[cleanup['aliases'][0]] * 2), dict(aliases=[cleanup['image'], cleanup['aliases'][1]]),
+            dict(aliases=cleanup['aliases'][:1]), dict(aliases=cleanup['aliases'] + ['foreign']),
+            dict(ids=cleanup['ids'][:3]), dict(ids=cleanup['ids'] + ['5' * 64]),
+            dict(ids=['1' * 64] * 4), dict(ids=cleanup['ids'][:3] + [native['containerId']]),
+            dict(imageId=measured), dict(imageId=native['baseImageId']), dict(imageId='sha256:' + '1' * 64),
+            dict(imageId='7' * 64), dict(imageId='sha256:' + '7' * 63), dict(imageId=None),
+            dict(cleanupVerified=1), dict(originalInputsRead=True),
+        ]
+        with patch.object(fixture.subprocess, 'run') as run:
+            for change in invalid:
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    fixture.absence_checks(cleanup | change, native, measured, time.monotonic() + 30)
+            missing = cleanup.copy()
+            del missing['imageId']
+            with self.assertRaises(ValueError):
+                fixture.absence_checks(missing, native, measured, time.monotonic() + 30)
+            for field, value in [('containerId', 'short'), ('auditContainerId', native['containerId']),
+                                 ('baseImageId', measured)]:
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    fixture.absence_checks(cleanup, native | {field: value}, measured, time.monotonic() + 30)
+            run.assert_not_called()
+
+    def test_observer_requires_exact_absence_for_untagged_pair_image(self):
+        cleanup, native, measured = self.observation_inputs()
+        absent = ('Error: no such image: ' + cleanup['imageId'] + '\n').encode()
+        for code, stdout, stderr in [
+            (0, b'', absent), (2, b'', absent), (1, b'[{}]\n', absent), (1, b'', b'no such image\n'),
+            (1, b'', absent.replace(b'image', b'container')), (1, b'', absent + b'warning\n'),
+            (1, b'', b'warning\n' + absent), (1, b'', absent.replace(b'7', b'8')),
+            (1, b'', absent[:-2] + b'\n'),
+        ]:
+            def inspect(args, **kwargs):
+                if args[-1] == cleanup['imageId']:
+                    return subprocess.CompletedProcess(args, code, stdout, stderr)
+                error = ('Error: no such object: ' + args[-1] + '\n').encode()
+                return subprocess.CompletedProcess(args, 1, b'', error)
+
+            with (self.subTest(code=code, stdout=stdout, stderr=stderr),
+                  patch.object(fixture.subprocess, 'run', side_effect=inspect) as run,
+                  self.assertRaisesRegex(ValueError, 'absence not independently observed')):
+                fixture.absence_checks(cleanup, native, measured, time.monotonic() + 30)
+            self.assertEqual(run.call_args.args[0][-3:], ['image', 'inspect', cleanup['imageId']])
 
     def test_invalid_request_waits_for_real_child_eof_cleanup_instead_of_killing_it(self):
         original = subprocess.Popen

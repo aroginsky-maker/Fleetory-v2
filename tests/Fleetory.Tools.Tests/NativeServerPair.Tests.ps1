@@ -21,9 +21,10 @@ $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 if(-not $Python){$Python=(Get-Command $(if($IsLinux){'python3'}else{'python'})).Source}
 if($Profile -clike 'v2-retained*'){$Python=Resolve-FixturePython $Python}
 $fixture=[Guid]::NewGuid().ToString('D');$root=Join-Path $repo ('artifacts/native-pair-'+$fixture)
-$state=@{Fixture=$fixture;Root=$root;Image=('fleetory-native-pair-'+$fixture.Replace('-','')+':fixture');ImageId=$null;PgImageId=$null;ProbeHash=$null;
+$state=@{Fixture=$fixture;Root=$root;ImageName=('fleetory-native-pair-'+$fixture.Replace('-','')+':fixture');ImageId=$null;ImageClaimed=$false;PgImageId=$null;ProbeHash=$null;
+    Stores=[Collections.Generic.List[object]]::new();
     Sides=[Collections.Generic.List[object]]::new();Audits=[Collections.Generic.List[object]]::new();Canaries=[Collections.Generic.List[string]]::new();Tls=$null;GatewayTls=@{};SigningPem=$null}
-$watch=[Diagnostics.Stopwatch]::StartNew();$cleaning=$false;$imageClaimed=$false;$stage='publish';$proof=$null;$lastClass='none';$lastExit=0
+$watch=[Diagnostics.Stopwatch]::StartNew();$cleaning=$false;$stage='publish';$proof=$null;$lastClass='none';$lastExit=0
 $retainedExternalController=$null
 if($ControllerLossRehearsal){
     . (Join-Path $repo 'eng/pilot/HistoricalRecoveryInFlight.ps1')
@@ -80,27 +81,15 @@ try{
         Initialize-RetainedDockerClient $state ($record.Stdout|ConvertFrom-Json -AsHashtable -NoEnumerate) -Publication $publication
     }
     $stage='build'
-    foreach($image in @($cliImage,$script:nativeAuditSourceImage,$script:nativeSignerImage,$script:nativeJournalImage)){
-        $r=Invoke-Docker @('image','inspect',$image) -AllowFailure
-        if($r.ExitCode -ne 0){$null=Invoke-Docker @('pull',$image) -TimeoutSeconds 120}
+    $pg=Invoke-Docker @('image','inspect',$script:nativeJournalImage) -AllowFailure
+    if($pg.ExitCode -ne 0){
+        $null=Invoke-Docker @('pull',$script:nativeJournalImage) -TimeoutSeconds 120
+        $pg=Invoke-Docker @('image','inspect',$script:nativeJournalImage)
     }
-    $state.PgImageId=@((Invoke-Docker @('image','inspect',$script:nativeJournalImage)).Stdout|ConvertFrom-Json -AsHashtable)[0].Id
-    $absent=Invoke-Docker @('image','inspect',$state.Image) -AllowFailure
-    Assert-Pair ($absent.ExitCode -ne 0 -and ($absent.Stderr+$absent.Stdout) -match '(?i)no such (object|image)') 'fresh-build-name'
-    $imageClaimed=$true
-    $dockerfile="FROM $($script:nativeAuditSourceImage) AS upstream`nFROM $cliImage AS cli`nFROM $($script:nativeSignerImage)`nCOPY --from=upstream /usr/sbin/immudb /usr/sbin/immudb`nCOPY --from=cli /usr/local/bin/immuadmin /usr/local/bin/immuadmin`nCOPY publish/ /tool/`nLABEL fleetory.native-pair.build=$fixture`nUSER 3322:3322`n"
-    [IO.File]::WriteAllText((Join-Path $root 'Dockerfile'),$dockerfile,[Text.UTF8Encoding]::new($false))
-    if($null -ne $publication){
-        $public=New-RetainedProbeBuild $root $publication $dockerfile
-        $state.ProbeSourceArchiveBytes=$public.StdoutBytes.Length
-    }else{
-        $public=New-NativeProbeArchive $root
-        Assert-Pair ($public.ExitCode -eq 0 -and $public.StdoutBytes.Length -gt 0 -and $public.StdoutBytes.Length -le 16777216) 'public-build-context'
-    }
-    $null=Invoke-Docker @('build','--network','none','--pull=false','--tag',$state.Image,'-') $public.StdoutBytes -TimeoutSeconds 120
-    $public=$null
-    $built=@((Invoke-Docker @('image','inspect',$state.Image)).Stdout|ConvertFrom-Json -AsHashtable)
-    Assert-Pair ($built.Count -eq 1 -and $built[0].Config.Labels['fleetory.native-pair.build'] -ceq $fixture) 'build-identity';$state.ImageId=$built[0].Id
+    $state.PgImageId=@($pg.Stdout|ConvertFrom-Json -AsHashtable)[0].Id
+    Assert-Pair ($state.PgImageId -cmatch '^sha256:[a-f0-9]{64}\z') 'postgres-image'
+    if($null -ne $publication){Build-AuditDataImage $state $cliImage -PairSource -Publication $publication}
+    else{Build-AuditDataImage $state $cliImage -PairSource}
     $state.Tls=New-PilotDisposableTlsMaterial -IncludeClient
     foreach($role in @('agent','admin')){$state.GatewayTls[$role]=New-PilotDisposableTlsMaterial}
     if($Profile -cin @('v2','v2-retained','v2-retained-coupled','v2-retained-server','v2-retained-historical-server','v2-retained-inflight','v2-retained-restore-inflight','v2-retained-service-use','v2-retained-service-use-loss','v2-retained-service-use-expiry')){
@@ -204,24 +193,23 @@ try{
     catch { [Console]::Error.WriteLine('Native pair failed at unknown; source=unknown; cause=unknown; lease=unknown.') }
     throw 'Native Server pair recovery failed.'
 }finally{
-    $cleaning=$true;$failures=@()
-    foreach($a in @($state.Audits.ToArray())|Sort-Object Started -Descending){try{Remove-PairAudit $state $a}catch{$failures+='audit'}}
-    foreach($s in @($state.Sides.ToArray())|Sort-Object Started -Descending){try{
-        $lookup=if($s.Id){$s.Id}else{$s.Name};$r=Invoke-Docker @('inspect',$lookup) -AllowFailure
-        if($r.ExitCode -eq 0){if(-not $s.Id){$s.Id=@($r.Stdout|ConvertFrom-Json -AsHashtable)[0].Id};Read-PairStore $state $s 'postgres' -Cleanup;$null=Invoke-Docker @('rm','-f','-v',$s.Id);$r=Invoke-Docker @('inspect',$s.Id) -AllowFailure}
-        Assert-Pair ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|container)') 'postgres-cleanup'
-    }catch{$failures+='postgres'}}
-    if(-not $failures.Count -and $imageClaimed){try{
-        $r=Invoke-Docker @('image','inspect',$state.Image) -AllowFailure
-        if($r.ExitCode -eq 0){$i=@($r.Stdout|ConvertFrom-Json -AsHashtable);Assert-Pair ($i.Count -eq 1 -and $i[0].Config.Labels['fleetory.native-pair.build'] -ceq $fixture -and ($null -eq $state.ImageId -or $i[0].Id -ceq $state.ImageId)) 'build-cleanup-owner';$null=Invoke-Docker @('image','rm',$state.Image);$r=Invoke-Docker @('image','inspect',$state.Image) -AllowFailure}
-        Assert-Pair ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|image)') 'build-cleanup'
-    }catch{$failures+='image'}}
+    $cleaning=$true
+    $failures=@(Remove-PairStores $state)
+    if(-not $failures.Count){
+        try{
+            Remove-AuditDataImage $state -PairSource
+            if($state.ImageClaimed){
+                Assert-PairImageAbsent $state.ImageName
+                foreach($entry in $state.Audits){Assert-PairImageAbsent $entry.Image}
+            }
+        }catch{$failures+='image'}
+    }
     if(-not $failures.Count){try{Remove-NativePublicPayload $repo $root}catch{$failures+='payload'}}
     if($null -ne $retainedExternalController){Close-RetainedControllerPipe $retainedExternalController}
     Close-RetainedDockerClient $state
     $env:DOCKER_BUILDKIT=$oldBuildKit;if($state.ContainsKey('SigningPems')){$state.SigningPems.Clear()};$state.SigningPem=$state.Tls=$null;$state.GatewayTls.Clear();$state.Canaries.Clear();foreach($s in $state.Sides){$s.Secrets.Clear()};$pg=$audit=$pgCaptured=$auditCaptured=$capture=$captured=$packet=$null;$watch.Stop()
     if($failures.Count){throw 'Native pair owned cleanup unverified; resource ledger retained.'}
-    @{schema='fleetory.native-pair-cleanup.v1';fixture=$fixture;cleanupVerified=$true;ids=@($state.Sides|ForEach-Object {$_.Id})+@($state.Audits|ForEach-Object {$_.Id});image=$state.Image;aliases=@($state.Audits|ForEach-Object {$_.Image});originalInputsRead=$false}|ConvertTo-Json -Compress
+    @{schema='fleetory.native-pair-cleanup.v1';fixture=$fixture;cleanupVerified=$true;ids=@($state.Sides|ForEach-Object {$_.Id})+@($state.Audits|ForEach-Object {$_.Id});image=$state.ImageName;imageId=$state.ImageId;aliases=@($state.Audits|ForEach-Object {$_.Image});originalInputsRead=$false}|ConvertTo-Json -Compress
 }
 if($FailurePoint -ceq 'none' -and -not $ControllerLossRehearsal){
     $fault=Invoke-NativeBytes ([Environment]::ProcessPath) @('-NoLogo','-NoProfile','-NonInteractive','-File',$PSCommandPath,'-Python',$Python,'-FailurePoint','after-stores','-Profile',$Profile) -TimeoutSeconds 120
@@ -230,8 +218,10 @@ if($FailurePoint -ceq 'none' -and -not $ControllerLossRehearsal){
     $records=@($fault.Stdout -split '\r?\n'|Where-Object {$_.StartsWith('{')}|ForEach-Object {$_|ConvertFrom-Json -AsHashtable}|Where-Object {$_.schema -ceq 'fleetory.native-pair-cleanup.v1'})
     Assert-Pair ($records.Count -eq 1 -and $records[0].cleanupVerified -eq $true -and $records[0].originalInputsRead -eq $false -and @($records[0].ids).Count -eq 4 -and @($records[0].aliases).Count -eq 2) 'fault-cleanup-record'
     Assert-Pair ($records[0].fixture -cmatch '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\z' -and $records[0].image -ceq ('fleetory-native-pair-'+$records[0].fixture.Replace('-','')+':fixture')) 'fault-image-identity'
+    Assert-Pair ($records[0].imageId -cmatch '^sha256:[a-f0-9]{64}\z' -and $records[0].imageId -cne $state.ImageId) 'fault-image-id'
+    Assert-PairImageAbsent $records[0].imageId
     foreach($id in $records[0].ids){Assert-Pair ($id -cmatch '^[a-f0-9]{64}\z') 'fault-id';$r=Invoke-Docker @('inspect',$id) -AllowFailure;Assert-Pair ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|container)') 'fault-container-absence'}
-    foreach($name in @($records[0].image)+@($records[0].aliases)){Assert-Pair ($name -cmatch '^fleetory-native-(pair|audit)-[a-f0-9]{32}:fixture\z') 'fault-alias';$r=Invoke-Docker @('image','inspect',$name) -AllowFailure;Assert-Pair ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|image)') 'fault-image-absence'}
+    foreach($name in @($records[0].image)+@($records[0].aliases)){Assert-Pair ($name -cmatch '^fleetory-native-(pair|audit)-[a-f0-9]{32}:fixture\z') 'fault-alias';Assert-PairImageAbsent $name}
     Assert-Pair (-not (Test-Path -LiteralPath (Join-Path $repo ('artifacts/native-pair-'+$records[0].fixture)))) 'fault-payload-absence'
     $proof.faultCleanupVerified=$true;$proof.faultCleanupContainers=4
 }

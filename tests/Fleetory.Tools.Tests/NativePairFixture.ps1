@@ -1,18 +1,58 @@
 #requires -Version 7.3
 # Shared closed pair resources. Caller supplies bounded Invoke-Docker and owns the ledger.
+. (Join-Path $PSScriptRoot 'NativeAuditDataFixture.ps1')
 function Assert-Pair([bool]$Condition,[string]$Category){if(-not $Condition){throw ('Native pair refused: '+$Category)}}
 function Pair-Ledger($State){
     $rows=@($State.Sides|ForEach-Object {@{Session=$_.Session;Role=$_.Role;Id=$_.Id;Name=$_.Name;Started=$_.Started}})
     $audits=@($State.Audits|ForEach-Object {@{Session=$_.Session;Id=$_.Id;Name=$_.Name;Image=$_.Image;Started=$_.Started;DatabaseId=$_.Side.Id}})
-    [IO.File]::WriteAllText((Join-Path $State.Root 'owned-resources.json'),(@{fixture=$State.Fixture;image=$State.Image;imageId=$State.ImageId;postgresImageId=$State.PgImageId;sides=$rows;audits=$audits}|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $State.Root 'owned-resources.json'),(@{fixture=$State.Fixture;image=$State.ImageName;imageId=$State.ImageId;postgresImageId=$State.PgImageId;sides=$rows;audits=$audits}|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+}
+# This private order survives drift in the report lists. Only the live Docker
+# claims authorize operations, never these references or the ledger.
+if(-not (Get-Variable -Scope Script -Name pairRegistrations -ErrorAction SilentlyContinue)){
+    $script:pairRegistrations=[Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
+}
+function Invoke-PairContainerCreate($State,$Store){
+    # Register the original object before dispatch. The ledger can never revive a lost reply.
+    Assert-Pair (-not $State.Stores.Contains($Store)) 'create-replay'
+    if($Store.Role -ceq 'audit'){
+        Assert-Pair ($State.Audits.Contains($Store) -and [object]::ReferenceEquals($Store.Side.Audit,$Store)) 'audit-parent'
+        $parent=[Fleetory.Pilot.AuditContainerCustody]::Id($State,$Store.Side,${function:Invoke-Docker})
+        $image=[Fleetory.Pilot.AuditImageCustody]::Id($State,${function:Invoke-Docker})
+        $arguments=Get-NativeAuditArguments $Store.Session $parent -PairSecrets -PairImageId $image
+    }else{
+        Assert-Pair ($Store.Role -cin @('source','target') -and $State.Sides.Contains($Store)) 'side-role'
+        $arguments=Get-NativeJournalArguments $Store.Session
+    }
+    $registrations=$null
+    if(-not $script:pairRegistrations.TryGetValue($State,[ref]$registrations)){
+        Assert-Pair ($State.Stores.Count -eq 0) 'foreign-registrations'
+        $registrations=[Collections.Generic.List[object]]::new()
+        $script:pairRegistrations.Add($State,$registrations)
+        $State.Stores=$registrations.AsReadOnly()
+    }
+    $registrations.Add($Store)
+    Pair-Ledger $State
+    $native=New-AuditDataNativeCall $arguments -QuietCreate
+    $null=[Fleetory.Pilot.AuditContainerCustody]::Create($State,$Store,$native.Client,$native.Invoke)
+    Pair-Ledger $State
 }
 function Read-PairStore($State,$Store,[string]$Kind,[switch]$Cleanup){
-    $r=@((Invoke-Docker @('inspect',$Store.Id)).Stdout|ConvertFrom-Json -AsHashtable -Depth 32)
+    $id=[Fleetory.Pilot.AuditContainerCustody]::Id($State,$Store,${function:Invoke-Docker})
+    $audit=$Store.Role -ceq 'audit'
+    Assert-Pair (($audit -and $Kind -ceq 'audit') -or (-not $audit -and $Kind -ceq 'postgres')) 'store-kind'
+    $reply=Invoke-AuditDataContainerOperation $State $Store 'Inspect' @('inspect',$id)
+    if($Cleanup -and $reply.ExitCode -ne 0){
+        [Fleetory.Pilot.AuditContainerCustody]::Absent($State,$Store,${function:Invoke-Docker})
+        return
+    }
+    Assert-Pair ($reply.ExitCode -eq 0 -and $reply.Stderr.Length -eq 0) 'store-inspect-exit'
+    $r=@($reply.Stdout|ConvertFrom-Json -AsHashtable -Depth 32)
     Assert-Pair ($r.Count -eq 1) 'store-inspect'
-    if($Kind -ceq 'postgres'){Assert-NativeJournal $r[0] $Store.Id $Store.Session $State.PgImageId $Store.Started -CleanupOnly:$Cleanup}
-    else{
-        Assert-Pair ($Kind -ceq 'audit') 'store-kind'
-        Assert-NativeAudit $r[0] $Store.Id $Store.Session $State.ImageId $Store.Side.Id $Store.Started -CleanupOnly:$Cleanup -PairSecrets
+    if($audit){
+        Assert-NativeAudit $r[0] $id $Store.Session $State.ImageId $Store.Side.Id $Store.Started -CleanupOnly:$Cleanup -PairSecrets
+    }else{
+        Assert-NativeJournal $r[0] $id $Store.Session $State.PgImageId $Store.Started -CleanupOnly:$Cleanup
     }
 }
 function Write-PairFile($State,$Store,[string]$Kind,[string]$Path,[string]$Value){
@@ -52,8 +92,8 @@ function New-PairSide($State,[string]$Role){
     Assert-Pair ($absent.ExitCode -ne 0 -and ($absent.Stderr+$absent.Stdout) -match '(?i)no such (object|container)') 'fresh-postgres'
     $side=@{Id=$null;Session=$session;Name=$name;Role=$Role;Started=[DateTimeOffset]::UtcNow;Audit=$null;Secrets=@{}}
     foreach($slot in @('admin','writer','reader','database')){$side.Secrets[$slot]=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant();$State.Canaries.Add($side.Secrets[$slot])}
-    $State.Sides.Add($side);Pair-Ledger $State
-    $side.Id=(Invoke-Docker (Get-NativeJournalArguments $session)).Stdout.Trim();Pair-Ledger $State
+    $State.Sides.Add($side)
+    Invoke-PairContainerCreate $State $side
     Read-PairStore $State $side 'postgres'
     $null=Invoke-Docker @('exec',$side.Id,'initdb','-D','/var/lib/postgresql/18/recovery','--auth-local=peer','--auth-host=reject','--no-instructions')
     foreach($entry in @(@('/tmp/ca.pem',$State.Tls.RootCertificatePem),@('/tmp/server.crt',$State.Tls.ServerCertificatePem),@('/tmp/server.key',$State.Tls.ServerPrivateKeyPem),
@@ -89,14 +129,13 @@ function Start-PairAudit($State,$Side){
 }
 function New-PairAudit($State,$Side){
     $session=[Guid]::NewGuid().ToString('D');$alias=Get-NativeAuditImageName $session;$name='fleetory-native-audit-'+$session.Replace('-','')
-    foreach($kind in @('container','image')){
-        $r=if($kind -ceq 'image'){Invoke-Docker @('image','inspect',$alias) -AllowFailure}else{Invoke-Docker @('inspect',$name) -AllowFailure}
-        Assert-Pair ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|container|image)') 'fresh-audit'
-    }
-    $a=@{Id=$null;Name=$name;Image=$alias;Session=$session;Side=$Side;Started=[DateTimeOffset]::UtcNow}
-    $State.Audits.Add($a);$Side.Audit=$a;Pair-Ledger $State
-    $null=Invoke-Docker @('tag',$State.Image,$alias)
-    $a.Id=(Invoke-Docker (Get-NativeAuditArguments $session $Side.Id -PairSecrets)).Stdout.Trim();Pair-Ledger $State
+    if($null -ne $Side.Audit){Assert-Pair (Test-AuditDataStoreClosed $State $Side.Audit) 'prior-audit-unresolved'}
+    Assert-PairImageAbsent $alias
+    $r=Invoke-Docker @('inspect',$name) -AllowFailure
+    Assert-Pair ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|container)') 'fresh-audit'
+    $a=@{Id=$null;Role='audit';Name=$name;Image=$alias;Session=$session;Side=$Side;Started=[DateTimeOffset]::UtcNow}
+    $State.Audits.Add($a);$Side.Audit=$a
+    Invoke-PairContainerCreate $State $a
     Read-PairStore $State $a 'audit'
     $null=Invoke-Docker @('exec',$a.Id,'/bin/mkdir','-m','700','/tmp/empty-ca-dir','/run/fleetory-native/server')
     Assert-Pair ((Invoke-Docker @('exec',$a.Id,'sha256sum','/tool/ServerBackendProbe.dll')).Stdout.Split(' ')[0] -ceq $State.ProbeHash) 'probe-build-identity'
@@ -117,12 +156,48 @@ function Write-PairHostFiles($State,$Side){
     }
     foreach($slot in $slots.Keys){Write-PairFile $State $a 'audit' ('/run/fleetory-native/server/'+$slot) $slots[$slot]}
 }
+function Remove-PairContainer($State,$Store,[string]$Kind){
+    if($Kind -ceq 'postgres'){
+        foreach($other in $State.Stores){
+            if($other.Role -ceq 'audit' -and [object]::ReferenceEquals($other.Side,$Store)){
+                Assert-Pair (Test-AuditDataStoreClosed $State $other) 'dependent-audit-unresolved'
+            }
+        }
+    }
+    Read-PairStore $State $Store $Kind -Cleanup
+    if(Test-AuditDataStoreClosed $State $Store){return}
+    $id=[Fleetory.Pilot.AuditContainerCustody]::Id($State,$Store,${function:Invoke-Docker})
+    Invoke-AuditDataContainerOperation $State $Store 'Remove' @('rm','-f','-v',$id)
+    Invoke-AuditDataContainerOperation $State $Store 'ConfirmRemoval' @('inspect',$id)
+}
 function Remove-PairAudit($State,$Store){
-    $lookup=if($Store.Id){$Store.Id}else{$Store.Name}
-    $r=Invoke-Docker @('inspect',$lookup) -AllowFailure
-    if($r.ExitCode -eq 0){if(-not $Store.Id){$Store.Id=@($r.Stdout|ConvertFrom-Json -AsHashtable)[0].Id};Read-PairStore $State $Store 'audit' -Cleanup;$null=Invoke-Docker @('rm','-f','-v',$Store.Id);$r=Invoke-Docker @('inspect',$Store.Id) -AllowFailure}
-    Assert-Pair ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|container)') 'audit-cleanup'
-    $r=Invoke-Docker @('image','inspect',$Store.Image) -AllowFailure
-    if($r.ExitCode -eq 0){$i=@($r.Stdout|ConvertFrom-Json -AsHashtable);Assert-Pair ($i.Count -eq 1 -and $i[0].Id -ceq $State.ImageId -and $i[0].Config.Labels['fleetory.native-pair.build'] -ceq $State.Fixture) 'alias-cleanup-owner';$null=Invoke-Docker @('image','rm',$Store.Image);$r=Invoke-Docker @('image','inspect',$Store.Image) -AllowFailure}
-    Assert-Pair ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|image)') 'alias-cleanup'
+    Remove-PairContainer $State $Store 'audit'
+}
+function Remove-PairStores($State){
+    $registrations=$null
+    if(-not $script:pairRegistrations.TryGetValue($State,[ref]$registrations)){
+        if($State.Audits.Count -or $State.Sides.Count -or $State.Stores.Count){return 'unregistered'}
+        return
+    }
+    $reported=$State.Sides.ToArray()+$State.Audits.ToArray()
+    $failures=@()
+    if($reported.Count -ne $registrations.Count){$failures+='inventory'}
+    for($i=$registrations.Count-1;$i -ge 0;$i--){
+        $store=$registrations[$i]
+        if($i -ge $reported.Count -or -not [object]::ReferenceEquals($store,$reported[$i])){$failures+='membership'}
+        try{
+            # A replaced audit may already have a verified terminal receipt.
+            if(Test-AuditDataStoreClosed $State $store){continue}
+            $kind=if($store.Role -ceq 'audit'){'audit'}else{'postgres'}
+            Remove-PairContainer $State $store $kind
+            Assert-Pair (Test-AuditDataStoreClosed $State $store) 'unresolved-removal'
+        }catch{$failures+='store'}
+    }
+    return $failures
+}
+function Assert-PairImageAbsent([string]$Reference){
+    Assert-Pair ($Reference -cmatch '\A(?:sha256:[0-9a-f]{64}|fleetory-native-(?:pair|audit)-[0-9a-f]{32}:fixture)\z') 'image-reference'
+    $r=Invoke-Docker @('image','inspect',$Reference) -AllowFailure
+    $pattern='\A(?:Error response from daemon: |Error: )?no such (object|image): '+[regex]::Escape($Reference)+'\r?\n?\z'
+    Assert-Pair ($r.ExitCode -eq 1 -and $r.Stdout -cmatch '\A(?:\[\]\r?\n)?\z' -and $r.Stderr -match $pattern) 'fault-image-absence'
 }

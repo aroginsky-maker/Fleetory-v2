@@ -264,3 +264,4 @@ foreach ($case in @(
 }
 if ($script:checks -ne 322) { throw 'Unexpected diagnostic check count.' }
 Write-Output 'PASS NativePairFailure.Tests 322'
+& (Join-Path $PSScriptRoot 'NativePairReceipts.Tests.ps1')

@@ -6,10 +6,12 @@ function Get-AuditDataLifetime($Context){
     Assert-ImmuData ($value -is [int] -and $value -cin @(3300,660)) 'store-lifetime'
     return $value
 }
-function New-AuditDataNativeCall([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$TimeoutSeconds=60){
+function New-AuditDataNativeCall([string[]]$Arguments,[byte[]]$InputBytes=$null,[int]$TimeoutSeconds=60,[switch]$QuietCreate){
     $client=${function:Invoke-Docker}
     $operation=[Func[Tuple[int,byte[],byte[]]]]{
         $reply=& $client $Arguments $InputBytes $TimeoutSeconds -AllowFailure
+        if($QuietCreate -and ($reply.ExitCode -isnot [int] -or $reply.StdoutBytes -isnot [byte[]] -or
+            $reply.StderrBytes -isnot [byte[]] -or $reply.StderrBytes.Length -ne 0)){throw 'Ambiguous native create response.'}
         return [Tuple[int,byte[],byte[]]]::new($reply.ExitCode,$reply.StdoutBytes,$reply.StderrBytes)
     }.GetNewClosure()
     return @{Client=$client;Invoke=$operation}
@@ -124,7 +126,11 @@ function Invoke-AuditDataImageOperation($Context,[ValidateSet('Build','Inspect',
         'ConfirmRemoval' {[Fleetory.Pilot.AuditImageCustody]::ConfirmRemoval($Context,$native.Client,$native.Invoke)}
     }
 }
-function Read-AuditDataImage($Context){
+function Get-AuditDataBuildLabel([switch]$PairSource){
+    if($PairSource){return 'fleetory.native-pair.build'}
+    return 'fleetory.immu-data.build'
+}
+function Read-AuditDataImage($Context,[switch]$PairSource){
     $client=${function:Invoke-Docker}
     $id=[Fleetory.Pilot.AuditImageCustody]::Id($Context,$client)
     $r=Invoke-AuditDataImageOperation $Context 'Inspect' @('image','inspect',$id)
@@ -132,7 +138,8 @@ function Read-AuditDataImage($Context){
     $items=@($r.Stdout|ConvertFrom-Json -AsHashtable -Depth 32)
     Assert-ImmuData ($items.Count -eq 1) 'image-inspect-count';$i=$items[0]
     $created=ConvertTo-ProviderTimestamp $i.Created
-    Assert-ImmuData ($i.Id -ceq $id -and $i.Config.Labels['fleetory.immu-data.build'] -ceq $Context.Fixture -and
+    $label=Get-AuditDataBuildLabel -PairSource:$PairSource
+    Assert-ImmuData ($i.Id -ceq $id -and $i.Config.Labels[$label] -ceq $Context.Fixture -and
         $i.Config.User -ceq '3322:3322' -and $created -ge [Fleetory.Pilot.AuditImageCustody]::Started($Context,$client) -and
         $created -le [DateTimeOffset]::UtcNow.AddSeconds(5) -and $i.RootFS.Type -ceq 'layers' -and
         @($i.RootFS.Layers).Count -ge 1 -and @($i.RootFS.Layers).Count -le 128) 'image-own-profile'
@@ -145,15 +152,19 @@ function Test-AuditDataImageClosed($Context){
     return [Fleetory.Pilot.AuditImageCustody]::Closed($Context,${function:Invoke-Docker})
 }
 
-function Build-AuditDataImage($Context,[string]$CliImage,$Publication=$null){
+function Build-AuditDataImage($Context,[string]$CliImage,$Publication=$null,[switch]$PairSource){
     Assert-ImmuData ($CliImage -ceq 'codenotary/immuadmin:1.11.2@sha256:fd52f498485dcaf792677bf7d4b5b12c3bc77af80ab0718981aea9fd085ee8bd') 'fixed-cli-image'
     foreach($image in @($CliImage,$script:nativeAuditSourceImage,$script:nativeSignerImage)){
         $r=Invoke-Docker @('image','inspect',$image) -AllowFailure
         if($r.ExitCode -ne 0){$null=Invoke-Docker @('pull',$image) -TimeoutSeconds 120}
     }
-    $r=Invoke-Docker @('image','inspect',$Context.ImageName) -AllowFailure
-    Assert-ImmuData ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|image)') 'fresh-image'
-    $definition="FROM $($script:nativeAuditSourceImage) AS upstream`nFROM $CliImage AS cli`nFROM $($script:nativeSignerImage)`nCOPY --from=upstream /usr/sbin/immudb /usr/sbin/immudb`nCOPY --from=cli /usr/local/bin/immuadmin /usr/local/bin/immuadmin`nCOPY publish/ /tool/`nLABEL fleetory.immu-data.build=$($Context.Fixture)`nUSER 3322:3322`n"
+    if($PairSource){Assert-PairImageAbsent $Context.ImageName}
+    else{
+        $r=Invoke-Docker @('image','inspect',$Context.ImageName) -AllowFailure
+        Assert-ImmuData ($r.ExitCode -ne 0 -and ($r.Stderr+$r.Stdout) -match '(?i)no such (object|image)') 'fresh-image'
+    }
+    $label=Get-AuditDataBuildLabel -PairSource:$PairSource
+    $definition="FROM $($script:nativeAuditSourceImage) AS upstream`nFROM $CliImage AS cli`nFROM $($script:nativeSignerImage)`nCOPY --from=upstream /usr/sbin/immudb /usr/sbin/immudb`nCOPY --from=cli /usr/local/bin/immuadmin /usr/local/bin/immuadmin`nCOPY publish/ /tool/`nLABEL $label=$($Context.Fixture)`nUSER 3322:3322`n"
     [IO.File]::WriteAllText((Join-Path $Context.Root 'Dockerfile'),$definition,[Text.UTF8Encoding]::new($false))
     $retained=$PSBoundParameters.ContainsKey('Publication')
     if($retained){
@@ -163,11 +174,15 @@ function Build-AuditDataImage($Context,[string]$CliImage,$Publication=$null){
         $archive=New-NativeProbeArchive $Context.Root
         Assert-ImmuData ($archive.ExitCode -eq 0 -and $archive.StdoutBytes.Length -gt 0 -and $archive.StdoutBytes.Length -le 16777216) 'public-code-archive'
     }
+    if($PairSource){Pair-Ledger $Context}
     $null=Invoke-AuditDataImageOperation $Context 'Build' @('build','--quiet','--network','none','--pull=false','-') $archive.StdoutBytes
-    Read-AuditDataImage $Context
-    if($retained){Register-RetainedProbeImage $state $Context $Publication $archivePin $archive.StdoutBytes.Length}
+    if($PairSource){Pair-Ledger $Context}
+    Read-AuditDataImage $Context -PairSource:$PairSource
+    if($PairSource){
+        if($retained){$Context.ProbeSourceArchiveBytes=$archive.StdoutBytes.Length}
+    }elseif($retained){Register-RetainedProbeImage $state $Context $Publication $archivePin $archive.StdoutBytes.Length}
 }
-function Remove-AuditDataImage($Context){
+function Remove-AuditDataImage($Context,[switch]$PairSource){
     if(-not [Fleetory.Pilot.AuditImageCustody]::Attempted($Context)){
         Assert-ImmuData ($Context.ImageClaimed -is [bool] -and -not $Context.ImageClaimed -and $null -eq $Context.ImageId) 'image-unclaimed-state'
         return
@@ -178,7 +193,7 @@ function Remove-AuditDataImage($Context){
         [Fleetory.Pilot.AuditImageCustody]::Absent($Context,${function:Invoke-Docker})
         return
     }
-    Read-AuditDataImage $Context
+    Read-AuditDataImage $Context -PairSource:$PairSource
     Invoke-AuditDataImageOperation $Context 'Remove' @('image','rm','--no-prune',$id)
     Invoke-AuditDataImageOperation $Context 'ConfirmRemoval' @('image','inspect',$id)
 }

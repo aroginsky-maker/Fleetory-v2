@@ -33,12 +33,29 @@ foreach($mutation in @(
 if($refused -ne 21){throw 'Audit boundary checks incomplete.'}
 Write-Host 'NATIVE AUDIT BOUNDARY PASS: 21 unsafe runtime mutations refused; no Docker or original inputs.'
 $pair=$base|ConvertTo-Json -Depth 12|ConvertFrom-Json -AsHashtable
+$pair.Config.Image=$imageId
 $pair.HostConfig.Tmpfs['/run/fleetory-native']=$script:nativeAuditPairSecretsTmpfs
 Assert-NativeAudit $pair $id $session $imageId $database $now.AddSeconds(-1) -PairSecrets
-$pairArguments=Get-NativeAuditArguments $session $database -PairSecrets
+$pairArguments=Get-NativeAuditArguments $session $database -PairSecrets -PairImageId $imageId
+if($pairArguments[-3] -cne $imageId){throw 'Expected a full pair image ID.'}
+foreach($invalid in @('',(Get-NativeAuditImageName $session),$imageId.Substring(0,70),($imageId+"`n"))){
+    try{$null=Get-NativeAuditArguments $session $database -PairSecrets -PairImageId $invalid}
+    catch{if($_.Exception.Message -cne 'Native signer fixture refused: audit-pair-image'){throw};continue}
+    throw 'Unbound pair image accepted.'
+}
+foreach($invalid in @((Get-NativeAuditImageName $session),('sha256:'+('d'*64)))){
+    $pair.Config.Image=$invalid
+    try{Assert-NativeAudit $pair $id $session $imageId $database $now.AddSeconds(-1) -PairSecrets -CleanupOnly}
+    catch{if($_.Exception.Message -cne 'Native signer fixture refused: audit-ownership'){throw};continue}
+    throw 'Drifted pair image accepted.'
+}
+$pair.Config.Image=$imageId
+Write-Host 'NATIVE AUDIT IMAGE PASS 6 refusals'
 if(@($pairArguments|Where-Object {$_ -ceq ('/run/fleetory-native:'+$script:nativeAuditPairSecretsTmpfs)}).Count -ne 1){throw 'Pair secret mount arguments drifted.'}
 $pairRefused=0
+$pair.Config.Image=Get-NativeAuditImageName $session
 try{Assert-NativeAudit $pair $id $session $imageId $database $now.AddSeconds(-1)}catch{$pairRefused++}
+$pair.Config.Image=$imageId
 foreach($mutation in @(
     {param($x)$x.HostConfig.Tmpfs.Remove('/run/fleetory-native')},
     {param($x)$x.HostConfig.Tmpfs['/run/fleetory-native']='rw,noexec,nosuid,nodev,size=16m,uid=3322,gid=3322,mode=0777'},

@@ -452,8 +452,11 @@ The native fault is armed only after both recovery targets were created and
 inspected, before native SQL/configuration work. The required Linux native job
 tests EOF and termination of the root harness's actual held controller process.
 The root harness holds a read-only OS observation handle for the owner, verifies
-its terminal exit and independently checks ten exact resource absences, own
-payload removal and preservation of the shared PostgreSQL base image. The owner
+its terminal exit and independently checks eleven distinct absences. These cover
+the six container IDs, both untagged image IDs and the three reserved image names.
+Each failed inspection must identify the expected missing object. The observer
+also checks payload removal and preservation of the shared PostgreSQL base image.
+The owner
 must refuse a late SQL request before dispatch and remove both targets once.
 Portable process contracts also exercise live/EOF/unexpected-byte handling and
 21 context, replay and sticky-loss refusals on Windows and Linux.
@@ -742,8 +745,9 @@ The mandatory process-observation entry runs real lease/shared-launcher tests
 on both OSes, covering path/hash, copied/foreign/exited process, closed lease and
 pathname replacement refusal. Actual child environment tests cover the new
 mode, conflicting-mode refusal and the existing modes. Generated controller
-evidence pins eleven source files, including the shared launcher, lease, private
-runtime fixture and failure diagnostic. The held public catalog has 446 files under the unchanged
+evidence pins seventeen source files, including the live custody implementation,
+pair, audit and PostgreSQL fixtures, shared launcher, lease, private runtime fixture
+and failure diagnostic. The held public catalog has 446 files under the unchanged
 448-file and 8 MiB limits.
 
 This binds the tested Docker client to bytes selected by the trusted host. The

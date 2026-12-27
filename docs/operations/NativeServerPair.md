@@ -89,12 +89,33 @@ audit value/revision and the signed audit tip unchanged. Restarting both target
 database processes and repeating the native application lifecycle must preserve
 the same point. No enrollment, command, privileged mutation or human login occurs.
 
-Per-process and fixture deadlines remain bounded. Cleanup checks held identities,
-removes only owned containers/image aliases/public payload and independently
-checks absence. A separate child deliberately fails after creating all four
-stores, exits nonzero and reports typed cleanup identities; its parent verifies
-absence again. A cleanup failure preserves the resource ledger. Base images and
-unrelated Docker resources are not removed.
+## Docker replies and cleanup
+
+The creator builds one untagged image with `build --quiet`. It binds the original
+build reply to the live client, fixture and archive, then verifies the returned
+SHA-256 ID, build label, timestamps, layers, user and absence of tags and digests.
+The audit child uses this image ID and the PostgreSQL parent's creation ID.
+The three previously used image names remain reserved for absence checks.
+The fixture never tags an image or removes one through these names.
+
+Both the paired and standalone PostgreSQL v2 fixtures register each original
+store before dispatch. Only one complete lowercase 64-digit ID terminated by
+LF or CRLF, a successful exit and empty stderr admit a container. A lost or
+ambiguous reply consumes the attempt. A lookup by name, a copied ledger or a
+later supplied ID cannot recover it. The original owner checks live identity
+before use and removes children before parents in reverse creation order.
+A child of unknown status blocks removal of its dependent parent and image.
+Unrelated confirmed stores can still be cleaned up. A previously replaced
+audit target with verified absence is skipped. Removal consumes the claim
+before dispatch and needs an exact acknowledgment and a separate absence check.
+
+The fixture preserves the ledger on unresolved cleanup and suppresses the
+success receipt. Its fault child deliberately fails after four stores. The
+parent verifies all four IDs, the actual image ID, the three unused names and
+payload absence. The portable `NativePairReceipts.Tests.ps1` suite simulates
+lost replies after a successful side effect without allocating Docker resources.
+The deadlines are unchanged. These checks require a surviving creator. Loss
+of that process, of Docker itself or of the host remains outside this evidence.
 
 This controller verifies a generated nonempty pair and native application lifecycle.
 It establishes neither original-v2 inventory compatibility nor original deployment
