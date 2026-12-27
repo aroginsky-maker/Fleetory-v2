@@ -17,7 +17,11 @@ final gate documentation.
 
 The [fixed public worker](IndependentPublicCleanup.md) tests distinguish
 explicit cleanup by its live creator from automatic Docker removal after
-creator death. The recovery row still requires evidence for the actual
+creator death. The [idle pair trial](NativeServerPair.md#creator-loss-with-an-idle-pair)
+adds a separate container creator, a surviving image owner and a read-only
+observer. Its portable contracts exercise simulated Docker replies. Retain
+actual lifetime and removal evidence separately. The recovery row still
+requires evidence for the actual
 dependent service containers and images, including independent supervision,
 original receipt custody and cleanup when the creator is lost. Local process-restart replay refusal
 also does not authenticate independent anti-rollback custody of the operator disk.

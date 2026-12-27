@@ -72,6 +72,14 @@ jobs:
         shell: pwsh
         run: python -B ./tests/Fleetory.Tools.Tests/retained_input_selection_tests.py
 
+      - name: Verify native pair creator loss contracts on Windows
+        shell: pwsh
+        run: |
+          python -B ./tests/Fleetory.Tools.Tests/native_pair_expiry_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tests/Fleetory.Tools.Tests/NativePairExpiryCreator.Tests.ps1
+          ./tests/Fleetory.Tools.Tests/NativePairExpiryPipe.Tests.ps1
+
       - name: Verify PostgreSQL v2 transcript contract on Windows
         shell: pwsh
         run: python -B ./tests/Fleetory.Tools.Tests/pg_inventory_v2_tests.py
@@ -775,6 +783,14 @@ jobs:
       - name: Verify retained native input selection
         shell: pwsh
         run: python3 -B ./tests/Fleetory.Tools.Tests/retained_input_selection_tests.py
+
+      - name: Verify native pair creator loss contracts
+        shell: pwsh
+        run: |
+          python3 -B ./tests/Fleetory.Tools.Tests/native_pair_expiry_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tests/Fleetory.Tools.Tests/NativePairExpiryCreator.Tests.ps1
+          ./tests/Fleetory.Tools.Tests/NativePairExpiryPipe.Tests.ps1
 
       - name: Verify PostgreSQL v2 transcript contract
         shell: pwsh

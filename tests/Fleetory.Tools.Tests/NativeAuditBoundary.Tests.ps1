@@ -7,12 +7,8 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'NativeAuditFixture.ps1')
 $session=[Guid]::NewGuid().ToString('D');$id='a'*64;$database='b'*64;$imageId='sha256:'+('c'*64);$now=[DateTimeOffset]::UtcNow
 $null=Get-NativeAuditArguments $session $database
-$base=@{Id=$id;Name=('/fleetory-native-audit-'+$session.Replace('-',''));Image=$imageId;Created=$now.ToString('O');
-    Config=@{Image=(Get-NativeAuditImageName $session);Labels=@{'fleetory.native-audit.session'=$session};User='3322:3322';Entrypoint=@('/bin/sh');Cmd=@('-c','exec /bin/sleep 3300')};
-    Path='/bin/sh';Args=@('-c','exec /bin/sleep 3300');RestartCount=0;
-    State=@{Status='running';Running=$true;Paused=$false;Restarting=$false;Dead=$false;Pid=351};NetworkSettings=@{Networks=@{}};Mounts=@();HostConfig=@{RestartPolicy=@{Name='no';MaximumRetryCount=0};AutoRemove=$true;NetworkMode=('container:'+$database);ReadonlyRootfs=$true;Privileged=$false;PublishAllPorts=$false;PortBindings=@{};
-        PidMode='';IpcMode='private';CapAdd=@();CapDrop=@('ALL');SecurityOpt=@('no-new-privileges');Memory=402653184;NanoCpus=1000000000;PidsLimit=128;
-        Binds=@();Devices=@();DeviceRequests=@();VolumesFrom=@();Tmpfs=$script:nativeAuditTmpfs.Clone();Ulimits=@(@{Name='core';Soft=0;Hard=0})}}
+. (Join-Path $PSScriptRoot 'NativeStoreInspectionFixture.ps1')
+$base=New-NativeStoreInspection $session $id $imageId $now $database
 Assert-NativeAudit $base $id $session $imageId $database $now.AddSeconds(-1)
 $refused=0
 foreach($mutation in @(

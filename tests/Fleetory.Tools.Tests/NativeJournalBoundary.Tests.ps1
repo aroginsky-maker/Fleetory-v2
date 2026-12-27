@@ -7,12 +7,8 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'NativeJournalFixture.ps1')
 $session=[Guid]::NewGuid().ToString('D');$id='a'*64;$imageId='sha256:'+('b'*64);$now=[DateTimeOffset]::UtcNow
 $null=Get-NativeJournalArguments $session
-$base=@{Id=$id;Name=('/fleetory-native-journal-'+$session.Replace('-',''));Image=$imageId;Created=$now.ToString('O');
-    Config=@{Image=$script:nativeJournalImage;Labels=@{'fleetory.native-journal.session'=$session};User='999:999';Entrypoint=@('/bin/sh');Cmd=@('-c','exec /bin/sleep 3300')};
-    Path='/bin/sh';Args=@('-c','exec /bin/sleep 3300');RestartCount=0;
-    State=@{Status='running';Running=$true;Paused=$false;Restarting=$false;Dead=$false;Pid=351};Mounts=@();HostConfig=@{RestartPolicy=@{Name='no';MaximumRetryCount=0};AutoRemove=$true;NetworkMode='none';ReadonlyRootfs=$true;Privileged=$false;PublishAllPorts=$false;PortBindings=@{};
-        PidMode='';IpcMode='private';CapAdd=@();CapDrop=@('ALL');SecurityOpt=@('no-new-privileges');Memory=402653184;NanoCpus=1000000000;PidsLimit=128;
-        Binds=@();Devices=@();DeviceRequests=@();VolumesFrom=@();Tmpfs=$script:nativeJournalTmpfs.Clone();Ulimits=@(@{Name='core';Soft=0;Hard=0})}}
+. (Join-Path $PSScriptRoot 'NativeStoreInspectionFixture.ps1')
+$base=New-NativeStoreInspection $session $id $imageId $now
 Assert-NativeJournal $base $id $session $imageId $now.AddSeconds(-1)
 $refused=0
 foreach($mutation in @(

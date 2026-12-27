@@ -114,8 +114,54 @@ success receipt. Its fault child deliberately fails after four stores. The
 parent verifies all four IDs, the actual image ID, the three unused names and
 payload absence. The portable `NativePairReceipts.Tests.ps1` suite simulates
 lost replies after a successful side effect without allocating Docker resources.
-The deadlines are unchanged. These checks require a surviving creator. Loss
-of that process, of Docker itself or of the host remains outside this evidence.
+The deadlines are unchanged. Explicit cleanup in these fixtures requires
+a surviving creator.
+
+## Creator loss with an idle pair
+
+The separate expiry trial uses the two store profiles with their original
+`--rm` and `exec /bin/sleep 3300` settings. Only the timers run. PostgreSQL,
+immudb and the application stay stopped. This isolates Docker's handling of a
+shared network namespace when the container creator dies. The trial uses no
+original inputs, credentials or PKI.
+
+1. A separate owner retains the original untagged audit image build claim.
+   It starts a PowerShell child with redirected pipes and holds that process
+   handle throughout the exchange. The greeting must match the child's PID
+   and start time. The owner sends a fresh UUIDv4 and two distinct image IDs.
+2. The child validates the PostgreSQL parent before creating the audit child
+   in its network namespace. Both original create replies must be admitted
+   before the child can report readiness. A missing reply ends the attempt.
+3. The owner validates the ready frame and inspects both container profiles.
+   It terminates only its held child and verifies the exit code, empty stderr
+   and absence of trailing output. Both containers must still be running
+   with identical IDs, PIDs and start times on the second inspection.
+   This active interval must finish in under 75 seconds.
+4. Observation then continues passively for the full lifetime. Each container
+   must have exactly one ordered create, start, die and destroy sequence for
+   its session, name and ID. Require exit code zero and at least 3300 seconds
+   from its own start to death. Refuse extra events, shortened lifetimes,
+   malformed bytes, failed reads or remaining containers. The observer checks
+   both IDs and both session labels. It has no removal authority.
+5. The original build owner also checks the two names and only then removes
+   its own image by receipt and verifies the base images. Neither a Docker
+   event nor a subsequently discovered ID can replace a lost claim.
+
+Run the portable contracts from the repository root in PowerShell 7.3 or
+later with Python 3 (use `python3` on Linux).
+
+```powershell
+python -B ./tests/Fleetory.Tools.Tests/native_pair_expiry_tests.py
+./tests/Fleetory.Tools.Tests/NativePairExpiryCreator.Tests.ps1
+./tests/Fleetory.Tools.Tests/NativePairExpiryPipe.Tests.ps1
+```
+
+These CI tests exercise ten event cases, fourteen creation scenarios with
+replay refusals, seventeen pipe refusals and a real local PowerShell child
+exit with simulated inspections. They allocate no Docker resources. A live
+trial needs separate operator evidence for the full timers and final absence.
+It cannot prove cleanup after loss of the image owner, daemon or host, or
+recovery from an unknown create outcome with active services.
 
 This controller verifies a generated nonempty pair and native application lifecycle.
 It establishes neither original-v2 inventory compatibility nor original deployment
